@@ -4145,8 +4145,13 @@ void Parser::ParseDeclarationSpecifiers(
         if (NextToken().isOneOf(tok::identifier, tok::kw_const,
                                 tok::kw_volatile, tok::kw_restrict, tok::amp,
                                 tok::ampamp)) {
+          // Insert right after the concept name with a leading space, so the
+          // result reads `Concept auto x` and never glues `auto` to the
+          // following identifier or the preceding concept name.
           Diag(Loc, diag::err_placeholder_expected_auto_or_decltype_auto)
-              << FixItHint::CreateInsertion(NextToken().getLocation(), "auto");
+              << FixItHint::CreateInsertion(
+                     PP.getLocForEndOfToken(Tok.getAnnotationEndLoc()),
+                     " auto");
           // Attempt to continue as if 'auto' was placed here.
           isInvalid = DS.SetTypeSpecType(TST_auto, Loc, PrevSpec, DiagID,
                                          TemplateId, Policy);
