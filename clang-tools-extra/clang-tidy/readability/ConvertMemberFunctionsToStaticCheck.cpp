@@ -14,6 +14,8 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Lex/Lexer.h"
 
+#include <optional>
+
 using namespace clang::ast_matchers;
 
 namespace clang::tidy::readability {
@@ -132,6 +134,74 @@ static SourceRange getLocationOfConst(const TypeSourceInfo *TSI,
   return {Start, Start.getLocWithOffset(strlen("const") - 1)};
 }
 
+static SourceLocation getLocationAfterLeadingAttributes(
+    SourceLocation Loc, const SourceManager &SourceMgr,
+    const LangOptions &LangOpts) {
+  if (Loc.isInvalid() || Loc.isMacroID())
+    return {};
+
+  auto getToken = [&](SourceLocation TokenLoc) -> std::optional<Token> {
+    Token Tok;
+    if (Lexer::getRawToken(TokenLoc, Tok, SourceMgr, LangOpts, true))
+      return std::nullopt;
+    return Tok;
+  };
+  auto nextToken = [&](const Token &Tok) {
+    return Lexer::findNextToken(Tok.getLocation(), SourceMgr, LangOpts);
+  };
+
+  auto Tok = getToken(Loc);
+  while (Tok) {
+    if (Tok->is(tok::l_square)) {
+      auto Next = nextToken(*Tok);
+      if (!Next || !Next->is(tok::l_square))
+        break;
+
+      unsigned BracketDepth = 2;
+      Tok = nextToken(*Next);
+      while (Tok && BracketDepth) {
+        if (Tok->is(tok::l_square))
+          ++BracketDepth;
+        else if (Tok->is(tok::r_square))
+          --BracketDepth;
+        if (BracketDepth)
+          Tok = nextToken(*Tok);
+      }
+      if (!Tok)
+        return {};
+      Tok = nextToken(*Tok);
+      continue;
+    }
+
+    if (Tok->is(tok::kw_alignas)) {
+      auto Next = nextToken(*Tok);
+      if (!Next || !Next->is(tok::l_paren))
+        break;
+
+      unsigned ParenDepth = 1;
+      Tok = nextToken(*Next);
+      while (Tok && ParenDepth) {
+        if (Tok->is(tok::l_paren))
+          ++ParenDepth;
+        else if (Tok->is(tok::r_paren))
+          --ParenDepth;
+        if (ParenDepth)
+          Tok = nextToken(*Tok);
+      }
+      if (!Tok)
+        return {};
+      Tok = nextToken(*Tok);
+      continue;
+    }
+
+    break;
+  }
+
+  if (!Tok || Tok->getLocation().isMacroID())
+    return {};
+  return Tok->getLocation();
+}
+
 void ConvertMemberFunctionsToStaticCheck::check(
     const MatchFinder::MatchResult &Result) {
   const auto *Definition = Result.Nodes.getNodeAs<CXXMethodDecl>("x");
@@ -179,7 +249,11 @@ void ConvertMemberFunctionsToStaticCheck::check(
     // Remove existing 'const' from both declaration and definition.
     Diag << FixItHint::CreateRemoval(DefConst);
   }
-  Diag << FixItHint::CreateInsertion(Declaration->getBeginLoc(), "static ");
+  const SourceLocation StaticLoc = getLocationAfterLeadingAttributes(
+      Declaration->getBeginLoc(), *Result.SourceManager,
+      Result.Context->getLangOpts());
+  if (StaticLoc.isValid())
+    Diag << FixItHint::CreateInsertion(StaticLoc, "static ");
 }
 
 } // namespace clang::tidy::readability

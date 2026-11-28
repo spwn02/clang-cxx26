@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy %s readability-convert-member-functions-to-static %t
+// RUN: %check_clang_tidy %s readability-convert-member-functions-to-static %t -std=c++20
 
 class DoNotMakeEmptyStatic {
   void emptyMethod() {}
@@ -182,6 +183,62 @@ struct Trailing {
     return;
   }
 };
+
+struct LeadingAttributes {
+  [[nodiscard]] int nodiscard_method() {
+    // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: method 'nodiscard_method' can be made static
+    // CHECK-FIXES: {{.*nodiscard.*}} static int nodiscard_method() {
+    return 0;
+  }
+
+  [[nodiscard]] constexpr auto trailing_return() const noexcept -> int {
+    // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: method 'trailing_return' can be made static
+    // CHECK-FIXES: {{.*nodiscard.*}} static constexpr auto trailing_return() noexcept -> int {
+    return 0;
+  }
+
+  [[nodiscard]] [[deprecated("legacy")]] int two_attribute_groups() {
+    // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: method 'two_attribute_groups' can be made static
+    // CHECK-FIXES: {{.*nodiscard.*deprecated.*}} static int two_attribute_groups() {
+    return 0;
+  }
+
+  [[deprecated("a]]")]] int attribute_with_brackets_in_string() {
+    // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: method 'attribute_with_brackets_in_string' can be made static
+    // CHECK-FIXES: {{.*deprecated.*}} static int attribute_with_brackets_in_string() {
+    return 0;
+  }
+
+  int no_attribute() {
+    // CHECK-MESSAGES: :[[@LINE-1]]:7: warning: method 'no_attribute' can be made static
+    // CHECK-FIXES: static int no_attribute() {
+    return 0;
+  }
+};
+
+template <class T> struct TemplateMemberWithAttribute;
+template <> struct TemplateMemberWithAttribute<int> {
+  [[nodiscard]] int method() const {
+    // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: method 'method' can be made static
+    // CHECK-FIXES: {{.*nodiscard.*}} static int method() {
+    return 0;
+  }
+};
+
+#if __cplusplus >= 202002L
+struct TemplateMemberWithRequiresClause {
+  template <class T>
+  [[nodiscard]] int method() const requires true { return 0; }
+};
+#endif
+
+struct OutOfLineLeadingAttribute {
+  [[nodiscard]] int method();
+};
+
+int OutOfLineLeadingAttribute::method() { return 0; }
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: method 'method' can be made static
+// CHECK-FIXES: {{.*nodiscard.*}} static int method();
 
 struct UnevaluatedContext {
   void f() { sizeof(this); }
