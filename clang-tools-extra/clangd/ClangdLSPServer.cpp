@@ -873,7 +873,7 @@ void ClangdLSPServer::onCommandApplyRename(const RenameParams &R,
   onRename(R, [this, Reply = std::move(Reply)](
                   llvm::Expected<WorkspaceEdit> Edit) mutable {
     if (!Edit)
-      Reply(Edit.takeError());
+      return Reply(Edit.takeError());
     applyEdit(std::move(*Edit), "Rename applied.", std::move(Reply));
   });
 }
