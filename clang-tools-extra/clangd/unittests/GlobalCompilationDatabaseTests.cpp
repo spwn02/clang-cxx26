@@ -407,17 +407,48 @@ TEST(GlobalCompilationDatabaseTest, Config) {
   EXPECT_FALSE(CDB.getCompileCommand(testPath("x/y/z/foo.cc")));
 
   Spec.Policy = Config::CDBSearchSpec::FixedDir;
+  // A fixed directory without a compilation database (it doesn't exist) falls
+  // back to the usual search through the ancestors of the file.
   Spec.FixedCDBPath = testPath("w"); // doesn't exist
   EXPECT_FALSE(CDB.getCompileCommand(testPath("foo.cc")));
-  EXPECT_FALSE(CDB.getCompileCommand(testPath("x/foo.cc")));
-  EXPECT_FALSE(CDB.getCompileCommand(testPath("x/y/foo.cc")));
-  EXPECT_FALSE(CDB.getCompileCommand(testPath("x/y/z/foo.cc")));
+  EXPECT_THAT(CDB.getCompileCommand(testPath("x/foo.cc")), hasArg("-DX"));
+  EXPECT_THAT(CDB.getCompileCommand(testPath("x/y/foo.cc")), hasArg("-DX"));
+  EXPECT_THAT(CDB.getCompileCommand(testPath("x/y/z/foo.cc")), hasArg("-DZ"));
 
   Spec.FixedCDBPath = testPath("x/y/z");
   EXPECT_THAT(CDB.getCompileCommand(testPath("foo.cc")), hasArg("-DZ"));
   EXPECT_THAT(CDB.getCompileCommand(testPath("x/foo.cc")), hasArg("-DZ"));
   EXPECT_THAT(CDB.getCompileCommand(testPath("x/y/foo.cc")), hasArg("-DZ"));
   EXPECT_THAT(CDB.getCompileCommand(testPath("x/y/z/foo.cc")), hasArg("-DZ"));
+}
+
+// A dependency checked out below the build tree (CMake FetchContent) ships a
+// .clangd whose relative `CompilationDatabase:` names a directory that does not
+// exist next to its sources, while the project database in an ancestor lists
+// those files: they must still get their compile command (otherwise
+// 'import Dep;' reports a missing module).
+TEST(GlobalCompilationDatabaseTest, FixedDirWithoutDatabaseFallsBackToAncestors) {
+  MockFS FS;
+  FS.Files[testPath("proj/build/compile_commands.json")] = llvm::formatv(
+      R"json([{{"directory": "{0}", "command": "clang++ -DDEP -c {1}", "file": "{1}"}])json",
+      llvm::sys::path::convert_to_slash(testPath("proj/build")),
+      llvm::sys::path::convert_to_slash(testPath("proj/build/_deps/dep/src/a.ixx")));
+
+  DirectoryBasedGlobalCompilationDatabase::Options Opts(FS);
+  Opts.ContextProvider = [&](llvm::StringRef Path) {
+    Config C;
+    if (Path.contains("_deps/dep")) {
+      // The dependency's own .clangd: `CompilationDatabase: build`.
+      C.CompileFlags.CDBSearch.Policy = Config::CDBSearchSpec::FixedDir;
+      C.CompileFlags.CDBSearch.FixedCDBPath =
+          testPath("proj/build/_deps/dep/build");
+    }
+    return Context::current().derive(Config::Key, std::move(C));
+  };
+  DirectoryBasedGlobalCompilationDatabase CDB(Opts);
+  EXPECT_THAT(
+      CDB.getCompileCommand(testPath("proj/build/_deps/dep/src/a.ixx")),
+      hasArg("-DDEP"));
 }
 
 TEST(GlobalCompilationDatabaseTest, NonCanonicalFilenames) {

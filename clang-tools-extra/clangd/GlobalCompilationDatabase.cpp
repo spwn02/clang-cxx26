@@ -434,6 +434,10 @@ DirectoryBasedGlobalCompilationDatabase::lookupCDB(
 
   std::string Storage;
   std::vector<llvm::StringRef> SearchDirs;
+  // Set when the search directory comes from a configured fixed path (a
+  // `CompilationDatabase:` entry of a .clangd file) and may be wrong for this
+  // file: see the fallback below.
+  bool FixedDirSearch = false;
   if (Opts.CompileCommandsDir) // FIXME: unify this case with config.
     SearchDirs = {*Opts.CompileCommandsDir};
   else {
@@ -445,6 +449,7 @@ DirectoryBasedGlobalCompilationDatabase::lookupCDB(
     case Config::CDBSearchSpec::FixedDir:
       Storage = *Spec.FixedCDBPath;
       SearchDirs = {Storage};
+      FixedDirSearch = true;
       break;
     case Config::CDBSearchSpec::Ancestors:
       // Traverse the canonical version to prevent false positives. i.e.:
@@ -461,14 +466,35 @@ DirectoryBasedGlobalCompilationDatabase::lookupCDB(
   std::shared_ptr<const tooling::CompilationDatabase> CDB = nullptr;
   bool ShouldBroadcast = false;
   DirectoryCache *DirCache = nullptr;
-  for (DirectoryCache *Candidate : getDirectoryCaches(SearchDirs)) {
-    bool CandidateShouldBroadcast = Request.ShouldBroadcast;
-    if ((CDB = Candidate->get(Opts.TFS, CandidateShouldBroadcast,
-                              Request.FreshTime, Request.FreshTimeMissing))) {
-      DirCache = Candidate;
-      ShouldBroadcast = CandidateShouldBroadcast;
-      break;
+  auto Search = [&](llvm::ArrayRef<llvm::StringRef> Dirs) {
+    for (DirectoryCache *Candidate : getDirectoryCaches(Dirs)) {
+      bool CandidateShouldBroadcast = Request.ShouldBroadcast;
+      if ((CDB = Candidate->get(Opts.TFS, CandidateShouldBroadcast,
+                                Request.FreshTime, Request.FreshTimeMissing))) {
+        DirCache = Candidate;
+        ShouldBroadcast = CandidateShouldBroadcast;
+        return;
+      }
     }
+  };
+  Search(SearchDirs);
+
+  // A configured fixed directory that holds no compilation database must not
+  // blind clangd to the one an ancestor directory provides. Typical case: a
+  // dependency checked out under the build tree (CMake FetchContent) ships its
+  // own .clangd with a relative `CompilationDatabase: build`, which names a
+  // directory that does not exist next to the dependency's sources, while the
+  // project's database (in an ancestor) lists those very files. Without this
+  // fallback every module unit of the dependency has "no compile command" and
+  // 'import Dep;' reports "module not found".
+  if (!CDB && FixedDirSearch) {
+    Storage = removeDots(Request.FileName);
+    std::vector<llvm::StringRef> AncestorDirs;
+    actOnAllParentDirectories(Storage, [&](llvm::StringRef Dir) {
+      AncestorDirs.push_back(Dir);
+      return false;
+    });
+    Search(AncestorDirs);
   }
 
   if (!CDB)

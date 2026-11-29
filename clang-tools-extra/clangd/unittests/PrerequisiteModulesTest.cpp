@@ -598,6 +598,52 @@ TEST_F(PrerequisiteModulesTests, StandardLibraryModulesFromTheManifest) {
   EXPECT_TRUE(Info->canReuse(*Invocation, FS.view(TestDir)));
 }
 
+TEST_F(PrerequisiteModulesTests, StandardLibraryManifestBehindASymlink) {
+  // lib/<triple> of the toolchain is a symlink to the library directory of
+  // another tree (a development build of libc++), whose manifest names its
+  // sources relative to where it really is: '../share' there, which is not the
+  // sibling 'share' of the symlink's location.
+  SmallString<256> ToolchainDir;
+  ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("modules-toolchain", ToolchainDir));
+  auto Cleanup = llvm::make_scope_exit(
+      [&] { llvm::sys::fs::remove_directories(ToolchainDir); });
+  auto Write = [&](llvm::StringRef Rel, llvm::StringRef Contents) {
+    SmallString<256> Abs(ToolchainDir);
+    llvm::sys::path::append(Abs, Rel);
+    ASSERT_FALSE(llvm::sys::fs::create_directories(llvm::sys::path::parent_path(Abs)));
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(Abs, EC);
+    ASSERT_FALSE(EC);
+    OS << Contents;
+  };
+  Write("real/lib/libc++.modules.json", R"json({
+  "version": 1, "revision": 1,
+  "modules": [
+    {"logical-name": "std", "source-path": "../share/std.cppm", "is-std-library": true}
+  ]
+})json");
+  Write("real/share/std.cppm", "export module std;\nexport namespace std { inline int one() { return 1; } }\n");
+  SmallString<256> RealLib(ToolchainDir), TripleLink(ToolchainDir);
+  llvm::sys::path::append(RealLib, "real", "lib");
+  llvm::sys::path::append(TripleLink, "tc", "lib");
+  ASSERT_FALSE(llvm::sys::fs::create_directories(TripleLink));
+  llvm::sys::path::append(TripleLink, "x86_64-unknown-linux-gnu");
+  ASSERT_FALSE(llvm::sys::fs::create_link(RealLib, TripleLink));
+
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  SmallString<256> Compiler(ToolchainDir);
+  llvm::sys::path::append(Compiler, "tc", "bin", "clang++");
+  CDB.FakeCompiler = std::string(Compiler);
+  CDB.addFile("Use.cpp", "import std;\nint f() { return std::one(); }\n");
+
+  ModulesBuilder Builder(CDB);
+  auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(Info);
+  HeaderSearchOptions HSOpts(TestDir);
+  Info->adjustHeaderSearchOptions(HSOpts);
+  EXPECT_TRUE(HSOpts.PrebuiltModuleFiles.count("std"));
+}
+
 TEST_F(PrerequisiteModulesTests, StandardLibraryModulesAreBuiltWithTheFlagsOfTheImporter) {
   // The module unit of std is listed by the project's own build system with
   // other flags than the unit that imports it (a build system keeps one
