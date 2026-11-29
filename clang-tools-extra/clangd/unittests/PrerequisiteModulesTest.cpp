@@ -1689,6 +1689,53 @@ import M;
   EXPECT_EQ(CDB.getGlobalScanningCount(), 1u);
 }
 
+TEST_F(PrerequisiteModulesTests, ModuleBuiltAgainstAPrebuiltModuleThatWasRebuilt) {
+  BuiltModuleForM Built(*this, FS);
+  ASSERT_FALSE(Built.Path.empty());
+
+  // The build system gives the module file of M, clangd builds N against it.
+  // The build system then writes M again to the same path: the module file of
+  // N refers to the declarations of M by position, so it cannot be read with
+  // the new file and must be built again.
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.ExtraClangFlags.push_back("-fmodule-file=M=" + Built.Path);
+  CDB.addFile("M.cppm", "export module M;\n");
+  CDB.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB.addFile("Use.cpp", "import N;\n");
+
+  ModulesBuilder Builder(CDB);
+  // The module files stay cached while an open file uses them.
+  std::vector<std::unique_ptr<PrerequisiteModules>> Alive;
+  auto pathOfN = [&] {
+    Alive.push_back(
+        Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS));
+    EXPECT_TRUE(Alive.back());
+    HeaderSearchOptions HSOpts(TestDir);
+    if (Alive.back())
+      Alive.back()->adjustHeaderSearchOptions(HSOpts);
+    return HSOpts.PrebuiltModuleFiles["N"];
+  };
+  std::string First = pathOfN();
+  ASSERT_FALSE(First.empty());
+  // Nothing changed: the module file of N is reused.
+  EXPECT_EQ(pathOfN(), First);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  {
+    int FD;
+    ASSERT_FALSE(llvm::sys::fs::openFileForReadWrite(
+        Built.Path, FD, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None));
+    auto Later = std::chrono::time_point_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now() + std::chrono::seconds(5));
+    EXPECT_FALSE(llvm::sys::fs::setLastAccessAndModificationTime(FD, Later, Later));
+    llvm::sys::fs::file_t F = llvm::sys::fs::convertFDToNativeFile(FD);
+    llvm::sys::fs::closeFile(F);
+  }
+  std::string Second = pathOfN();
+  ASSERT_FALSE(Second.empty());
+  EXPECT_NE(Second, First);
+}
+
 TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileTest) {
   MockDirectoryCompilationDatabase CDB(TestDir, FS);
 

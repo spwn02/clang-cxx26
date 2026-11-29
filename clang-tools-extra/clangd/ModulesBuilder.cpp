@@ -16,6 +16,8 @@
 #include "clang/Serialization/ModuleCache.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/xxhash.h"
 
 #include <queue>
@@ -106,6 +108,19 @@ public:
   }
 };
 
+/// Identifies the content of a module file by its size and modification time
+/// (to the nanosecond). Empty when the file cannot be inspected.
+std::string moduleFileStamp(PathRef Path) {
+  llvm::sys::fs::file_status Status;
+  if (llvm::sys::fs::status(Path, Status))
+    return "";
+  return llvm::formatv("{0}:{1}", Status.getSize(),
+                       Status.getLastModificationTime()
+                           .time_since_epoch()
+                           .count())
+      .str();
+}
+
 /// Represents a reference to a module file (*.pcm).
 class ModuleFile {
 protected:
@@ -145,7 +160,15 @@ public:
   /// to the declarations of the ones it imports by their position in them, so
   /// it can only be read with those same files: when one of them was built
   /// again, this one is built again too.
-  using ImportList = std::vector<std::pair<std::string, std::string>>;
+  /// A module file is identified by its path and by the stamp of its content:
+  /// a build system writes a rebuilt module file to the same path, and a file
+  /// built against the old one cannot be read with the new one.
+  struct Import {
+    std::string Name;
+    std::string Path;
+    std::string Stamp;
+  };
+  using ImportList = std::vector<Import>;
   const ImportList &getImports() const { return Imports; }
 
 protected:
@@ -255,9 +278,10 @@ public:
   /// Whether the module files that \param MF was built against are the ones
   /// in use.
   bool importsUnchanged(const ModuleFile &MF) const {
-    for (const auto &[Name, Path] : MF.getImports()) {
-      auto Current = getModuleFilePath(Name);
-      if (Current && *Current != Path)
+    for (const auto &Import : MF.getImports()) {
+      auto Current = getModuleFilePath(Import.Name);
+      if (Current && (*Current != Import.Path ||
+                      moduleFileStamp(*Current) != Import.Stamp))
         return false;
     }
     return true;
@@ -921,7 +945,8 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
       ModuleFile::ImportList Imports;
       for (llvm::StringRef Imported : MDB.getRequiredModules(ReqFileName))
         if (auto Path = BuiltModuleFiles.getModuleFilePath(Imported))
-          Imports.emplace_back(Imported.str(), std::move(*Path));
+          Imports.push_back(
+              {Imported.str(), *Path, moduleFileStamp(*Path)});
       (*MF)->setImports(std::move(Imports));
     }
 
