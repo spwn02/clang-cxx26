@@ -1698,6 +1698,36 @@ TEST_F(PrerequisiteModulesTests, ModuleBuiltAgainstAPrebuiltModuleThatWasRebuilt
   EXPECT_NE(Second, First);
 }
 
+TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileIsNotUsedWithAnotherBuildOfItsImport) {
+  // The build system built M and N (N imports M) and names only N. clangd
+  // builds M itself, and N refers to the declarations of M by position: it must
+  // not be read with that build of M.
+  MockDirectoryCompilationDatabase CDB1(TestDir, FS);
+  CDB1.addFile("M.cppm", "export module M;\nexport int m();\n");
+  CDB1.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB1.addFile("Use.cpp", "import N;\n");
+  ModulesBuilder Builder1(CDB1);
+  auto Info1 = Builder1.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(Info1);
+  HeaderSearchOptions HS1(TestDir);
+  Info1->adjustHeaderSearchOptions(HS1);
+  std::string NPath = HS1.PrebuiltModuleFiles["N"];
+  ASSERT_FALSE(NPath.empty());
+
+  MockDirectoryCompilationDatabase CDB2(TestDir, FS);
+  CDB2.ExtraClangFlags.push_back("-fmodule-file=N=" + NPath);
+  CDB2.addFile("M.cppm", "export module M;\nexport int m();\n");
+  CDB2.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB2.addFile("Use.cpp", "import M;\nimport N;\n");
+  ModulesBuilder Builder2(CDB2);
+  auto Info2 = Builder2.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(Info2);
+  HeaderSearchOptions HS2(TestDir);
+  Info2->adjustHeaderSearchOptions(HS2);
+  EXPECT_FALSE(HS2.PrebuiltModuleFiles["N"].empty());
+  EXPECT_NE(HS2.PrebuiltModuleFiles["N"], NPath);
+}
+
 TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileTest) {
   MockDirectoryCompilationDatabase CDB(TestDir, FS);
 
