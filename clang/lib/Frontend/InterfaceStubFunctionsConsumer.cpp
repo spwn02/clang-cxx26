@@ -271,7 +271,8 @@ public:
     if (!OS)
       return;
 
-    if (Instance.getLangOpts().DelayedTemplateParsing) {
+    if (Instance.getLangOpts().DelayedTemplateParsing &&
+        Instance.getSema().HasLateTemplateParser()) {
       clang::Sema &S = Instance.getSema();
       for (const auto *FD : v.LateParsedDecls) {
         clang::LateParsedTemplate &LPT =

@@ -31,6 +31,7 @@
 #include "clang/Basic/TokenKinds.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendAction.h"
+#include "clang/Sema/Template.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Testing/Annotations/Annotations.h"
@@ -881,6 +882,62 @@ template <class T> constexpr int use_free(T t) { return plus_one!(t.v); }
 )cpp";
   auto AST = TU.build();
   EXPECT_THAT(AST.getDiagnostics(), testing::IsEmpty());
+}
+
+TEST(ParsedASTTest, DeferredInjectedDefinitionsAfterParsing) {
+  TestTU TU = TestTU::withCode(R"cpp(
+template <class T> struct Injected {
+  consteval {
+    std::meta::queue_injection(^^{
+      int a = sizeof(b);
+      constexpr int f() const { return g(); }
+    });
+  }
+  int b = 1;
+  constexpr int g() const { return b; }
+};
+Injected<int> *Ptr;
+)cpp");
+  TU.ExtraArgs = {"-std=c++2d"};
+  TU.HeaderCode = R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using info = decltype(^^::);
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+};
+consteval auto queue_injection(token_sequence) -> void;
+} // namespace std::meta
+)cpp";
+  auto AST = TU.build();
+  ASSERT_THAT(AST.getDiagnostics(), testing::IsEmpty());
+  EXPECT_FALSE(AST.getSema().HasLateTemplateParser());
+  EXPECT_FALSE(AST.getSema().CanProcessTokenInjections());
+  EXPECT_FALSE(AST.getSema().CanParseExpressionMacroExpansion());
+  EXPECT_FALSE(AST.getSema().CanParseSpeculativeExpression());
+  EXPECT_FALSE(AST.getSema().CanParseMemInitMacroExpansion());
+  EXPECT_FALSE(AST.getSema().ParseTypeFromStringCallback);
+
+  auto *Template = const_cast<ClassTemplateDecl *>(cast<ClassTemplateDecl>(
+      &findDecl(AST, "Injected")));
+  TemplateArgument Arg(AST.getASTContext().IntTy);
+  void *InsertPos = nullptr;
+  auto *Specialization = Template->findSpecialization({Arg}, InsertPos);
+  ASSERT_NE(Specialization, nullptr);
+  ASSERT_FALSE(Specialization->isCompleteDefinition());
+
+  // ParsedAST keeps Sema alive after Parser destruction. Instantiating the
+  // specialization now must not call back through the destroyed Parser.
+  // The first callback in this path processes token injections; disable only
+  // that callback here to isolate the deferred-definition callback below.
+  AST.getSema().SetTokenInjectionCallback(nullptr);
+  auto Args = AST.getSema().getTemplateInstantiationArgs(Specialization);
+  EXPECT_FALSE(AST.getSema().InstantiateClass(
+      Specialization->getLocation(), Specialization,
+      Template->getTemplatedDecl(), Args,
+      TSK_ExplicitInstantiationDefinition));
 }
 
 } // namespace

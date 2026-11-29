@@ -1410,8 +1410,8 @@ public:
                                      DeclContext *Ctx,
                                      ArrayRef<NamedDecl *> TemplateParams,
                                      SmallVectorImpl<Expr *> &Args) const {
-      assert(DeferredMacroArgumentsCallback && OpaqueParser &&
-             "deferred macro arguments parsed without a parser");
+      if (!canParseDeferredMacroArguments())
+        return true;
       return DeferredMacroArgumentsCallback(
           OpaqueParser, RawParams, Braced, TSD, Loc, Ctx, TemplateParams, Args);
     }
@@ -1423,8 +1423,8 @@ public:
     bool parseMemInitMacroExpansion(
         Decl *Ctor, TokenSequenceData TSD, SourceRange Invocation,
         SmallVectorImpl<CXXCtorInitializer *> &Out) const {
-      assert(MemInitMacroExpansionCallback && OpaqueParser &&
-             "mem-initializer macro expansion requested without a parser");
+      if (!canParseMemInitMacroExpansion())
+        return true;
       return MemInitMacroExpansionCallback(OpaqueParser, Ctor, TSD, Invocation,
                                            Out);
     }
@@ -1435,8 +1435,8 @@ public:
 
     ExprResult parseExpressionMacroExpansion(TokenSequenceData TSD,
                                              SourceRange Invocation) const {
-      assert(ExpressionMacroExpansionCallback && OpaqueParser &&
-             "expression macro expansion requested without a parser bridge");
+      if (!canParseExpressionMacroExpansion())
+        return ExprError();
       return ExpressionMacroExpansionCallback(OpaqueParser, TSD, Invocation);
     }
 
@@ -1452,16 +1452,18 @@ public:
 
     ExprResult parseSpeculativeExpression(TokenSequenceData TSD,
                                           SourceRange Invocation) const {
-      assert(SpeculativeExpressionCallback && OpaqueParser &&
-             "speculative expression parse requested without a parser bridge");
+      if (!canParseSpeculativeExpression())
+        return ExprError();
       return SpeculativeExpressionCallback(OpaqueParser, TSD, Invocation);
     }
 
-    bool hasLateTemplateParser() const { return LateTemplateParser; }
+    bool hasLateTemplateParser() const {
+      return LateTemplateParser && OpaqueParser;
+    }
 
     void parseLateTemplate(LateParsedTemplate &LPT) const {
-      assert(LateTemplateParser && OpaqueParser &&
-             "late template parsing requested without a parser bridge");
+      if (!hasLateTemplateParser())
+        return;
       LateTemplateParser(OpaqueParser, LPT);
     }
 
@@ -1476,8 +1478,8 @@ public:
 
     void processTokenInjections(
         SmallVectorImpl<Expr::EvalStatus::TokenInjection> &Injections) const {
-      assert(TokenInjectionCallback && OpaqueParser &&
-             "token injection requested without a parser bridge");
+      if (!canProcessTokenInjections())
+        return;
       TokenInjectionCallback(OpaqueParser, Injections);
     }
 
@@ -1487,9 +1489,21 @@ public:
 
     void processDeferredInjectedDefs(const Decl *ForClass,
                                      bool ShouldParse) const {
-      assert(DeferredInjectedDefsCallback && OpaqueParser &&
-             "deferred injected defs requested without a parser bridge");
+      if (!canProcessDeferredInjectedDefs())
+        return;
       DeferredInjectedDefsCallback(OpaqueParser, ForClass, ShouldParse);
+    }
+
+    void clear() {
+      LateTemplateParser = nullptr;
+      LateTemplateParserCleanup = nullptr;
+      TokenInjectionCallback = nullptr;
+      DeferredInjectedDefsCallback = nullptr;
+      ExpressionMacroExpansionCallback = nullptr;
+      SpeculativeExpressionCallback = nullptr;
+      MemInitMacroExpansionCallback = nullptr;
+      DeferredMacroArgumentsCallback = nullptr;
+      OpaqueParser = nullptr;
     }
 
   private:
@@ -1505,6 +1519,7 @@ public:
   };
 
   void SetParserBridge(void *P) { ParserBridge.setParser(P); }
+  void ClearParserBridge() { ParserBridge.clear(); }
   void SetLateTemplateParser(
       SemaParserBridge::LateTemplateParserCB *LTP,
       SemaParserBridge::LateTemplateParserCleanupCB *LTPCleanup) {

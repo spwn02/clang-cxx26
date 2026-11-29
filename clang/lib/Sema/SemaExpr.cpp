@@ -7441,8 +7441,8 @@ bool Sema::ParseDeferredMacroArguments(ArrayRef<MacroParamKind> RawParams,
     CollectLocalDeclsForLookup(Functions.back(), E, MacroExpansionLocalScopes);
   }
 
-  assert(ParserBridge.canParseDeferredMacroArguments() &&
-         "no parser for deferred macro arguments");
+  if (!ParserBridge.canParseDeferredMacroArguments())
+    return true;
   if (ParserBridge.parseDeferredMacroArguments(
           RawParams, Braced, TSE->getTokenSequence(), E->getRParenLoc(), Ctx,
           E->getUnparsedTemplateParams(), PatternArgs)) {
@@ -8563,7 +8563,8 @@ ExprResult Sema::BuildExpressionMacroExpansion(
   SmallVector<OpaqueValueExpr *, 4> ArgOVEs;
   collectInterpolatedArguments(Expansion, ArgOVEs);
 
-  assert(CanParseExpressionMacroExpansion() && "no parser to expand into");
+  if (!CanParseExpressionMacroExpansion())
+    return ExprError();
   // The invocation, name through closing bracket: what the expansion's
   // tokens are located as expanded at. (The name is Fn's expression
   // location for a qualified or member callee too.)

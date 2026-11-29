@@ -7431,7 +7431,8 @@ expandDeferredMemInitMacro(Sema &S, CXXConstructorDecl *New,
   SourceLocation NameLoc = E->isMemberInvocation()
                                ? E->getMemberNameInfo().getLoc()
                                : E->getCallee()->getNameLoc();
-  assert(S.CanParseMemInitMacroExpansion() && "no parser to expand into");
+  if (!S.CanParseMemInitMacroExpansion())
+    return true;
   return S.ParseMemInitMacroExpansionFromParserBridge(
       New, Expansion, SourceRange(NameLoc, E->getRParenLoc()), Out);
 }

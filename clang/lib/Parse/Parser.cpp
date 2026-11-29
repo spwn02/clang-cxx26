@@ -553,6 +553,11 @@ Parser::~Parser() {
   PP.clearCodeCompletionHandler();
 
   DestroyTemplateIds();
+
+  // Sema can outlive the parser (for example, in clangd's ParsedAST). Drop
+  // every callback that captures this parser before it becomes invalid.
+  Actions.ParseTypeFromStringCallback = {};
+  Actions.ClearParserBridge();
 }
 
 void Parser::Initialize() {
