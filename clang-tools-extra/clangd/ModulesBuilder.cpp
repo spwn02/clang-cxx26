@@ -155,6 +155,9 @@ public:
 
   StringRef getModuleFilePath() const { return ModuleFilePath; }
 
+  /// Whether the file was written by a build system (it is not ours).
+  virtual bool isPrebuilt() const { return false; }
+
   /// The module files that this one was built against: the modules that its
   /// unit imports and the files of them that were used. A module file refers
   /// to the declarations of the ones it imports by their position in them, so
@@ -187,6 +190,8 @@ private:
 public:
   PrebuiltModuleFile(StringRef ModuleName, PathRef ModuleFilePath, CtorTag)
       : ModuleFile(ModuleName, ModuleFilePath) {}
+
+  bool isPrebuilt() const override { return true; }
 
   static std::shared_ptr<PrebuiltModuleFile> make(StringRef ModuleName,
                                                   PathRef ModuleFilePath) {
@@ -273,6 +278,14 @@ public:
       if (MF->getModuleName() == ModuleName)
         return MF->getModuleFilePath().str();
     return std::nullopt;
+  }
+
+  /// Whether \param ModuleName is provided by a file of the build system.
+  bool isModulePrebuilt(llvm::StringRef ModuleName) const {
+    for (const auto &MF : RequiredModules)
+      if (MF->getModuleName() == ModuleName)
+        return MF->isPrebuilt();
+    return false;
   }
 
   /// Whether the module files that \param MF was built against are the ones
@@ -806,6 +819,7 @@ public:
 private:
   /// Try to get prebuilt module files from the compilation database.
   void getPrebuiltModuleFile(StringRef ModuleName, PathRef ModuleUnitFileName,
+                             CachingProjectModules &MDB,
                              const ThreadsafeFS &TFS,
                              ReusablePrerequisiteModules &BuiltModuleFiles);
 
@@ -815,8 +829,8 @@ private:
 };
 
 void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
-    StringRef ModuleName, PathRef ModuleUnitFileName, const ThreadsafeFS &TFS,
-    ReusablePrerequisiteModules &BuiltModuleFiles) {
+    StringRef ModuleName, PathRef ModuleUnitFileName, CachingProjectModules &MDB,
+    const ThreadsafeFS &TFS, ReusablePrerequisiteModules &BuiltModuleFiles) {
   auto Cmd = getCDB().getCompileCommand(ModuleUnitFileName);
   if (!Cmd)
     return;
@@ -835,23 +849,41 @@ void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
   // cache, we still need to validate them. And it looks not helpful to add them
   // to the module cache, since we may always try to get the prebuilt module
   // files before building the module files by ourselves.
-  for (auto &[ModuleName, ModuleFilePath] :
-       CI->getHeaderSearchOpts().PrebuiltModuleFiles) {
-    if (BuiltModuleFiles.isModuleUnitBuilt(ModuleName))
-      continue;
+  // A module file refers to the declarations of the modules it imports by
+  // position, and the build system wrote it against its own files of them: it
+  // is used only together with all of them. One that imports a module that we
+  // build ourselves (std, when the build system's file is not usable) would be
+  // read against another build of it. The files are taken in the order of
+  // their imports.
+  llvm::SmallString<256> Directory(Inputs.CompileCommand.Directory);
+  bool Progress = true;
+  while (Progress) {
+    Progress = false;
+    for (auto &[Name, ModuleFilePath] :
+         CI->getHeaderSearchOpts().PrebuiltModuleFiles) {
+      if (BuiltModuleFiles.isModuleUnitBuilt(Name))
+        continue;
+      std::string Source = MDB.getSourceForModuleName(Name, ModuleUnitFileName);
+      bool ImportsAreUsable = true;
+      if (!Source.empty())
+        for (const std::string &Imported : MDB.getRequiredModules(Source))
+          if (!BuiltModuleFiles.isModulePrebuilt(Imported))
+            ImportsAreUsable = false;
+      if (!ImportsAreUsable)
+        continue;
 
-    llvm::SmallString<256> AbsoluteModuleFilePath(ModuleFilePath);
-    llvm::sys::path::make_absolute(Inputs.CompileCommand.Directory,
-                                   AbsoluteModuleFilePath);
-    if (IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
-                             TFS.view(Inputs.CompileCommand.Directory))) {
-      log("Reusing prebuilt module file {0} of module {1} for {2}",
-          ModuleFilePath, ModuleName, ModuleUnitFileName);
-      BuiltModuleFiles.addModuleFile(
-          PrebuiltModuleFile::make(ModuleName, AbsoluteModuleFilePath));
+      llvm::SmallString<256> AbsoluteModuleFilePath(ModuleFilePath);
+      llvm::sys::path::make_absolute(Directory, AbsoluteModuleFilePath);
+      if (IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
+                               TFS.view(Inputs.CompileCommand.Directory))) {
+        log("Reusing prebuilt module file {0} of module {1} for {2}",
+            ModuleFilePath, Name, ModuleUnitFileName);
+        BuiltModuleFiles.addModuleFile(
+            PrebuiltModuleFile::make(Name, AbsoluteModuleFilePath));
+        Progress = true;
+      }
     }
-  }
-}
+  }}
 
 llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
     PathRef RequiredSource, StringRef ModuleName, const ThreadsafeFS &TFS,
@@ -875,7 +907,8 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
   /// Try to get prebuilt module files from the compilation database first. This
   /// helps to avoid building the module files that are already built by the
   /// compiler.
-  getPrebuiltModuleFile(ModuleName, ModuleUnitFileName, TFS, BuiltModuleFiles);
+  getPrebuiltModuleFile(ModuleName, ModuleUnitFileName, MDB, TFS,
+                        BuiltModuleFiles);
 
   // Get Required modules in topological order.
   auto ReqModuleNames = getAllRequiredModules(RequiredSource, MDB, ModuleName);
