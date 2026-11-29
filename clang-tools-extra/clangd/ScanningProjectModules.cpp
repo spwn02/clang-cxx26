@@ -264,12 +264,33 @@ resolveStandardLibraryModule(llvm::StringRef ModuleName,
         auto Rel = Obj->getString("source-path");
         if (!Rel)
           continue;
-        llvm::SmallString<256> ManifestDir(Manifest);
-        llvm::sys::path::remove_filename(ManifestDir);
-        llvm::SmallString<256> Source(*Rel);
-        llvm::sys::path::make_absolute(ManifestDir, Source);
-        llvm::sys::path::remove_dots(Source, /*remove_dot_dot=*/true);
-        if (!llvm::sys::fs::exists(Source))
+        // The paths of the manifest are relative to where the manifest really
+        // is: a toolchain directory may expose lib/<triple> as a symlink to the
+        // library directory of another tree (a development build of libc++),
+        // and the manifest there names its sources from its own location. The
+        // location it is reached at is the fallback.
+        llvm::SmallString<256> ManifestDir;
+        llvm::SmallString<256> Source;
+        {
+          llvm::SmallVector<std::string, 2> Locations;
+          llvm::SmallString<256> Real;
+          if (!llvm::sys::fs::real_path(Manifest, Real))
+            Locations.push_back(std::string(Real));
+          Locations.push_back(Manifest);
+          for (const std::string &Location : Locations) {
+            llvm::SmallString<256> Dir(Location);
+            llvm::sys::path::remove_filename(Dir);
+            llvm::SmallString<256> Candidate(*Rel);
+            llvm::sys::path::make_absolute(Dir, Candidate);
+            llvm::sys::path::remove_dots(Candidate, /*remove_dot_dot=*/true);
+            if (llvm::sys::fs::exists(Candidate)) {
+              ManifestDir = Dir;
+              Source = Candidate;
+              break;
+            }
+          }
+        }
+        if (Source.empty())
           continue;
 
         tooling::CompileCommand Out = Importer;
