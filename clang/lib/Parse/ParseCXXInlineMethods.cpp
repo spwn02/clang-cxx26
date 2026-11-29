@@ -403,8 +403,12 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
       Toks->push_back(Tok); // So that the current token doesn't get lost
       PP.EnterTokenStream(*Toks, true, /*IsReinject*/ true);
 
-      // Consume the previously-pushed token.
-      ConsumeAnyToken();
+      // Consume the previously-pushed token. It is the token after the class
+      // definition: when the code-completion point sits there (as in
+      // 'struct S { void f(int = 1); }<cursor>;'), it must be consumed like
+      // any other token, not treated as an unexpected completion, which would
+      // cut off parsing before the saved default argument is reached.
+      ConsumeAnyToken(/*ConsumeCodeCompletionTok=*/true);
 
       // Consume the '='.
       assert(Tok.is(tok::equal) && "Default argument not starting with '='");
@@ -483,8 +487,8 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
     Toks->push_back(Tok); // So that the current token doesn't get lost
     PP.EnterTokenStream(*Toks, true, /*IsReinject*/true);
 
-    // Consume the previously-pushed token.
-    ConsumeAnyToken();
+    // Consume the previously-pushed token (see the default-argument case).
+    ConsumeAnyToken(/*ConsumeCodeCompletionTok=*/true);
 
     // C++11 [expr.prim.general]p3:
     //   If a declaration declares a member function or member function
