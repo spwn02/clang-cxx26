@@ -127,7 +127,18 @@ void State::addCallStack(unsigned Limit) {
   const Frame *Bottom = getBottomFrame();
   for (const Frame *F = Top; F != Bottom; F = F->getCaller(), ++CallIdx) {
     SourceRange CallRange = F->getCallRange();
-    assert(CallRange.isValid());
+    // A frame of a call the compiler made up (a call through a reflection
+    // function, an injected or synthesized body) has no written call to point
+    // at: use the called function instead, and leave out the note when even
+    // that has no location. This only decorates a diagnostic; it must not
+    // abort a failed evaluation (seen as a clangd crash while hovering code
+    // that evaluates reflection queries).
+    if (!CallRange.isValid()) {
+      if (const FunctionDecl *Callee = F->getCallee())
+        CallRange = Callee->getSourceRange();
+      if (!CallRange.isValid())
+        continue;
+    }
 
     // Skip this call?
     if (CallIdx >= SkipStart && CallIdx < SkipEnd) {
