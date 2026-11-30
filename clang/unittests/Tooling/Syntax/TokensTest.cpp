@@ -395,6 +395,20 @@ TEST_F(TokenCollectorTest, LocationInMiddleOfSpelledToken) {
       Pointee(RangeIs(Code.range())));
 }
 
+TEST_F(TokenCollectorTest, LocationAfterTheLastSpelledToken) {
+  llvm::Annotations Code("int a;$end^\n");
+  recordTokens(Code.code());
+  auto StartLoc = SourceMgr->getLocForStartOfFile(SourceMgr->getMainFileID());
+  // There is no token after the last one: the lookup finds nothing instead of
+  // reading past the end of the spelled tokens.
+  EXPECT_EQ(Buffer.spelledTokenContaining(
+                StartLoc.getLocWithOffset(Code.point("end"))),
+            nullptr);
+  EXPECT_EQ(Buffer.spelledTokenContaining(
+                StartLoc.getLocWithOffset(Code.point("end") + 1)),
+            nullptr);
+}
+
 TEST_F(TokenCollectorTest, MacroDirectives) {
   // Macro directives are not stored anywhere at the moment.
   std::string Code = R"cpp(
