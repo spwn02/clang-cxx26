@@ -126,6 +126,12 @@ void MissingStdForwardCheck::registerMatchers(MatchFinder *Finder) {
       unless(anyOf(hasAncestor(typeLoc()),
                    hasAncestor(expr(hasUnevaluatedContext())))));
 
+  // An expression macro invoked in a template ('fwd!(x)') is not expanded
+  // until instantiation, so what it does with its arguments is unknown here:
+  // a parameter handed to one is assumed to be forwarded by it.
+  auto PassedToMacro = macroInvocationExpr(
+      hasDescendant(declRefExpr(to(equalsBoundNode("param")))));
+
   Finder->addMatcher(
       parmVarDecl(
           parmVarDecl().bind("param"), hasIdentifier(),
@@ -133,7 +139,8 @@ void MissingStdForwardCheck::registerMatchers(MatchFinder *Finder) {
           hasAncestor(functionDecl().bind("func")),
           hasAncestor(functionDecl(
               isDefinition(), equalsBoundNode("func"), ToParam,
-              unless(anyOf(isDeleted(), hasDescendant(ForwardCallMatcher)))))),
+              unless(anyOf(isDeleted(), hasDescendant(ForwardCallMatcher),
+                           hasDescendant(PassedToMacro)))))),
       this);
 }
 

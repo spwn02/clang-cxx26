@@ -21,3 +21,17 @@ macro fwd(T &&value) {
 template <class T>
 void ordinary(T &&value) {}
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: forwarding reference parameter 'value' is never forwarded inside the function body [cppcoreguidelines-missing-std-forward]
+
+// A parameter handed to an expression macro in a template is not diagnosed:
+// the macro is not expanded until instantiation, and may forward it.
+template <class F>
+auto uses_macro(F &&predicate) {
+  return fwd!(predicate);
+}
+
+// A parameter that the macro invocation does not mention still is.
+template <class F, class G>
+auto ignores_one(F &&a, G &&b) {
+  return fwd!(a);
+}
+// CHECK-MESSAGES: :[[@LINE-3]]:29: warning: forwarding reference parameter 'b' is never forwarded inside the function body [cppcoreguidelines-missing-std-forward]
