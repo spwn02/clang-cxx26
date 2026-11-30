@@ -4869,6 +4869,21 @@ TEST(CompletionTest, FuzzyMatchMacro) {
   }
 }
 
+TEST(CompletionTest, QualifiedBySplice) {
+  // The qualifier is a splice of a dependent value: its scope is neither a
+  // namespace nor a type. Completing after it must not abort.
+  Annotations Test(R"cpp(
+using Info = decltype(^^::);
+void f() {
+  const auto sub = []<Info info>() consteval -> Info { return [:info:]::$p^; };
+}
+)cpp");
+  TestTU TU = TestTU::withCode(Test.code());
+  TU.ExtraArgs = {"-std=c++26"};
+  // Reaching the end is the check: the index is not asked about a splice.
+  (void)completions(TU, Test.point("p"), {var("x")});
+}
+
 } // namespace
 } // namespace clangd
 } // namespace clang
