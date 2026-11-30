@@ -384,10 +384,14 @@ llvm::ArrayRef<syntax::Token> TokenBuffer::spelledTokens(FileID FID) const {
 const syntax::Token *
 TokenBuffer::spelledTokenContaining(SourceLocation Loc) const {
   assert(Loc.isFileID());
+  llvm::ArrayRef<syntax::Token> Spelled =
+      spelledTokens(SourceMgr->getFileID(Loc));
   const auto *Tok = llvm::partition_point(
-      spelledTokens(SourceMgr->getFileID(Loc)),
+      Spelled,
       [&](const syntax::Token &Tok) { return Tok.endLocation() <= Loc; });
-  if (!Tok || Loc < Tok->location())
+  // A location after the last token (the end of the file, or beyond it) has no
+  // token: partition_point returns the end of the range then.
+  if (Tok == Spelled.end() || Loc < Tok->location())
     return nullptr;
   return Tok;
 }
