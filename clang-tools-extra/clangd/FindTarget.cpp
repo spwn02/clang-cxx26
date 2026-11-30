@@ -492,6 +492,10 @@ public:
     case NestedNameSpecifier::Kind::MicrosoftSuper:
       add(NNS.getAsMicrosoftSuper(), Flags);
       return;
+    case NestedNameSpecifier::Kind::Splice:
+    case NestedNameSpecifier::Kind::SpliceWithTemplate:
+      // What a splice names is known only when it is evaluated.
+      return;
     case NestedNameSpecifier::Kind::Null:
       llvm_unreachable("unexpected null nested name specifier");
     }
