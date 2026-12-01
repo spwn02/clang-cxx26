@@ -3218,7 +3218,8 @@ public:
 public:
   StmtResult ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
                                  Expr *Cond, ResultNameDecl *ResultNameDecl,
-                                 Expr *Control, ParsedAttributes &Attrs);
+                                 Expr *Control, ParsedAttributes &Attrs,
+                                 SourceLocation RParenLoc = SourceLocation());
 
   ResultNameDecl *ActOnResultNameDeclarator(ContractKind CK, Scope *S,
                                             QualType T, SourceLocation IDLoc,
@@ -3229,7 +3230,8 @@ public:
   StmtResult BuildContractStmt(ContractKind CK, SourceLocation KeywordLoc,
                                Expr *Cond, DeclStmt *ResultName,
                                bool IsTerminating, Expr *Control,
-                               ArrayRef<const Attr *> Attrs);
+                               ArrayRef<const Attr *> Attrs,
+                               SourceLocation RParenLoc = SourceLocation());
 
   ContractSpecifierDecl *
   BuildContractSpecifierDecl(ArrayRef<ContractStmt *> Contracts,

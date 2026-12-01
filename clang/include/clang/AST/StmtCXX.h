@@ -839,6 +839,8 @@ class ContractStmt final
   const Attr **getAttrPtr() { return getTrailingObjects<const Attr *>(); }
 
   SourceLocation KeywordLoc;
+  /// The ')' that closes the contract's condition.
+  SourceLocation RParenLoc;
 
   ArrayRef<Stmt *> getSubStmts() const {
     return llvm::ArrayRef(getTrailingObjects<Stmt *>(),
@@ -988,10 +990,14 @@ public:
   SourceLocation getExpressionLoc() const LLVM_READONLY {
     return getCond()->getBeginLoc();
   }
+  SourceLocation getRParenLoc() const { return RParenLoc; }
+  void setRParenLoc(SourceLocation Loc) { RParenLoc = Loc; }
+  /// The closing parenthesis of the contract; the end of its condition for a
+  /// contract that was built without one.
   SourceLocation getEndLoc() const LLVM_READONLY {
     assert(!KeywordLoc.isInvalid() &&
            "Trying to get end location on an invalid node");
-    return getCond()->getEndLoc();
+    return RParenLoc.isValid() ? RParenLoc : getCond()->getEndLoc();
   }
 
   child_range children() { return getSubStmts(); }
