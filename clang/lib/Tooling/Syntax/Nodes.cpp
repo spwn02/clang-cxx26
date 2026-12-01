@@ -118,6 +118,18 @@ raw_ostream &syntax::operator<<(raw_ostream &OS, NodeRole R) {
     return OS << "Bindings";
   case syntax::NodeRole::BindingName:
     return OS << "BindingName";
+  case syntax::NodeRole::ContractSpecifier:
+    return OS << "ContractSpecifier";
+  case syntax::NodeRole::AssertionControl:
+    return OS << "AssertionControl";
+  case syntax::NodeRole::ResultName:
+    return OS << "ResultName";
+  case syntax::NodeRole::OpenAngle:
+    return OS << "OpenAngle";
+  case syntax::NodeRole::CloseAngle:
+    return OS << "CloseAngle";
+  case syntax::NodeRole::Colon:
+    return OS << "Colon";
   case syntax::NodeRole::Case:
     return OS << "Case";
   case syntax::NodeRole::CaseKeyword:
@@ -340,6 +352,37 @@ syntax::Leaf *syntax::ReturnStatement::getReturnKeyword() {
 syntax::Expression *syntax::ReturnStatement::getReturnValue() {
   return cast_or_null<syntax::Expression>(
       findChild(syntax::NodeRole::ReturnValue));
+}
+
+syntax::Leaf *syntax::ContractAssertStatement::getContractAssertKeyword() {
+  return cast_or_null<syntax::Leaf>(
+      findChild(syntax::NodeRole::IntroducerKeyword));
+}
+
+syntax::Leaf *syntax::ContractAssertStatement::getOpenAngle() {
+  return cast_or_null<syntax::Leaf>(findChild(syntax::NodeRole::OpenAngle));
+}
+
+syntax::Expression *syntax::ContractAssertStatement::getAssertionControl() {
+  return cast_or_null<syntax::Expression>(
+      findChild(syntax::NodeRole::AssertionControl));
+}
+
+syntax::Leaf *syntax::ContractAssertStatement::getCloseAngle() {
+  return cast_or_null<syntax::Leaf>(findChild(syntax::NodeRole::CloseAngle));
+}
+
+syntax::Leaf *syntax::ContractAssertStatement::getOpenParen() {
+  return cast_or_null<syntax::Leaf>(findChild(syntax::NodeRole::OpenParen));
+}
+
+syntax::Expression *syntax::ContractAssertStatement::getCondition() {
+  return cast_or_null<syntax::Expression>(
+      findChild(syntax::NodeRole::Condition));
+}
+
+syntax::Leaf *syntax::ContractAssertStatement::getCloseParen() {
+  return cast_or_null<syntax::Leaf>(findChild(syntax::NodeRole::CloseParen));
 }
 
 syntax::Leaf *syntax::DoReturnStatement::getDoReturnKeyword() {

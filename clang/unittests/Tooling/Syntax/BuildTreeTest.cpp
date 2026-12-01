@@ -113,6 +113,263 @@ INSTANTIATE_TEST_SUITE_P(
       return Info.param.toShortString();
     });
 
+// Function contracts (P2900, C++26) and contract_assert.
+class BuildSyntaxTreeContractTest : public BuildSyntaxTreeTest {};
+
+INSTANTIATE_TEST_SUITE_P(
+    SyntaxTreeTests, BuildSyntaxTreeContractTest,
+    testing::Values([] {
+      TestClangConfig Config;
+      Config.Language = Lang_CXX26;
+      Config.Target = "x86_64-pc-linux-gnu";
+      return Config;
+    }()),
+    [](const testing::TestParamInfo<TestClangConfig> &Info) {
+      return Info.param.toShortString();
+    });
+
+// A function's contract specifiers follow its declarator; they are nodes of
+// their own, not unknown declarations with stray parentheses.
+TEST_P(BuildSyntaxTreeContractTest, PreAndPostWithResultName) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+int f(int x) [[pre(x > 0)]] [[post(r: r > 0)]] { return x; }
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractSpecifier ContractSpecifier
+|-'post' IntroducerKeyword
+|-'(' OpenParen
+|-'r' ResultName
+|-':' Colon
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'r'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt"}));
+}
+
+TEST_P(BuildSyntaxTreeContractTest, ContractAssertStatement) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+void f(int x) { [[contract_assert(x != 1);]] }
+)cpp", {R"txt(
+ContractAssertStatement Statement
+|-'contract_assert' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'!=' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'1' LiteralToken
+|-')' CloseParen
+`-';'
+)txt"}));
+}
+
+TEST_P(BuildSyntaxTreeContractTest, AssertionControl) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+namespace std::contracts::controls {
+inline namespace __p4451 {
+struct __enforced_t {};
+inline constexpr __enforced_t enforced{};
+}
+}
+void f(int x) [[pre<std::contracts::controls::enforced>(x > 0)]];
+void g(int x) { [[contract_assert<std::contracts::controls::enforced>(x != 1);]] }
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'<' OpenAngle
+|-IdExpression AssertionControl
+| |-NestedNameSpecifier Qualifier
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'std'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'contracts'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'controls'
+| | `-'::' ListDelimiter
+| `-UnqualifiedId UnqualifiedId
+|   `-'enforced'
+|-'>' CloseAngle
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractAssertStatement Statement
+|-'contract_assert' IntroducerKeyword
+|-'<' OpenAngle
+|-IdExpression AssertionControl
+| |-NestedNameSpecifier Qualifier
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'std'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'contracts'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'controls'
+| | `-'::' ListDelimiter
+| `-UnqualifiedId UnqualifiedId
+|   `-'enforced'
+|-'>' CloseAngle
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'!=' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'1' LiteralToken
+|-')' CloseParen
+`-';'
+)txt"}));
+}
+
+TEST_P(BuildSyntaxTreeContractTest, AfterTrailingReturnType) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+auto g(int x) -> int [[pre(x > 0)]];
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt"}));
+}
+
+// The closing parenthesis ends the contract: the statement that contains it
+// ends there too (it used to end at the condition).
+TEST_P(BuildSyntaxTreeContractTest, AssertionAsTheBodyOfAnIf) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+void f(int x) {
+  [[if (x) contract_assert(x > 1);]]
+}
+)cpp", {R"txt(
+IfStatement Statement
+|-'if' IntroducerKeyword
+|-'('
+|-ExpressionStatement Condition
+| `-IdExpression Expression
+|   `-UnqualifiedId UnqualifiedId
+|     `-'x'
+|-')'
+`-ContractAssertStatement ThenStatement
+  |-'contract_assert' IntroducerKeyword
+  |-'(' OpenParen
+  |-BinaryOperatorExpression Condition
+  | |-IdExpression LeftHandSide
+  | | `-UnqualifiedId UnqualifiedId
+  | |   `-'x'
+  | |-'>' OperatorToken
+  | `-IntegerLiteralExpression RightHandSide
+  |   `-'1' LiteralToken
+  |-')' CloseParen
+  `-';'
+)txt"}));
+}
+
+TEST_P(BuildSyntaxTreeContractTest, InATemplate) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+template <class T>
+T id(T t) [[pre(t == t)]] { return t; }
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'t'
+| |-'==' OperatorToken
+| `-IdExpression RightHandSide
+|   `-UnqualifiedId UnqualifiedId
+|     `-'t'
+`-')' CloseParen
+)txt"}));
+}
+
+// Contracts on virtual functions (P3097R3) are C++29.
+class BuildSyntaxTreeContractCxx29Test : public BuildSyntaxTreeTest {
+public:
+  BuildSyntaxTreeContractCxx29Test() { ExtraArgs = {"-std=c++2d"}; }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    SyntaxTreeTests, BuildSyntaxTreeContractCxx29Test,
+    testing::Values([] {
+      TestClangConfig Config;
+      Config.Language = Lang_CXX26;
+      Config.Target = "x86_64-pc-linux-gnu";
+      return Config;
+    }()),
+    [](const testing::TestParamInfo<TestClangConfig> &Info) {
+      return Info.param.toShortString();
+    });
+
+TEST_P(BuildSyntaxTreeContractCxx29Test, VirtualFunction) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+struct B {
+  virtual int h(int x) [[pre(x > 0)]] [[post(r: r > 0)]];
+};
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractSpecifier ContractSpecifier
+|-'post' IntroducerKeyword
+|-'(' OpenParen
+|-'r' ResultName
+|-':' Colon
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'r'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt"}));
+}
+
 // C++29 pattern matching has nodes for selections, cases, guards, tests,
 // conditions and every kind of pattern.
 // A match selection expression: its cases hold a pattern, an optional guard,

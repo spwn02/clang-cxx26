@@ -401,6 +401,30 @@ def DecompositionPattern : Sequence<Pattern> {
   ];
 }
 
+// Function contracts (P2900, C++26).
+def ContractSpecifier : Sequence<Tree> {
+  let documentation = [{
+    A function contract specifier, which follows the declarator (and its
+    trailing return type) of a function: `pre(x > 0)`, `post(r: r > 0)`, or
+    one with an assertion-control specifier `pre<enforced>(x > 0)`.
+  }];
+  let children = [
+    Role<"IntroducerKeyword", Token<"identifier">>,
+    Role<"OpenAngle", Token<"less">>,
+    Role<"AssertionControl", Expression>,
+    Role<"CloseAngle", Token<"greater">>,
+    Role<"OpenParen", Token<"l_paren">>,
+    Role<"ResultName", Token<"identifier">>,
+    Role<"Colon", Token<"colon">>,
+    Role<"Condition", Expression>,
+    Role<"CloseParen", Token<"r_paren">>,
+  ];
+}
+
+// `contract_assert(x != 1);`, or with an assertion-control specifier,
+// `contract_assert<enforced>(x != 1);` (P2900)
+def ContractAssertStatement : External<Statement> {}
+
 // A match case: `case pattern guard? => statement`.
 def MatchCase : External<Tree> {}
 // The guard of a match case: `if (init-statement? condition)`.
