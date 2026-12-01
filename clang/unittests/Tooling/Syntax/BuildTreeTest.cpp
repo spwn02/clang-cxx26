@@ -162,6 +162,75 @@ ContractSpecifier ContractSpecifier
 )txt"}));
 }
 
+// The whole translation unit: contracts are nodes of their own, with no
+// unknown declaration or statement around them and no stray token left over.
+TEST_P(BuildSyntaxTreeContractTest, WholeTranslationUnit) {
+  EXPECT_TRUE(treeDumpEqual(R"cpp(
+int f(int x) pre(x > 0) post(r: r > 0) { contract_assert(x != 1); return x; }
+)cpp", R"txt(
+TranslationUnit Detached
+`-SimpleDeclaration
+  |-'int'
+  |-DeclaratorList Declarators
+  | `-SimpleDeclarator ListElement
+  |   |-'f'
+  |   `-ParametersAndQualifiers
+  |     |-'(' OpenParen
+  |     |-ParameterDeclarationList Parameters
+  |     | `-SimpleDeclaration ListElement
+  |     |   |-'int'
+  |     |   `-DeclaratorList Declarators
+  |     |     `-SimpleDeclarator ListElement
+  |     |       `-'x'
+  |     `-')' CloseParen
+  |-ContractSpecifier ContractSpecifier
+  | |-'pre' IntroducerKeyword
+  | |-'(' OpenParen
+  | |-BinaryOperatorExpression Condition
+  | | |-IdExpression LeftHandSide
+  | | | `-UnqualifiedId UnqualifiedId
+  | | |   `-'x'
+  | | |-'>' OperatorToken
+  | | `-IntegerLiteralExpression RightHandSide
+  | |   `-'0' LiteralToken
+  | `-')' CloseParen
+  |-ContractSpecifier ContractSpecifier
+  | |-'post' IntroducerKeyword
+  | |-'(' OpenParen
+  | |-'r' ResultName
+  | |-':' Colon
+  | |-BinaryOperatorExpression Condition
+  | | |-IdExpression LeftHandSide
+  | | | `-UnqualifiedId UnqualifiedId
+  | | |   `-'r'
+  | | |-'>' OperatorToken
+  | | `-IntegerLiteralExpression RightHandSide
+  | |   `-'0' LiteralToken
+  | `-')' CloseParen
+  `-CompoundStatement
+    |-'{' OpenParen
+    |-ContractAssertStatement Statement
+    | |-'contract_assert' IntroducerKeyword
+    | |-'(' OpenParen
+    | |-BinaryOperatorExpression Condition
+    | | |-IdExpression LeftHandSide
+    | | | `-UnqualifiedId UnqualifiedId
+    | | |   `-'x'
+    | | |-'!=' OperatorToken
+    | | `-IntegerLiteralExpression RightHandSide
+    | |   `-'1' LiteralToken
+    | |-')' CloseParen
+    | `-';'
+    |-ReturnStatement Statement
+    | |-'return' IntroducerKeyword
+    | |-IdExpression ReturnValue
+    | | `-UnqualifiedId UnqualifiedId
+    | |   `-'x'
+    | `-';'
+    `-'}' CloseParen
+)txt"));
+}
+
 TEST_P(BuildSyntaxTreeContractTest, ContractAssertStatement) {
   EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
 void f(int x) { [[contract_assert(x != 1);]] }
@@ -316,6 +385,75 @@ ContractSpecifier ContractSpecifier
 |     `-'t'
 `-')' CloseParen
 )txt"}));
+}
+
+// Contracts the tree builder must survive: half-typed code (the parser leaves
+// the closing parenthesis out), and valid shapes with attributes, macros,
+// lambdas and constructors. Only that a tree is built is asserted here.
+TEST_P(BuildSyntaxTreeContractTest, SurvivesPreWithoutClosingParen) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+void f(int x) pre(x > 0;
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesPreWithoutCondition) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+void f(int x) pre(;
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesAssertWithoutClosingParen) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+void f(int x) { contract_assert(x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesPostWithResultNameAndNoCondition) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+int f(int x) post(r: ) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesResultNameInAPrecondition) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+int f(int x) pre(r: x > 0) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesAttributeOnTheResultName) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+int f(int x) post(r [[maybe_unused]]: r > 0) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesAttributeAfterTheKeyword) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+int f(int x) pre [[deprecated]] (x > 0) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesContractFromAMacro) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+#define PRE(c) pre(c)\nint f(int x) PRE(x > 0) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesConditionFromAMacro) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+#define COND x > 0\nint f(int x) pre(COND) { return x; }
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesOnALambda) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+auto l = [](int x) pre(x > 0) { return x; };
+)cpp", GetParam()), nullptr);
+}
+
+TEST_P(BuildSyntaxTreeContractTest, SurvivesOnAConstructor) {
+  EXPECT_NE(buildTree(/*error-ok*/ R"cpp(
+struct S { int m; S(int x) pre(x > 0) : m(x) {} };
+)cpp", GetParam()), nullptr);
 }
 
 // Contracts on virtual functions (P3097R3) are C++29.

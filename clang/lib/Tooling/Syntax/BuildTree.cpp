@@ -1190,28 +1190,75 @@ public:
     return WalkUpFromContractStmt(S);
   }
 
+  /// Whether the tokens of \p S are written as `keyword <control>? ( name: ?
+  /// condition )`, so that each can be given its role. Half-typed code is not:
+  /// the parser leaves out the closing parenthesis, or builds a recovery
+  /// expression for the condition that is the parenthesis itself.
+  bool isWellFormedContract(const ContractStmt *S) const {
+    const SourceManager &SM = Builder.sourceManager();
+    const Expr *Cond = S->getCond();
+    if (!Cond || Cond->containsErrors() || S->getRParenLoc().isInvalid() ||
+        !S->getKeywordLoc().isFileID() || !Cond->getBeginLoc().isFileID() ||
+        !Cond->getEndLoc().isFileID() || !S->getRParenLoc().isFileID())
+      return false;
+    if (!SM.isBeforeInTranslationUnit(Cond->getEndLoc(), S->getRParenLoc()))
+      return false;
+
+    const syntax::Token *Keyword = Builder.findToken(S->getKeywordLoc());
+    const bool IsAssertion = S->getContractKind() == ContractKind::Assert;
+    if (Keyword->kind() !=
+        (IsAssertion ? clang::tok::kw_contract_assert : clang::tok::identifier))
+      return false;
+
+    if (const Expr *Control = S->getControlExpr()) {
+      if (Control->containsErrors() || !Control->getBeginLoc().isFileID() ||
+          !Control->getEndLoc().isFileID())
+        return false;
+      if (std::next(Keyword)->kind() != clang::tok::less ||
+          std::next(Builder.findToken(Control->getEndLoc()))->kind() !=
+              clang::tok::greater)
+        return false;
+    }
+
+    const syntax::Token *CondBegin = Builder.findToken(Cond->getBeginLoc());
+    if (S->hasResultName()) {
+      // ( name : condition
+      const syntax::Token *Colon = std::prev(CondBegin);
+      const syntax::Token *Name = std::prev(Colon);
+      if (Colon->kind() != clang::tok::colon ||
+          Name->kind() != clang::tok::identifier ||
+          Name->location() != S->getResultName()->getLocation() ||
+          std::prev(Name)->kind() != clang::tok::l_paren)
+        return false;
+    } else if (std::prev(CondBegin)->kind() != clang::tok::l_paren) {
+      return false;
+    }
+    return Builder.findToken(S->getRParenLoc())->kind() == clang::tok::r_paren &&
+           std::next(Builder.findToken(Cond->getEndLoc())) ==
+               Builder.findToken(S->getRParenLoc());
+  }
+
   bool WalkUpFromContractStmt(ContractStmt *S) {
     using NodeRole = syntax::NodeRole;
+    // What is not written as expected stays an unknown statement.
+    if (!isWellFormedContract(S))
+      return WalkUpFromStmt(S);
     const bool IsAssertion = S->getContractKind() == ContractKind::Assert;
 
     const syntax::Token *Keyword = Builder.findToken(S->getKeywordLoc());
     Builder.markChildToken(Keyword, NodeRole::IntroducerKeyword);
 
     if (Expr *Control = S->getControlExpr()) {
-      const syntax::Token *Open = std::next(Keyword);
-      if (Open->kind() == clang::tok::less)
-        Builder.markChildToken(Open, NodeRole::OpenAngle);
+      Builder.markChildToken(std::next(Keyword), NodeRole::OpenAngle);
       Builder.markExprChild(Control, NodeRole::AssertionControl);
-      const syntax::Token *Close =
-          std::next(Builder.findToken(Control->getEndLoc()));
-      if (Close->kind() == clang::tok::greater)
-        Builder.markChildToken(Close, NodeRole::CloseAngle);
+      Builder.markChildToken(
+          std::next(Builder.findToken(Control->getEndLoc())),
+          NodeRole::CloseAngle);
     }
 
     Expr *Cond = S->getCond();
     const syntax::Token *CondBegin = Builder.findToken(Cond->getBeginLoc());
     if (S->hasResultName()) {
-      // ( name : condition
       const syntax::Token *Colon = std::prev(CondBegin);
       const syntax::Token *Name = std::prev(Colon);
       Builder.markChildToken(std::prev(Name), NodeRole::OpenParen);
@@ -1221,10 +1268,7 @@ public:
       Builder.markChildToken(std::prev(CondBegin), NodeRole::OpenParen);
     }
     Builder.markExprChild(Cond, NodeRole::Condition);
-    const syntax::Token *CloseParen =
-        S->getRParenLoc().isValid()
-            ? Builder.findToken(S->getRParenLoc())
-            : std::next(Builder.findToken(Cond->getEndLoc()));
+    const syntax::Token *CloseParen = Builder.findToken(S->getRParenLoc());
     Builder.markChildToken(CloseParen, NodeRole::CloseParen);
 
     const syntax::Token *Last = CloseParen;
