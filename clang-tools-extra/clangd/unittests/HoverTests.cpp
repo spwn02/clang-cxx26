@@ -1595,6 +1595,32 @@ TEST(Hover, ContractConditions) {
   }
 }
 
+// The assertion-control specifier of a contract names an entity, which is
+// hovered (and navigated to) like any other.
+TEST(Hover, ContractAssertionControl) {
+  const char *Stub = R"cpp(
+namespace std::contracts::controls {
+inline namespace __p4451 {
+struct __enforced_t {};
+inline constexpr __enforced_t enforced{};
+}
+}
+)cpp";
+  const char *Cases[] = {
+      "int f(int x) pre<std::contracts::controls::$p^enforced>(x > 0) { return x; }",
+      "void f(int x) { contract_assert<std::contracts::controls::$p^enforced>(x != 1); }",
+  };
+  for (const char *Case : Cases) {
+    Annotations T(std::string(Stub) + Case);
+    TestTU TU = TestTU::withCode(T.code());
+    TU.ExtraArgs.push_back("-std=c++26");
+    auto AST = TU.build();
+    auto H = getHover(AST, T.point("p"), format::getLLVMStyle(), nullptr);
+    ASSERT_TRUE(H) << Case;
+    EXPECT_EQ(H->Name, "enforced") << Case;
+  }
+}
+
 TEST(Hover, DefinitionLanuage) {
   struct {
     const char *const Code;
