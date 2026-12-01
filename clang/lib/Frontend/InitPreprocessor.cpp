@@ -775,6 +775,10 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
   if (LangOpts.Contracts)
     Builder.defineMacro("__cpp_contracts", "202611L"); // P4451R2
 
+  // P0085R4 0o octal literals. PROVISIONAL value: the paper gives none (#549).
+  if (LangOpts.CPlusPlus29)
+    Builder.defineMacro("__cpp_0o_octals", "202611L");
+
   // P3568R4: break label; and continue label;
   if (LangOpts.CPlusPlus && LangOpts.NamedLoops)
     Builder.defineMacro("__cpp_break_label", "202611L");

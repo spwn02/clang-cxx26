@@ -272,6 +272,10 @@ C++2d (C++29) Feature Support
   (P2806); C++29 features are not available in earlier modes, not even as
   extensions. ``__cpp_do_expressions`` is defined as ``1`` while the
   paper is not adopted. See :ref:`do expressions <do_expressions>`.
+- Added ``0o`` octal literals (P0085R4, compiler side) in ``-std=c++29`` without the extension warning, and the
+  deprecation warning (``-Wdeprecated-octal-literals``) for octal literals without the prefix other than ``0``.
+  ``__cpp_0o_octals`` is ``202611L``; **provisional**, the paper gives no value, and the adopted R5 is not yet
+  published.
 - Added ``break label;`` and ``continue label;`` (P3568R4) under ``-std=c++29``; ``__cpp_break_label`` is
   ``202611L``. The label names the innermost enclosing iteration statement, expansion statement or ``switch`` it
   labels (every label of a chain does, ``continue`` needs an iteration or expansion statement). Duplicate labels

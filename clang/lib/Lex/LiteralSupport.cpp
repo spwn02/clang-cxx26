@@ -1460,8 +1460,10 @@ void NumericLiteralParser::ParseNumberStartingWithZero(SourceLocation TokLoc) {
   // Parse a potential octal literal prefix.
   bool IsSingleZero = false;
   if ((c1 == 'O' || c1 == 'o') && (s[1] >= '0' && s[1] <= '7')) {
-    unsigned DiagId;
-    if (LangOpts.C2y)
+    unsigned DiagId = 0;
+    if (LangOpts.CPlusPlus29)
+      DiagId = 0; // P0085R4: part of C++29, no extension warning
+    else if (LangOpts.C2y)
       DiagId = diag::warn_c2y_compat_octal_literal;
     else if (LangOpts.CPlusPlus)
       DiagId = diag::ext_cpp_octal_literal;
@@ -1473,7 +1475,7 @@ void NumericLiteralParser::ParseNumberStartingWithZero(SourceLocation TokLoc) {
     // similar need for binary literals above. It would be best for this to be
     // handled by the diagnostics engine instead of with ad hoc solutions. This
     // same concern exists below for issuing the deprecation warning.
-    if (!SM.isInSystemMacro(TokLoc))
+    if (DiagId && !SM.isInSystemMacro(TokLoc))
       Diags.Report(TokLoc, DiagId);
 
     ++s;
@@ -1499,7 +1501,8 @@ void NumericLiteralParser::ParseNumberStartingWithZero(SourceLocation TokLoc) {
     // diagnose as being an obsolescent feature starting in C2y. If the token
     // location is from a macro expansion where the macro was defined in a
     // system header, suppress the diagnostic.
-    if (radix == 8 && LangOpts.C2y && !hadError && !IsSingleZero &&
+    // C++29 (P0085R4) deprecates them as well.
+    if (radix == 8 && (LangOpts.C2y || LangOpts.CPlusPlus29) && !hadError && !IsSingleZero &&
         !SM.isInSystemMacro(TokLoc))
       Diags.Report(TokLoc, diag::warn_unprefixed_octal_deprecated);
   });
