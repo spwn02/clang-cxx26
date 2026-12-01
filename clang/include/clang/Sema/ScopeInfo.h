@@ -213,6 +213,20 @@ public:
   /// is incomplete (because we dropped an invalid one while parsing).
   using SwitchInfo = llvm::PointerIntPair<SwitchStmt*, 1, bool>;
 
+  /// The labels whose labeled statement is being parsed (C++29: a label may
+  /// be defined more than once, P3568R4).
+  llvm::SmallPtrSet<const LabelDecl *, 4> LabelsBeingDefined;
+
+  /// The labels (as found by name lookup, what a 'goto' names) that are defined
+  /// more than once in this function (C++29), and where the others are.
+  llvm::SmallPtrSet<const LabelDecl *, 2> DuplicatedLabels;
+  SmallVector<std::pair<const LabelDecl *, SourceLocation>, 2>
+      DuplicateLabelDefinitions;
+
+  /// The 'goto' statements to a label (C++29): a 'goto' to a label that is
+  /// defined more than once is ill-formed, known when the function ends.
+  SmallVector<std::pair<LabelDecl *, SourceLocation>, 4> GotoLabelUses;
+
   /// SwitchStack - This is the current set of active switch statements in the
   /// block.
   SmallVector<SwitchInfo, 8> SwitchStack;

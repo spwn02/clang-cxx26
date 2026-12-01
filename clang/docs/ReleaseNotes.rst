@@ -272,6 +272,11 @@ C++2d (C++29) Feature Support
   (P2806); C++29 features are not available in earlier modes, not even as
   extensions. ``__cpp_do_expressions`` is defined as ``1`` while the
   paper is not adopted. See :ref:`do expressions <do_expressions>`.
+- Added ``break label;`` and ``continue label;`` (P3568R4) under ``-std=c++29``; ``__cpp_break_label`` is
+  ``202611L``. The label names the innermost enclosing iteration statement, expansion statement or ``switch`` it
+  labels (every label of a chain does, ``continue`` needs an iteration or expansion statement). Duplicate labels
+  are allowed and nest; a ``goto`` to a label that is defined more than once is ill-formed. Earlier modes keep the
+  C2y behaviour behind ``-fnamed-loops``. The new constant interpreter does not support expansion statements yet.
 - Added token sequence injection (P4380R1, exploratory) under ``-std=c++29``: ``^^{ ... }`` token sequence literals,
   ``\\(e)`` interpolation, ``std::meta::queue_injection``, annotation injection hooks and ``__macro`` expression macros
   invoked as ``name!(...)`` (``macro`` is accepted as an alias of ``__macro``, a keyword only where a macro declaration

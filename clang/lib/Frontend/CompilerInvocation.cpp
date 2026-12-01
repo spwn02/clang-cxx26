@@ -623,7 +623,8 @@ static bool FixupInvocation(CompilerInvocation &Invocation,
   }
 
   LangOpts.NamedLoops =
-      Args.hasFlag(OPT_fnamed_loops, OPT_fno_named_loops, LangOpts.C2y);
+      Args.hasFlag(OPT_fnamed_loops, OPT_fno_named_loops,
+                   LangOpts.C2y || LangOpts.CPlusPlus29);
 
   // Prevent the user from specifying both -fsycl-is-device and -fsycl-is-host.
   if (LangOpts.SYCLIsDevice && LangOpts.SYCLIsHost)

@@ -100,7 +100,7 @@ void Scope::Init(Scope *parent, FlagsType flags) {
   UsingDirectives.clear();
   Entity = nullptr;
   ErrorTrap.reset();
-  PrecedingLabel = nullptr;
+  PrecedingLabels.clear();
   NRVO = std::nullopt;
 }
 

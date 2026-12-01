@@ -7859,17 +7859,23 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
         assert(Expansion && "missing expansion");
 
         ESR = EvaluateLoopBody(Result, Info, Expansion);
+        // A break or continue of an enclosing statement ('break outer;') leaves
+        // this expansion statement; only one that targets it, or an unnamed
+        // one, ends or continues the expansion.
+        if (ShouldPropagateBreakContinue(Info, ES, &Scope, ESR))
+          return ESR;
         switch (ESR) {
-        case ESR_Break:
-          Continue = false;
-          break;
         case ESR_Failed:
         case ESR_Returned:
         case ESR_CaseNotFound:
         case ESR_DoReturn:
           return ESR;
         case ESR_Succeeded:
+          // A break that targets this statement.
+          Continue = false;
+          break;
         case ESR_Continue:
+        case ESR_Break:
           break;
         }
       }

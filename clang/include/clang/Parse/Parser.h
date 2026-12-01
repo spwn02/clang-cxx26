@@ -7608,7 +7608,26 @@ public:
   /// \endverbatim
   ///
   StmtResult ParseLabeledStatement(ParsedAttributes &Attrs,
-                                   ParsedStmtContext StmtCtx);
+                                   ParsedStmtContext StmtCtx,
+                                   LabelDecl *PrecedingLabel = nullptr);
+
+  /// The labels that directly precede the statement being parsed, outermost
+  /// first ('a: b: while'): valid while a labeled statement's body is parsed.
+  /// Break and continue name a label of the statement they target (P3568R4).
+  SmallVector<LabelDecl *, 2> LabelChain;
+  /// The labels of the statement that follows \p PrecedingLabel.
+  ArrayRef<LabelDecl *> labelsOfNextStatement(LabelDecl *PrecedingLabel) {
+    if (!PrecedingLabel)
+      return {};
+    assert(!LabelChain.empty() && LabelChain.back() == PrecedingLabel &&
+           "the chain is that of the preceding label");
+    // C2y and the pre-C++29 extension: only the label directly in front of
+    // the statement names it.
+    // C++29 (P3568R4): every label of a chain does.
+    if (!getLangOpts().CPlusPlus29)
+      return ArrayRef<LabelDecl *>(LabelChain).take_back(1);
+    return LabelChain;
+  }
 
   /// ParseCaseStatement
   /// \verbatim

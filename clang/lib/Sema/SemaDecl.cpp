@@ -2331,8 +2331,29 @@ void Sema::ActOnPopScope(SourceLocation Loc, Scope *S, bool DiagnoseDecls) {
 
     // If this was a forward reference to a label, verify it was defined.
     if (DiagnoseDecls) {
-      if (LabelDecl *LD = dyn_cast<LabelDecl>(D))
+      if (LabelDecl *LD = dyn_cast<LabelDecl>(D)) {
         CheckPoppedLabel(LD, *this, addDiag);
+        // C++29 (P3568R4): a 'goto' to a label defined more than once.
+        if (getLangOpts().CPlusPlus29)
+          if (FunctionScopeInfo *FSI = getCurFunction())
+            if (FSI->DuplicatedLabels.count(LD)) {
+              bool Reported = false;
+              for (const auto &Use : FSI->GotoLabelUses)
+                if (Use.first == LD) {
+                  Diag(Use.second, diag::err_goto_duplicate_label) << LD;
+                  Reported = true;
+                }
+              if (Reported) {
+                Diag(LD->getLocation(), diag::note_duplicate_label_defined_here)
+                    << LD;
+                for (const auto &Def : FSI->DuplicateLabelDefinitions)
+                  if (Def.first == LD)
+                    Diag(Def.second,
+                         diag::note_duplicate_label_defined_here)
+                        << LD;
+              }
+            }
+      }
     }
 
     // Partial translation units that are created in incremental processing must

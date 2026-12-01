@@ -16,6 +16,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclGroup.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
@@ -1497,7 +1498,14 @@ const Stmt *LabelStmt::getInnermostLabeledStmt() const {
 const Stmt *LoopControlStmt::getNamedLoopOrSwitch() const {
   if (!hasLabelTarget())
     return nullptr;
-  return getLabelDecl()->getStmt()->getInnermostLabeledStmt();
+  const Stmt *S = getLabelDecl()->getStmt()->getInnermostLabeledStmt();
+  // An expansion statement is wrapped in a declaration statement: it is the
+  // expansion statement that a label on it labels.
+  if (const auto *DS = dyn_cast_or_null<DeclStmt>(S); DS && DS->isSingleDecl())
+    if (const auto *ESD = dyn_cast<ExpansionStmtDecl>(DS->getSingleDecl()))
+      if (ESD->getStmt())
+        return ESD->getStmt();
+  return S;
 }
 
 DeferStmt::DeferStmt(EmptyShell Empty) : Stmt(DeferStmtClass, Empty) {}

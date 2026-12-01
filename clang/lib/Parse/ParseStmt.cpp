@@ -216,7 +216,7 @@ Retry:
       takeAndConcatenateAttrs(CXX11Attrs, std::move(GNUAttrs));
 
       // identifier ':' statement
-      return ParseLabeledStatement(CXX11Attrs, StmtCtx);
+      return ParseLabeledStatement(CXX11Attrs, StmtCtx, PrecedingLabel);
     }
 
     // Look up the identifier, and typo-correct it to a keyword if it's not
@@ -805,7 +805,8 @@ static void DiagnoseLabelFollowedByDecl(Parser &P, const Stmt *SubStmt) {
 }
 
 StmtResult Parser::ParseLabeledStatement(ParsedAttributes &Attrs,
-                                         ParsedStmtContext StmtCtx) {
+                                         ParsedStmtContext StmtCtx,
+                                         LabelDecl *PrecedingLabel) {
   assert(Tok.is(tok::identifier) && Tok.getIdentifierInfo() &&
          "Not an identifier!");
 
@@ -822,8 +823,17 @@ StmtResult Parser::ParseLabeledStatement(ParsedAttributes &Attrs,
   // identifier ':' statement
   SourceLocation ColonLoc = ConsumeToken();
 
-  LabelDecl *LD = Actions.LookupOrCreateLabel(IdentTok.getIdentifierInfo(),
-                                              IdentTok.getLocation());
+  LabelDecl *LD = Actions.LookupOrCreateLabelForStmt(
+      IdentTok.getIdentifierInfo(), IdentTok.getLocation());
+
+  // The labels of the statement that follows: those that precede this label
+  // ('a: b: while' labels the loop with both), and this one.
+  SmallVector<LabelDecl *, 2> ChainOfBody;
+  if (PrecedingLabel)
+    ChainOfBody.assign(LabelChain.begin(), LabelChain.end());
+  ChainOfBody.push_back(LD);
+  SmallVector<LabelDecl *, 2> SavedChain = std::move(LabelChain);
+  LabelChain = std::move(ChainOfBody);
 
   // Read label attributes, if present.
   StmtResult SubStmt;
@@ -864,6 +874,8 @@ StmtResult Parser::ParseLabeledStatement(ParsedAttributes &Attrs,
   // Broken substmt shouldn't prevent the label from being added to the AST.
   if (SubStmt.isInvalid())
     SubStmt = Actions.ActOnNullStmt(ColonLoc);
+
+  LabelChain = std::move(SavedChain);
 
   DiagnoseLabelFollowedByDecl(*this, SubStmt.get());
 
@@ -1934,7 +1946,7 @@ StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
   // condition and a new scope for substatement in C++.
   //
   getCurScope()->AddFlags(Scope::BreakScope);
-  getCurScope()->setPrecedingLabel(PrecedingLabel);
+  getCurScope()->setPrecedingLabels(labelsOfNextStatement(PrecedingLabel));
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
 
   // We have incremented the mangling number for the SwitchScope and the
@@ -2000,7 +2012,7 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
   // combinations, so diagnose that here in OpenACC mode.
   SemaOpenACC::LoopInConstructRAII LCR{getActions().OpenACC()};
   getActions().OpenACC().ActOnWhileStmt(WhileLoc);
-  getCurScope()->setPrecedingLabel(PrecedingLabel);
+  getCurScope()->setPrecedingLabels(labelsOfNextStatement(PrecedingLabel));
 
   // C99 6.8.5p5 - In C99, the body of the while statement is a scope, even if
   // there is no compound stmt.  C90 does not have this clause.  We only do this
@@ -2061,7 +2073,7 @@ StmtResult Parser::ParseDoStatement(LabelDecl *PrecedingLabel) {
   // combinations, so diagnose that here in OpenACC mode.
   SemaOpenACC::LoopInConstructRAII LCR{getActions().OpenACC()};
   getActions().OpenACC().ActOnDoStmt(DoLoc);
-  getCurScope()->setPrecedingLabel(PrecedingLabel);
+  getCurScope()->setPrecedingLabels(labelsOfNextStatement(PrecedingLabel));
 
   // C99 6.8.5p5 - In C99, the body of the do statement is a scope, even if
   // there is no compound stmt.  C90 does not have this clause. We only do this
@@ -2536,7 +2548,7 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
 
   // Set this only right before parsing the body to disallow break/continue in
   // the other parts.
-  getCurScope()->setPrecedingLabel(PrecedingLabel);
+  getCurScope()->setPrecedingLabels(labelsOfNextStatement(PrecedingLabel));
 
   // C99 6.8.5p5 - In C99, the body of the for statement is a scope, even if
   // there is no compound stmt.  C90 does not have this clause.  We only do this
@@ -2660,8 +2672,13 @@ StmtResult Parser::ParseBreakOrContinueStatement(bool IsContinue) {
   SourceLocation LabelLoc;
   LabelDecl *Target = nullptr;
   if (Tok.is(tok::identifier)) {
-    Target =
-        Actions.LookupExistingLabel(Tok.getIdentifierInfo(), Tok.getLocation());
+    // The label of the innermost enclosing statement that is labeled by this
+    // name (a label may be defined more than once in C++29, P3568R4).
+    Target = Actions.LookupLabelForBreakContinue(
+        getCurScope(), Tok.getIdentifierInfo(), IsContinue);
+    if (!Target)
+      Target = Actions.LookupExistingLabel(Tok.getIdentifierInfo(),
+                                           Tok.getLocation());
     LabelLoc = ConsumeToken();
     if (!getLangOpts().NamedLoops)
       // TODO: Make this a compatibility/extension warning instead once the

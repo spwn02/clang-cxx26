@@ -222,7 +222,7 @@ def warn_c23_compat_case_range : Warning<
 def ext_c2y_case_range : Extension<
   "case ranges are a C2y extension">, InGroup<C2y>;
 def err_c2y_labeled_break_continue : Error<
-  "named %select{'break'|'continue'}0 is only supported in C2y">;
+  "named %select{'break'|'continue'}0 is only supported in C2y and C++29">;
 
 // P4380: token sequence literals.
 def err_token_sequence_requires_cxx29 : Error<

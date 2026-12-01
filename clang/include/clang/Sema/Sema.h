@@ -10375,6 +10375,19 @@ public:
   /// create a new label if the lookup fails.
   LabelDecl *LookupExistingLabel(IdentifierInfo *II, SourceLocation IdentLoc);
 
+  /// The label for the labeled statement 'II:' that starts here. In C++29 a
+  /// label may be defined more than once (P3568R4): the second definition gets
+  /// a label of its own, which name lookup does not find (a 'goto' to such a
+  /// name is ill-formed, break and continue use the scope).
+  LabelDecl *LookupOrCreateLabelForStmt(IdentifierInfo *II,
+                                        SourceLocation IdentLoc);
+
+  /// The label that a 'break II;' or 'continue II;' names: that of the
+  /// innermost enclosing statement that is labeled by II (for 'continue', that
+  /// is a loop). Null if there is none.
+  LabelDecl *LookupLabelForBreakContinue(Scope *S, IdentifierInfo *II,
+                                         bool IsContinue);
+
   /// Look up the constructors for the given class.
   DeclContextLookupResult LookupConstructors(CXXRecordDecl *Class);
 

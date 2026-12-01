@@ -4558,6 +4558,48 @@ LabelDecl *Sema::LookupOrCreateLabel(IdentifierInfo *II, SourceLocation Loc,
   return Res;
 }
 
+LabelDecl *Sema::LookupOrCreateLabelForStmt(IdentifierInfo *II,
+                                            SourceLocation Loc) {
+  if (getLangOpts().CPlusPlus29)
+    if (LabelDecl *Existing = LookupExistingLabel(II, Loc)) {
+      FunctionScopeInfo *FSI = getCurFunction();
+      if (FSI && (Existing->getStmt() || FSI->LabelsBeingDefined.count(Existing))) {
+        // A second definition of the same name in this function (C++29). It is
+        // a label of its own that name lookup does not find, so that a 'goto'
+        // names the first one (and is ill-formed, see ActOnPopScope).
+        DeclContext *LabelContext = CurContext;
+        while (isa<ExpansionStmtDecl>(LabelContext))
+          LabelContext = LabelContext->getParent();
+        LabelDecl *Dup = LabelDecl::Create(Context, LabelContext, Loc, II);
+        FSI->DuplicatedLabels.insert(Existing);
+        FSI->DuplicateLabelDefinitions.emplace_back(Existing, Loc);
+        FSI->LabelsBeingDefined.insert(Dup);
+        return Dup;
+      }
+    }
+
+  LabelDecl *Res = LookupOrCreateLabel(II, Loc);
+  if (FunctionScopeInfo *FSI = getCurFunction())
+    FSI->LabelsBeingDefined.insert(Res);
+  return Res;
+}
+
+LabelDecl *Sema::LookupLabelForBreakContinue(Scope *S, IdentifierInfo *II,
+                                             bool IsContinue) {
+  for (; S && !S->isFunctionScope(); S = S->getParent()) {
+    if (!S->isBreakOrContinueScope())
+      continue;
+    // 'continue L' applies to the innermost enclosing *loop* labeled by L.
+    if (IsContinue && !S->isContinueScope())
+      continue;
+    // The labels of one statement, innermost first.
+    for (LabelDecl *LD : llvm::reverse(S->getPrecedingLabels()))
+      if (LD->getIdentifier() == II)
+        return LD;
+  }
+  return nullptr;
+}
+
 //===----------------------------------------------------------------------===//
 // Typo correction
 //===----------------------------------------------------------------------===//

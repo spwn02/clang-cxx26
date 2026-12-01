@@ -11257,6 +11257,10 @@ def err_break_not_in_loop_or_switch : Error<
 def err_break_continue_label_not_found : Error<
   "'%select{break|continue}0' label does not name an enclosing "
   "%select{loop or 'switch'|loop}0">;
+def err_goto_duplicate_label : Error<
+  "'goto' to label %0, which is defined more than once in this function">;
+def note_duplicate_label_defined_here : Note<
+  "label %0 is defined here">;
 def err_continue_switch : Error<
   "label of 'continue' refers to a switch statement">;
 def warn_loop_ctrl_binds_to_inner : Warning<

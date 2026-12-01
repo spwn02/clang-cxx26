@@ -275,9 +275,10 @@ private:
   llvm::SmallPtrSet<VarDecl *, 8> ReturnSlots;
 
 
-  /// If this scope belongs to a loop or switch statement, the label that
-  /// directly precedes it, if any.
-  LabelDecl *PrecedingLabel;
+  /// If this scope belongs to a loop, switch or expansion statement, the labels
+  /// that directly precede it, outermost first ('a: b: while (..)': a, b), if
+  /// any. Each of them labels the statement (P3568R4).
+  SmallVector<LabelDecl *, 1> PrecedingLabels;
 
   void setFlags(Scope *Parent, FlagsType F);
 
@@ -292,12 +293,23 @@ public:
 
   void setFlags(FlagsType F) { setFlags(getParent(), F); }
 
-  /// Get the label that precedes this scope.
-  LabelDecl *getPrecedingLabel() const { return PrecedingLabel; }
+  /// Get the label that directly precedes this scope (the innermost one).
+  LabelDecl *getPrecedingLabel() const {
+    return PrecedingLabels.empty() ? nullptr : PrecedingLabels.back();
+  }
+  /// Get all the labels that directly precede this scope, outermost first.
+  ArrayRef<LabelDecl *> getPrecedingLabels() const { return PrecedingLabels; }
   void setPrecedingLabel(LabelDecl *LD) {
     assert((Flags & BreakScope || Flags & ContinueScope) &&
            "not a loop or switch");
-    PrecedingLabel = LD;
+    PrecedingLabels.clear();
+    if (LD)
+      PrecedingLabels.push_back(LD);
+  }
+  void setPrecedingLabels(ArrayRef<LabelDecl *> Labels) {
+    assert((Flags & BreakScope || Flags & ContinueScope) &&
+           "not a loop or switch");
+    PrecedingLabels.assign(Labels.begin(), Labels.end());
   }
 
   /// isBlockScope - Return true if this scope correspond to a closure.

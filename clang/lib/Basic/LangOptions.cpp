@@ -140,7 +140,7 @@ void LangOptions::setLangDefaults(LangOptions &Opts, Language Lang,
   Opts.WChar = Std.isCPlusPlus();
   Opts.Digraphs = Std.hasDigraphs();
   Opts.RawStringLiterals = Std.hasRawStringLiterals();
-  Opts.NamedLoops = Std.isC2y();
+  Opts.NamedLoops = Std.isC2y() || Std.isCPlusPlus29(); // P3568R4: C++29
 
   Opts.HLSL = Lang == Language::HLSL;
   if (Opts.HLSL) {

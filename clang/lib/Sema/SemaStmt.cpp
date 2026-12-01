@@ -592,6 +592,9 @@ Sema::ActOnDefaultStmt(SourceLocation DefaultLoc, SourceLocation ColonLoc,
 StmtResult
 Sema::ActOnLabelStmt(SourceLocation IdentLoc, LabelDecl *TheDecl,
                      SourceLocation ColonLoc, Stmt *SubStmt) {
+  if (FunctionScopeInfo *FSI = getCurFunction())
+    FSI->LabelsBeingDefined.erase(TheDecl);
+
   // If the label was multiply defined, reject it now.
   if (TheDecl->getStmt()) {
     Diag(IdentLoc, diag::err_redefinition_of_label) << TheDecl->getDeclName();
@@ -3254,6 +3257,11 @@ StmtResult Sema::ActOnGotoStmt(SourceLocation GotoLoc,
     setFunctionHasBranchProtectedScope();
 
   TheDecl->markUsed(Context);
+  // A 'goto' to a label that is defined more than once is ill-formed (C++29):
+  // that is known only when the function ends.
+  if (getLangOpts().CPlusPlus29)
+    if (FunctionScopeInfo *FSI = getCurFunction())
+      FSI->GotoLabelUses.emplace_back(TheDecl, LabelLoc);
   return new (Context) GotoStmt(TheDecl, GotoLoc, LabelLoc);
 }
 
@@ -3330,7 +3338,7 @@ static Scope *FindLabeledBreakContinueScope(Sema &S, Scope *CurScope,
     }
 
     if (Scope->isBreakOrContinueScope() &&
-        Scope->getPrecedingLabel() == Target) {
+        llvm::is_contained(Scope->getPrecedingLabels(), Target)) {
       Found = Scope;
       break;
     }

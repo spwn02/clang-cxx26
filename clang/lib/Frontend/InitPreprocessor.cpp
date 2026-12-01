@@ -775,6 +775,10 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
   if (LangOpts.Contracts)
     Builder.defineMacro("__cpp_contracts", "202611L"); // P4451R2
 
+  // P3568R4: break label; and continue label;
+  if (LangOpts.CPlusPlus && LangOpts.NamedLoops)
+    Builder.defineMacro("__cpp_break_label", "202611L");
+
   if (LangOpts.Reflection)
     Builder.defineMacro("__cpp_impl_reflection", "202603L");
 

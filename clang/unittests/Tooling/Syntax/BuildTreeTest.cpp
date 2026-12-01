@@ -898,6 +898,31 @@ IfStatement Statement
 )txt"}));
 }
 
+// P3568R4: the label of break/continue stays inside the statement.
+TEST_P(BuildSyntaxTreeMatchTest, BreakContinueWithLabel) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(
+      R"cpp(
+void test() {
+  a: while (true) {
+    [[continue a;]]
+    [[break a;]]
+  }
+}
+)cpp",
+      {R"txt(
+ContinueStatement Statement
+|-'continue' IntroducerKeyword
+|-'a'
+`-';'
+)txt",
+       R"txt(
+BreakStatement Statement
+|-'break' IntroducerKeyword
+|-'a'
+`-';'
+)txt"}));
+}
+
 // A pattern condition in a while condition.
 TEST_P(BuildSyntaxTreeMatchTest, PatternConditionWhile) {
   EXPECT_TRUE(treeDumpEqualOnAnnotations(
