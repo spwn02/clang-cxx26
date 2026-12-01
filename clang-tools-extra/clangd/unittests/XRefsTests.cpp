@@ -376,6 +376,38 @@ TEST(LocateSymbol, WithIndex) {
       ElementsAre(sym("Forward", SymbolHeader.range("forward"), Test.range())));
 }
 
+// Names inside contracts (P2900) are navigated like any other: the parameters
+// in a condition and in contract_assert, the use of a result name (to where it
+// is introduced), and the assertion-control entity of pre<> and contract_assert<>.
+TEST(LocateSymbol, ContractConditions) {
+  auto Code = Annotations(R"cpp(
+    namespace std::contracts::controls {
+    inline namespace __p4451 {
+    struct __enforced_t {};
+    inline constexpr __enforced_t $3[[enforced]]{};
+    }
+    }
+    int f(int $1[[x]]) pre($1^x > 0)
+        post($2[[r]]: $2^r > 0)
+        pre<std::contracts::controls::$3^enforced>(x > 1) {
+      contract_assert($1^x != 1);
+      contract_assert<std::contracts::controls::$3^enforced>(x != 2);
+      return x;
+    }
+  )cpp");
+  TestTU TU = TestTU::withCode(Code.code());
+  TU.ExtraArgs.push_back("-std=c++26");
+  auto AST = TU.build();
+  for (const char *Name : {"1", "2", "3"}) {
+    for (const Position &P : Code.points(Name)) {
+      auto Results = locateSymbolAt(AST, P, TU.index().get());
+      ASSERT_EQ(Results.size(), 1u) << Name;
+      EXPECT_EQ(Results[0].PreferredDeclaration.range, Code.range(Name))
+          << "point " << P.line << ":" << P.character << " of " << Name;
+    }
+  }
+}
+
 TEST(LocateSymbol, AnonymousStructFields) {
   auto Code = Annotations(R"cpp(
     struct $2[[Foo]] {
