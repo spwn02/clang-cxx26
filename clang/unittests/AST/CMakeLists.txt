@@ -25,6 +25,7 @@ add_clang_unittest(ASTTests
   EvaluateAsRValueTest.cpp
   ExternalASTSourceTest.cpp
   NamedDeclPrinterTest.cpp
+  ODRHashTest.cpp
   ProfilingTest.cpp
   QualTypeNamesTest.cpp
   RandstructTest.cpp

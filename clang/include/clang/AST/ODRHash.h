@@ -111,6 +111,10 @@ public:
 
   void AddStructuralValue(const APValue &);
 
+  /// Hash the value of a reflection (`^^int`) by what it reflects, not by the
+  /// pointers of this translation unit (which APValue::Profile uses).
+  void AddReflectionValue(const APValue &);
+
   static bool isSubDeclToBeProcessed(const Decl *D, const DeclContext *Parent);
 
 private:

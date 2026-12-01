@@ -250,33 +250,8 @@ namespace {
     // APValue::Profile identifies a reflected type or declaration by its
     // pointer, which differs for the same entity from one translation unit (or
     // module) to the next: two identical definitions would hash differently.
-    // The reflected entity is hashed by what it is instead.
     void VisitReflectionValue(const APValue &Value) override {
-      APValue V = Value;
-      while (V.getReflectionDepth() > 0)
-        V = V.Lower();
-      ID.AddInteger(static_cast<int>(V.getReflectionKind()));
-      switch (V.getReflectionKind()) {
-      case ReflectionKind::Type:
-        Hash.AddQualType(V.getReflectedType());
-        break;
-      case ReflectionKind::Declaration:
-        Hash.AddDecl(V.getReflectedDecl());
-        break;
-      case ReflectionKind::Template:
-        Hash.AddTemplateName(V.getReflectedTemplate());
-        break;
-      case ReflectionKind::Parameter:
-        Hash.AddDecl(V.getReflectedParameter());
-        break;
-      case ReflectionKind::Namespace:
-        Hash.AddDecl(V.getReflectedNamespace());
-        break;
-      default:
-        // Nothing else that identifies the entity in every translation unit:
-        // the kind alone (a weaker hash, never a different one).
-        break;
-      }
+      Hash.AddReflectionValue(Value);
     }
   };
 }

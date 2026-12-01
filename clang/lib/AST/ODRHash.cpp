@@ -1268,6 +1268,34 @@ void ODRHash::AddBoolean(bool Value) {
   Bools.push_back(Value);
 }
 
+void ODRHash::AddReflectionValue(const APValue &Value) {
+  APValue V = Value;
+  while (V.getReflectionDepth() > 0)
+    V = V.Lower();
+  ID.AddInteger(static_cast<int>(V.getReflectionKind()));
+  switch (V.getReflectionKind()) {
+  case ReflectionKind::Type:
+    AddQualType(V.getReflectedType());
+    break;
+  case ReflectionKind::Declaration:
+    AddDecl(V.getReflectedDecl());
+    break;
+  case ReflectionKind::Template:
+    AddTemplateName(V.getReflectedTemplate());
+    break;
+  case ReflectionKind::Parameter:
+    AddDecl(V.getReflectedParameter());
+    break;
+  case ReflectionKind::Namespace:
+    AddDecl(V.getReflectedNamespace());
+    break;
+  default:
+    // Nothing else that identifies the entity in every translation unit: the
+    // kind alone (a weaker hash, never a different one).
+    break;
+  }
+}
+
 void ODRHash::AddStructuralValue(const APValue &Value) {
   ID.AddInteger(Value.getKind());
 
@@ -1326,6 +1354,9 @@ void ODRHash::AddStructuralValue(const APValue &Value) {
         D->getASTContext().getMemberPointerPathAdjustment(Value).getQuantity());
     break;
   }
+  case APValue::Reflection:
+    AddReflectionValue(Value);
+    break;
   default:
     Value.Profile(ID);
   }
