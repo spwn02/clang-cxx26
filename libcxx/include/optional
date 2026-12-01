@@ -151,6 +151,8 @@ namespace std {
     // [optional.observe], observers
     constexpr T const *operator->() const noexcept;
     constexpr T *operator->() noexcept;
+    constexpr const T* get_ptr() const noexcept;  // since C++29, P4189R0
+    constexpr T* get_ptr() noexcept;              // since C++29, P4189R0
     constexpr T const &operator*() const & noexcept;
     constexpr T &operator*() & noexcept;
     constexpr T &&operator*() && noexcept;
@@ -228,6 +230,7 @@ namespace std {
 
     // [optional.ref.observe], observers
     constexpr T*       operator->() const noexcept;
+    constexpr T*       get_ptr() const noexcept;                // since C++29, P4189R0
     constexpr T&       operator*() const noexcept;
     constexpr explicit operator bool() const noexcept;
     constexpr bool     has_value() const noexcept;
@@ -1171,6 +1174,28 @@ public:
     _LIBCPP_ASSERT_VALID_ELEMENT_ACCESS(this->has_value(), "optional operator-> called on a disengaged value");
     return std::addressof(this->__get());
   }
+
+#    if _LIBCPP_STD_VER >= 29
+  // P4189R0: get_ptr()
+  [[nodiscard]] _LIBCPP_HIDE_FROM_ABI constexpr add_pointer_t<_Tp const> get_ptr() const noexcept
+    requires(is_object_v<_Tp>)
+  {
+    return this->has_value() ? std::addressof(this->__get()) : nullptr;
+  }
+
+  [[nodiscard]] _LIBCPP_HIDE_FROM_ABI constexpr add_pointer_t<_Tp> get_ptr() noexcept
+    requires(is_object_v<_Tp>)
+  {
+    return this->has_value() ? std::addressof(this->__get()) : nullptr;
+  }
+
+  // optional<T&>
+  [[nodiscard]] _LIBCPP_HIDE_FROM_ABI constexpr add_pointer_t<_Tp> get_ptr() const noexcept
+    requires(is_lvalue_reference_v<_Tp>)
+  {
+    return this->has_value() ? std::addressof(this->__get()) : nullptr;
+  }
+#    endif // _LIBCPP_STD_VER >= 29
 
   [[nodiscard]] _LIBCPP_HIDE_FROM_ABI constexpr const _Tp& operator*() const& noexcept
 #    if _LIBCPP_STD_VER >= 26
