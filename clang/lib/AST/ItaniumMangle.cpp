@@ -598,6 +598,7 @@ private:
   void mangleIntegerLiteral(QualType T, const llvm::APSInt &Value);
   void mangleFloatLiteral(QualType T, const llvm::APFloat &V);
   void mangleFixedPointLiteral();
+  void mangleSpliceScope(const SpliceSpecifier *Splice);
   void mangleNullPointer(QualType T);
 
   void mangleMemberExprBase(const Expr *base, bool isArrow);
@@ -1276,6 +1277,23 @@ void CXXNameMangler::mangleFloatLiteral(QualType T, const llvm::APFloat &V) {
   Out << 'E';
 }
 
+// PROVISIONAL (owner decision 2026-12-01): the Itanium ABI has no encoding for
+// a splice used as a scope ('[:R:]::x', 'template [:T:]<A>::x'). It is mangled
+// like the splice of a type, <type> ::= RT <expression> E, followed by the
+// template arguments of a splice specifier. Before, the splice was left out of
+// the mangled name, so two different ones mangled alike. Replace it by the
+// encoding the ABI settles on (#556).
+void CXXNameMangler::mangleSpliceScope(const SpliceSpecifier *Splice) {
+  Out << "RT";
+  mangleExpression(Splice->getOperand());
+  Out << 'E';
+  if (Splice->isSpecialization()) {
+    const ASTTemplateArgumentListInfo *Args = Splice->getTemplateArgs();
+    mangleTemplateArgs(TemplateName(), Args->getTemplateArgs(),
+                       Args->getNumTemplateArgs());
+  }
+}
+
 void CXXNameMangler::mangleFixedPointLiteral() {
   DiagnosticsEngine &Diags = Context.getDiags();
   unsigned DiagID = Diags.getCustomDiagID(
@@ -1416,6 +1434,12 @@ void CXXNameMangler::mangleUnresolvedPrefix(NestedNameSpecifier Qualifier,
 
   case NestedNameSpecifier::Kind::MicrosoftSuper:
     llvm_unreachable("Can't mangle __super specifier");
+
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    Out << "sr" << (recursive ? "N" : "");
+    mangleSpliceScope(Qualifier.getAsSplice());
+    break;
 
   case NestedNameSpecifier::Kind::Namespace: {
     auto [Namespace, Prefix] = Qualifier.getAsNamespaceAndPrefix();
@@ -2236,6 +2260,11 @@ void CXXNameMangler::manglePrefix(NestedNameSpecifier Qualifier) {
 
   case NestedNameSpecifier::Kind::MicrosoftSuper:
     llvm_unreachable("Can't mangle __super specifier");
+
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    mangleSpliceScope(Qualifier.getAsSplice());
+    return;
 
   case NestedNameSpecifier::Kind::Namespace:
     mangleName(Qualifier.getAsNamespaceAndPrefix().Namespace->getNamespace());

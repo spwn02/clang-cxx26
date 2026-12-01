@@ -231,6 +231,15 @@ DeclarationFragments DeclarationFragmentsBuilder::getFragmentsForNNS(
     // The global specifier `::` at the beginning. No stored value.
     break;
 
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    Fragments.append("template", DeclarationFragments::FragmentKind::Keyword)
+        .append(" ", DeclarationFragments::FragmentKind::Text);
+    [[fallthrough]];
+  case NestedNameSpecifier::Kind::Splice:
+    // What a splice names is known only when it is evaluated.
+    Fragments.append("[: splice :]", DeclarationFragments::FragmentKind::Text);
+    break;
+
   case NestedNameSpecifier::Kind::MicrosoftSuper:
     // Microsoft's `__super` specifier.
     Fragments.append("__super", DeclarationFragments::FragmentKind::Keyword);

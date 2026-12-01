@@ -7642,7 +7642,7 @@ bool ASTContext::isSameDefaultTemplateArgument(const NamedDecl *X,
   return hasSameTemplateName(TAX.getAsTemplate(), TAY.getAsTemplate());
 }
 
-static bool isSameQualifier(const NestedNameSpecifier X,
+static bool isSameQualifier(const ASTContext &Ctx, const NestedNameSpecifier X,
                             const NestedNameSpecifier Y) {
   if (X == Y)
     return true;
@@ -7662,13 +7662,37 @@ static bool isSameQualifier(const NestedNameSpecifier X,
     if (!declaresSameEntity(NamespaceX->getNamespace(),
                             NamespaceY->getNamespace()))
       return false;
-    return isSameQualifier(PrefixX, PrefixY);
+    return isSameQualifier(Ctx, PrefixX, PrefixY);
   }
   case NestedNameSpecifier::Kind::Type: {
     const auto *TX = X.getAsType(), *TY = Y.getAsType();
     if (TX->getCanonicalTypeInternal() != TY->getCanonicalTypeInternal())
       return false;
-    return isSameQualifier(TX->getPrefix(), TY->getPrefix());
+    return isSameQualifier(Ctx, TX->getPrefix(), TY->getPrefix());
+  }
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate: {
+    // A splice names its scope only when it is evaluated: two of them match
+    // if they splice the same operand (and the same template arguments).
+    const SpliceSpecifier *SX = X.getAsSplice(), *SY = Y.getAsSplice();
+    if (SX->isSpecialization() != SY->isSpecialization())
+      return false;
+    llvm::FoldingSetNodeID IDX, IDY;
+    SX->getOperand()->Profile(IDX, Ctx, /*Canonical=*/true);
+    SY->getOperand()->Profile(IDY, Ctx, /*Canonical=*/true);
+    if (IDX != IDY)
+      return false;
+    if (SX->isSpecialization()) {
+      const ASTTemplateArgumentListInfo *AX = SX->getTemplateArgs(),
+                                        *AY = SY->getTemplateArgs();
+      if (AX->getNumTemplateArgs() != AY->getNumTemplateArgs())
+        return false;
+      for (unsigned I = 0, N = AX->getNumTemplateArgs(); I != N; ++I)
+        if (!Ctx.isSameTemplateArgument(AX->getTemplateArgs()[I].getArgument(),
+                                        AY->getTemplateArgs()[I].getArgument()))
+          return false;
+    }
+    return true;
   }
   case NestedNameSpecifier::Kind::Null:
   case NestedNameSpecifier::Kind::Global:
@@ -8127,18 +8151,18 @@ bool ASTContext::isSameEntity(const NamedDecl *X, const NamedDecl *Y) const {
   // the name matches.)
   if (const auto *UX = dyn_cast<UsingDecl>(X)) {
     const auto *UY = cast<UsingDecl>(Y);
-    return isSameQualifier(UX->getQualifier(), UY->getQualifier()) &&
+    return isSameQualifier(*this, UX->getQualifier(), UY->getQualifier()) &&
            UX->hasTypename() == UY->hasTypename() &&
            UX->isAccessDeclaration() == UY->isAccessDeclaration();
   }
   if (const auto *UX = dyn_cast<UnresolvedUsingValueDecl>(X)) {
     const auto *UY = cast<UnresolvedUsingValueDecl>(Y);
-    return isSameQualifier(UX->getQualifier(), UY->getQualifier()) &&
+    return isSameQualifier(*this, UX->getQualifier(), UY->getQualifier()) &&
            UX->isAccessDeclaration() == UY->isAccessDeclaration();
   }
   if (const auto *UX = dyn_cast<UnresolvedUsingTypenameDecl>(X)) {
     return isSameQualifier(
-        UX->getQualifier(),
+        *this, UX->getQualifier(),
         cast<UnresolvedUsingTypenameDecl>(Y)->getQualifier());
   }
 
@@ -14614,6 +14638,11 @@ static NestedNameSpecifier getCommonNNS(const ASTContext &Ctx,
                                                  NNS2.getAsMicrosoftSuper()));
     break;
   }
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    // A splice is its own canonical form, so splices with the same canonical
+    // form are the same splice and compared equal above.
+    llvm_unreachable("splices with one canonical form did not compare equal");
   case NestedNameSpecifier::Kind::Null:
   case NestedNameSpecifier::Kind::Global:
     // These are singletons.
