@@ -367,6 +367,13 @@ export namespace std {
     }
 #endif // _LIBCPP_STD_VER >= 23
 
+#if _LIBCPP_STD_VER >= 29
+    // [range.slice], slice
+    namespace views {
+      using std::ranges::views::slice;
+    }
+#endif // _LIBCPP_STD_VER >= 29
+
 #if _LIBCPP_STD_VER >= 23
     // [range.stride], stride view
     using std::ranges::stride_view;

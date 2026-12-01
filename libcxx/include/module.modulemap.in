@@ -4506,6 +4506,10 @@ module std [system] {
       header "__ranges/split_view.h"
       export *
     }
+    module slice {
+      header "__ranges/slice.h"
+      export *
+    }
     module stride_view {
       header "__ranges/stride_view.h"
       export *

@@ -1551,6 +1551,11 @@ feature_test_macros = [
             "headers": ["ranges"],
         },
         {
+            "name": "__cpp_lib_ranges_slice",
+            "values": {"c++29": 202611},  # P3216 views::slice; PROVISIONAL value, the wording gives none (#552)
+            "headers": ["ranges"],
+        },
+        {
             "name": "__cpp_lib_ranges_slide",
             "values": {"c++23": 202202},
             "headers": ["ranges"],

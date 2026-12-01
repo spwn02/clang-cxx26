@@ -92,6 +92,10 @@
 #    error "__cpp_lib_ranges_reserve_hint should not be defined before c++26"
 #  endif
 
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
+#  endif
+
 #  ifdef __cpp_lib_ranges_slide
 #    error "__cpp_lib_ranges_slide should not be defined before c++23"
 #  endif
@@ -186,6 +190,10 @@
 #    error "__cpp_lib_ranges_reserve_hint should not be defined before c++26"
 #  endif
 
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
+#  endif
+
 #  ifdef __cpp_lib_ranges_slide
 #    error "__cpp_lib_ranges_slide should not be defined before c++23"
 #  endif
@@ -278,6 +286,10 @@
 
 #  ifdef __cpp_lib_ranges_reserve_hint
 #    error "__cpp_lib_ranges_reserve_hint should not be defined before c++26"
+#  endif
+
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
 #  endif
 
 #  ifdef __cpp_lib_ranges_slide
@@ -375,6 +387,10 @@
 
 #  ifdef __cpp_lib_ranges_reserve_hint
 #    error "__cpp_lib_ranges_reserve_hint should not be defined before c++26"
+#  endif
+
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
 #  endif
 
 #  ifdef __cpp_lib_ranges_slide
@@ -496,6 +512,10 @@
 
 #  ifdef __cpp_lib_ranges_reserve_hint
 #    error "__cpp_lib_ranges_reserve_hint should not be defined before c++26"
+#  endif
+
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
 #  endif
 
 #  ifndef __cpp_lib_ranges_slide
@@ -664,6 +684,10 @@
 #    error "__cpp_lib_ranges_reserve_hint should have the value 202502L in c++26"
 #  endif
 
+#  ifdef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should not be defined before c++29"
+#  endif
+
 #  ifndef __cpp_lib_ranges_slide
 #    error "__cpp_lib_ranges_slide should be defined in c++26"
 #  endif
@@ -828,6 +852,13 @@
 #  endif
 #  if __cpp_lib_ranges_reserve_hint != 202502L
 #    error "__cpp_lib_ranges_reserve_hint should have the value 202502L in c++29"
+#  endif
+
+#  ifndef __cpp_lib_ranges_slice
+#    error "__cpp_lib_ranges_slice should be defined in c++29"
+#  endif
+#  if __cpp_lib_ranges_slice != 202611L
+#    error "__cpp_lib_ranges_slice should have the value 202611L in c++29"
 #  endif
 
 #  ifndef __cpp_lib_ranges_slide
