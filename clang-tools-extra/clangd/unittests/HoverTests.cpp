@@ -1569,6 +1569,32 @@ class Foo final {})cpp";
   }
 }
 
+// Names inside contracts (P2900) are hovered like any other: the parameters in a
+// condition, the result name where it is introduced and where it is used, and
+// in a contract_assert. A result name prints as 'int r' (it printed 'int rr').
+TEST(Hover, ContractConditions) {
+  struct {
+    const char *const Code;
+    const char *Name;
+    const char *Definition;
+  } Cases[] = {
+      {"int f(int x) pre($p^x > 0) { return x; }", "x", "int x"},
+      {"int f(int x) post($p^r: r > 0) { return x; }", "r", "int r"},
+      {"int f(int x) post(r: $p^r > 0) { return x; }", "r", "int r"},
+      {"void f(int x) { contract_assert($p^x != 1); }", "x", "int x"},
+  };
+  for (const auto &C : Cases) {
+    Annotations T(C.Code);
+    TestTU TU = TestTU::withCode(T.code());
+    TU.ExtraArgs.push_back("-std=c++26");
+    auto AST = TU.build();
+    auto H = getHover(AST, T.point("p"), format::getLLVMStyle(), nullptr);
+    ASSERT_TRUE(H) << C.Code;
+    EXPECT_EQ(H->Name, C.Name) << C.Code;
+    EXPECT_EQ(H->Definition, C.Definition) << C.Code;
+  }
+}
+
 TEST(Hover, DefinitionLanuage) {
   struct {
     const char *const Code;
