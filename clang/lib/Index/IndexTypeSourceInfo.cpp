@@ -9,6 +9,7 @@
 #include "IndexingContext.h"
 #include "clang/AST/ASTConcept.h"
 #include "clang/AST/PrettyPrinter.h"
+#include "clang/AST/SpliceSpecifier.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Sema/HeuristicResolver.h"
@@ -258,8 +259,9 @@ void IndexingContext::indexNestedNameSpecifierLoc(
 
   case NestedNameSpecifier::Kind::Splice:
   case NestedNameSpecifier::Kind::SpliceWithTemplate:
-    // What a splice names is known only when it is evaluated: there is no
-    // declaration to reference here.
+    // What a splice names is known only when it is evaluated, but the
+    // expression it splices refers to declarations of its own.
+    indexBody(Qualifier.getAsSplice()->getOperand(), Parent, DC);
     break;
 
   case NestedNameSpecifier::Kind::Namespace: {
