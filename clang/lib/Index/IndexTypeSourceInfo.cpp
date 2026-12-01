@@ -256,6 +256,12 @@ void IndexingContext::indexNestedNameSpecifierLoc(
   case NestedNameSpecifier::Kind::MicrosoftSuper:
     break;
 
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    // What a splice names is known only when it is evaluated: there is no
+    // declaration to reference here.
+    break;
+
   case NestedNameSpecifier::Kind::Namespace: {
     auto [Namespace, Prefix] = QualifierLoc.castAsNamespaceAndPrefix();
     indexNestedNameSpecifierLoc(Prefix, Parent, DC);

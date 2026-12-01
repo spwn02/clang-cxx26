@@ -124,6 +124,19 @@ void ODRHash::AddNestedNameSpecifier(NestedNameSpecifier NNS) {
   case NestedNameSpecifier::Kind::Type:
     AddType(NNS.getAsType());
     break;
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate: {
+    const SpliceSpecifier *Splice = NNS.getAsSplice();
+    AddStmt(Splice->getOperand());
+    AddBoolean(Splice->isSpecialization());
+    if (Splice->isSpecialization()) {
+      const ASTTemplateArgumentListInfo *Args = Splice->getTemplateArgs();
+      ID.AddInteger(Args->getNumTemplateArgs());
+      for (unsigned I = 0, N = Args->getNumTemplateArgs(); I != N; ++I)
+        AddTemplateArgument(Args->getTemplateArgs()[I].getArgument());
+    }
+    break;
+  }
   case NestedNameSpecifier::Kind::Null:
   case NestedNameSpecifier::Kind::Global:
   case NestedNameSpecifier::Kind::MicrosoftSuper:

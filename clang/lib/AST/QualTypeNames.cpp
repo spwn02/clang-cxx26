@@ -223,6 +223,10 @@ static NestedNameSpecifier getFullyQualifiedNestedNameSpecifier(
   case NestedNameSpecifier::Kind::MicrosoftSuper:
     // Already fully qualified
     return Scope;
+  case NestedNameSpecifier::Kind::Splice:
+  case NestedNameSpecifier::Kind::SpliceWithTemplate:
+    // What a splice names is known only when it is evaluated.
+    return Scope;
   case NestedNameSpecifier::Kind::Namespace:
     return TypeName::createNestedNameSpecifier(
         Ctx, Scope.getAsNamespaceAndPrefix().Namespace->getNamespace(),
