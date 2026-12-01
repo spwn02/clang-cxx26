@@ -342,6 +342,12 @@ C++2d (C++29) Feature Support
   dependent one is provisional (``u10pack_index <template-param> <expression>``; the Itanium ABI has none yet,
   cxx-abi issue 175) and may change.
 
+- A splice used as a nested name specifier in a dependent signature (``[:R:]::x``, ``template [:T:]<A>::x``) is now
+  part of the mangled name: provisionally ``RT <expression> E`` (like the splice of a type), followed by the template
+  arguments of a splice specifier; the Itanium ABI has no encoding for it yet (cxx-abi issue 175) and it may change.
+  Before, the splice was left out, so two different splices mangled alike: object files built with an earlier
+  compiler that contain such a name must be rebuilt.
+
 - Implemented `P3549R1 <https://wg21.link/P3549R1>`_ (exploratory, EWG) under ``-std=c++29``: diverging expressions
   and the bottom type ``std::noreturn_t`` (``decltype(throw 0)``): a function or lambda that only diverges deduces
   ``noreturn_t``, an operand of that type absorbs the expression, and a diverging ``match`` arm takes no part in the
