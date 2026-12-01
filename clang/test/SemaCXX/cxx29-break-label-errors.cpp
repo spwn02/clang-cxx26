@@ -16,3 +16,10 @@ void gotos() {
                           // expected-note {{label 'a' is defined here}}
   a: for (;;) { }         // expected-note {{label 'a' is defined here}}
 }
+
+void lambdas() {
+  o: for (;;) {
+    auto l = [] { break o; }; // expected-error {{'break' label does not name an enclosing loop or 'switch'}}
+    (void)l;
+  }
+}

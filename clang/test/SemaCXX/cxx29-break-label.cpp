@@ -68,6 +68,15 @@ constexpr int k() {
 }
 static_assert(k() == 7);
 
+template <class T> constexpr int tf(T n) {
+  int r = 0;
+  o: for (T i = 0; i < n; ++i) {
+    for (;;) { if (i == 2) break o; ++r; break; }
+  }
+  return r;
+}
+static_assert(tf(5) == 2);
+
 #ifndef NO_EXPANSION
 constexpr int g() {
   int r = 0;
