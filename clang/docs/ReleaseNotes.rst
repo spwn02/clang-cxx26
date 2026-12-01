@@ -282,6 +282,12 @@ C++2c Feature Support
   a using-declarator as transparent when it names declarations in its target scope, or in an inline or unnamed namespace
   nested within that scope. Other using-declarators remain ill-formed in reflection-name operands.
 
+- A splice used as a nested name specifier in a dependent signature (``[:R:]::x``, ``template [:T:]<A>::x``) is now
+  part of the mangled name: provisionally ``RT <expression> E`` (like the splice of a type), followed by the template
+  arguments of a splice specifier; the Itanium ABI has no encoding for it yet (cxx-abi issue 175) and it may change.
+  Before, the splice was left out, so two different splices mangled alike: object files built with an earlier
+  compiler that contain such a name must be rebuilt.
+
 - The contract extensions that the draft does not have were removed (``[[clang::contract_semantic]]``,
   ``[[clang::contract_message]]``, ``[[clang::contract_emission]]``).
 

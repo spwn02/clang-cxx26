@@ -1,6 +1,6 @@
 // A splice used as a nested name specifier in the signature of a function
 // template. The Itanium ABI has no encoding for it; PROVISIONALLY it is mangled
-// like the splice of a type, RT <expression> E (#556). Before, it was left out
+// like the splice of a type, RT <expression> E (#508). Before, it was left out
 // of the mangled name, so two different splices mangled alike.
 // RUN: %clang_cc1 -std=c++26 -triple x86_64-linux-gnu -emit-llvm -o - %s | FileCheck %s
 

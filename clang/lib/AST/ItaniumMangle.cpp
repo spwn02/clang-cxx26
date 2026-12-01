@@ -1281,7 +1281,7 @@ void CXXNameMangler::mangleFloatLiteral(QualType T, const llvm::APFloat &V) {
 // like the splice of a type, <type> ::= RT <expression> E, followed by the
 // template arguments of a splice specifier. Before, the splice was left out of
 // the mangled name, so two different ones mangled alike. Replace it by the
-// encoding the ABI settles on (#556).
+// encoding the ABI settles on (#508).
 void CXXNameMangler::mangleSpliceScope(const SpliceSpecifier *Splice) {
   Out << "RT";
   mangleExpression(Splice->getOperand());
