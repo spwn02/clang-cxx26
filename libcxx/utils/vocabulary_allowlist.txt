@@ -42,3 +42,20 @@ extension-name std::meta::__x::__completion_kind
 extension-name std::meta::__x::__complete
 extension-option -Wmacro-located-diagnostics
 extension-option -Rmacro-role
+
+# C++29 additions on the cxx29 line, newer than the n5050 draft the release gate reads (each is the C++29
+# prototype of a paper; the cxx26 line has none of them).
+header io           # C++29 networking prototype (epic #456, P4003R3 series): I/O umbrella header
+header io_bridge    # C++29 networking prototype (P4092/P4093 bridges, #445)
+header io_buffer    # C++29 networking prototype (buffer ranges, dynamic buffer; papers 4-5)
+header io_context   # C++29 networking prototype (io_context, timers, signal_set; papers 8-9)
+header io_file      # C++29 networking prototype (async files, paper 10)
+header io_signal    # C++29 networking prototype (signal_set, paper 9)
+header io_stream    # C++29 networking prototype (stream concepts, any_* wrappers, paper 6)
+header io_timer     # C++29 networking prototype (timers, paper 9)
+header net          # C++29 networking prototype (addresses, TCP/UDP, resolver; papers 11-13)
+header net_tls      # C++29 networking prototype (TLS, paper 14)
+name std::contracts::controls           # P4451R2 (adopted at Busios for C++26 and C++29, after n5050), #545
+name std::contracts::controls::enforced # P4451R2, #545: the always-enforced contract label
+name std::get_scheduler_allocator       # P4453R1 (C++29), #547
+name std::get_scheduler_allocator_t     # P4453R1 (C++29), #547
