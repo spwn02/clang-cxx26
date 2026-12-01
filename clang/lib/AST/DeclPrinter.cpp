@@ -2018,13 +2018,8 @@ void DeclPrinter::VisitResultNameDecl(ResultNameDecl *RND) {
     Name =
         Policy.CleanUglifiedParameters ? II->deuglifiedName() : II->getName();
   }
+  // The type and the name, as for any other variable ('int r').
   printDeclType(RND->getType(), Name, false);
-  Out << RND->getDeclName();
-  if (!RND->isCanonicalResultName()) {
-    Out << " = ";
-    RND->getCanonicalResultName()->printQualifiedName(Out);
-    Out << " " << RND << " ";
-  }
 }
 
 void DeclPrinter::VisitTemplateTemplateParmDecl(
