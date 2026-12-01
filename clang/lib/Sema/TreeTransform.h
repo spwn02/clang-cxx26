@@ -1713,9 +1713,11 @@ public:
   StmtResult RebuildContractStmt(ContractKind K, SourceLocation KeywordLoc,
                                  Expr *Cond, DeclStmt *ResultName,
                                  bool IsTerminating, Expr *Control,
-                                 ArrayRef<const Attr *> Attrs) {
+                                 ArrayRef<const Attr *> Attrs,
+                                 SourceLocation RParenLoc) {
     return getSema().BuildContractStmt(K, KeywordLoc, Cond, ResultName,
-                                       IsTerminating, Control, Attrs);
+                                       IsTerminating, Control, Attrs,
+                                       RParenLoc);
   }
 
   DeclResult RebuildContractSpecifierDecl(ArrayRef<ContractStmt *> Stmts,
@@ -10750,7 +10752,7 @@ StmtResult TreeTransform<Derived>::TransformContractStmt(ContractStmt *S) {
   return getDerived().RebuildContractStmt(
       S->getContractKind(), S->getKeywordLoc(), Cond,
       cast_or_null<DeclStmt>(NewResultName.get()), S->isTerminating(),
-      Control.get(), NewAttrs);
+      Control.get(), NewAttrs, S->getRParenLoc());
 }
 
 // Objective-C Statements.

@@ -396,7 +396,7 @@ StmtResult Parser::ParseFunctionContractSpecifierImpl(
   StmtResult Res =
       Actions.ActOnContractAssert(CK, KeywordLoc, Cond.get(), RND,
                                   InvalidControl ? nullptr : Control.get(),
-                                  CXX11Attrs);
+                                  CXX11Attrs, T.getCloseLocation());
   if (Res.isInvalid())
     IsInvalid = true;
   return Res;

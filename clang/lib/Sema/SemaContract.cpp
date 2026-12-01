@@ -164,15 +164,19 @@ ExprResult Sema::ActOnContractAssertCondition(Expr *Cond)  {
 StmtResult Sema::BuildContractStmt(ContractKind CK, SourceLocation KeywordLoc,
                                    Expr *Cond, DeclStmt *RND,
                                    bool IsTerminating, Expr *Control,
-                                   ArrayRef<const Attr *> Attrs) {
-  return ContractStmt::Create(Context, CK, KeywordLoc, Cond, RND,
-                              IsTerminating, Control, Attrs);
+                                   ArrayRef<const Attr *> Attrs,
+                                   SourceLocation RParenLoc) {
+  ContractStmt *CS = ContractStmt::Create(Context, CK, KeywordLoc, Cond, RND,
+                                          IsTerminating, Control, Attrs);
+  CS->setRParenLoc(RParenLoc);
+  return CS;
 }
 
 StmtResult Sema::ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
                                      Expr *Cond, ResultNameDecl *RND,
                                      Expr *Control,
-                                     ParsedAttributes &ContractAttrs) {
+                                     ParsedAttributes &ContractAttrs,
+                                     SourceLocation RParenLoc) {
 
   bool IsTerminating = false;
   if (Control) {
@@ -234,7 +238,8 @@ StmtResult Sema::ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
       BuildContractStmt(CK, KeywordLoc, Cond, RNDStmt,
                         IsTerminating, Control,
                         SemaContractHelper::buildAttributesWithDummyNode(
-                            *this, ContractAttrs, KeywordLoc));
+                            *this, ContractAttrs, KeywordLoc),
+                        RParenLoc);
 
   if (Res.isInvalid())
     return StmtError();
