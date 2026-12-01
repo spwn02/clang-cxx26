@@ -104,7 +104,14 @@ enum class NodeRole : uint8_t {
   Member,
   Callee,
   Arguments,
-  Declarators
+  Declarators,
+  /// Roles of function contracts and `contract_assert` (P2900).
+  ContractSpecifier,
+  AssertionControl,
+  ResultName,
+  OpenAngle,
+  CloseAngle,
+  Colon
 };
 /// For debugging purposes.
 raw_ostream &operator<<(raw_ostream &OS, NodeRole R);
@@ -316,6 +323,22 @@ public:
   static bool classof(const Node *N);
   Leaf *getReturnKeyword();
   Expression *getReturnValue();
+};
+
+/// A contract assertion statement (P2900, C++26):
+/// contract_assert(<condition>);
+/// contract_assert<<assertion-control>>(<condition>);
+class ContractAssertStatement final : public Statement {
+public:
+  ContractAssertStatement() : Statement(NodeKind::ContractAssertStatement) {}
+  static bool classof(const Node *N);
+  Leaf *getContractAssertKeyword();
+  Leaf *getOpenAngle();
+  Expression *getAssertionControl();
+  Leaf *getCloseAngle();
+  Leaf *getOpenParen();
+  Expression *getCondition();
+  Leaf *getCloseParen();
 };
 
 /// for (<decl> : <init>) <body>

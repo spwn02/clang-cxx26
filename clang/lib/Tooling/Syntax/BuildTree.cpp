@@ -1091,6 +1091,74 @@ public:
     return true;
   }
 
+  // Function contracts (P2900): `pre(cond)`, `post(r: cond)`, each with an
+  // optional assertion-control `<id-expression>`, and `contract_assert(cond);`.
+  // The declaration that holds the contracts of a function is not a node of
+  // the tree: the specifiers are children of the function's declaration.
+  bool WalkUpFromContractSpecifierDecl(ContractSpecifierDecl *) { return true; }
+
+  bool TraverseContractStmt(ContractStmt *S,
+                            DataRecursionQueue *Queue = nullptr) {
+    // The result name is a token of the contract here, not a declaration.
+    if (S->getControlExpr() && !TraverseStmt(S->getControlExpr()))
+      return false;
+    if (!TraverseStmt(S->getCond()))
+      return false;
+    return WalkUpFromContractStmt(S);
+  }
+
+  bool WalkUpFromContractStmt(ContractStmt *S) {
+    using NodeRole = syntax::NodeRole;
+    const bool IsAssertion = S->getContractKind() == ContractKind::Assert;
+
+    const syntax::Token *Keyword = Builder.findToken(S->getKeywordLoc());
+    Builder.markChildToken(Keyword, NodeRole::IntroducerKeyword);
+
+    if (Expr *Control = S->getControlExpr()) {
+      const syntax::Token *Open = std::next(Keyword);
+      if (Open->kind() == clang::tok::less)
+        Builder.markChildToken(Open, NodeRole::OpenAngle);
+      Builder.markExprChild(Control, NodeRole::AssertionControl);
+      const syntax::Token *Close =
+          std::next(Builder.findToken(Control->getEndLoc()));
+      if (Close->kind() == clang::tok::greater)
+        Builder.markChildToken(Close, NodeRole::CloseAngle);
+    }
+
+    Expr *Cond = S->getCond();
+    const syntax::Token *CondBegin = Builder.findToken(Cond->getBeginLoc());
+    if (S->hasResultName()) {
+      // ( name : condition
+      const syntax::Token *Colon = std::prev(CondBegin);
+      const syntax::Token *Name = std::prev(Colon);
+      Builder.markChildToken(std::prev(Name), NodeRole::OpenParen);
+      Builder.markChildToken(Name, NodeRole::ResultName);
+      Builder.markChildToken(Colon, NodeRole::Colon);
+    } else {
+      Builder.markChildToken(std::prev(CondBegin), NodeRole::OpenParen);
+    }
+    Builder.markExprChild(Cond, NodeRole::Condition);
+    const syntax::Token *CloseParen =
+        S->getRParenLoc().isValid()
+            ? Builder.findToken(S->getRParenLoc())
+            : std::next(Builder.findToken(Cond->getEndLoc()));
+    Builder.markChildToken(CloseParen, NodeRole::CloseParen);
+
+    const syntax::Token *Last = CloseParen;
+    if (IsAssertion && std::next(Last)->kind() == clang::tok::semi)
+      Last = std::next(Last);
+    ArrayRef<syntax::Token> Tokens =
+        Builder.getRange(Keyword->location(), Last->location());
+    if (IsAssertion) {
+      Builder.foldNode(Tokens, new (allocator()) syntax::ContractAssertStatement,
+                       S);
+    } else {
+      Builder.foldNode(Tokens, new (allocator()) syntax::ContractSpecifier, S);
+      Builder.markChild(S, NodeRole::ContractSpecifier);
+    }
+    return true;
+  }
+
   // Some statements are not yet handled by syntax trees.
   bool WalkUpFromStmt(Stmt *S) {
     Builder.foldNode(Builder.getStmtRange(S),
