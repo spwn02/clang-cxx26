@@ -424,6 +424,12 @@ public:
     TLB.push<UsingTypeLoc>(T).set(/*ElaboratedKeywordLoc=*/SourceLocation(),
                                   SS.getWithLocInContext(S.Context), NameLoc);
   } else if (const auto *TD = dyn_cast<TypeDecl>(ND)) {
+    // Only these name a type that can be qualified. Another kind (a template
+    // type parameter that the recovery lookup of an invalid qualified name
+    // found, as in 'std:P::x') cannot follow a qualifier.
+    if (!SS.isEmpty() &&
+        !isa<TagDecl, TypedefNameDecl, UnresolvedUsingTypenameDecl>(TD))
+      return false;
     T = S.Context.getTypeDeclType(ElaboratedTypeKeyword::None, SS.getScopeRep(),
                                   TD);
     switch (T->getTypeClass()) {
