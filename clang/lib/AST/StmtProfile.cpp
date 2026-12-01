@@ -49,6 +49,12 @@ namespace {
 #define STMT(Node, Base) void Visit##Node(const Node *S);
 #include "clang/AST/StmtNodes.inc"
 
+    /// Visit the value of a reflection (`^^int`). The default profiles it by
+    /// what it holds, with the pointers of the translation unit (right to tell
+    /// the template arguments of one translation unit apart); the ODR hash must
+    /// not use pointers and overrides it.
+    virtual void VisitReflectionValue(const APValue &V) { V.Profile(ID); }
+
     /// Visit a declaration that is referenced within an expression
     /// or statement.
     virtual void VisitDecl(const Decl *D) = 0;
@@ -240,6 +246,37 @@ namespace {
       ID.AddBoolean(bool(NNS));
       if (NNS)
         Hash.AddNestedNameSpecifier(NNS);
+    }
+    // APValue::Profile identifies a reflected type or declaration by its
+    // pointer, which differs for the same entity from one translation unit (or
+    // module) to the next: two identical definitions would hash differently.
+    // The reflected entity is hashed by what it is instead.
+    void VisitReflectionValue(const APValue &Value) override {
+      APValue V = Value;
+      while (V.getReflectionDepth() > 0)
+        V = V.Lower();
+      ID.AddInteger(static_cast<int>(V.getReflectionKind()));
+      switch (V.getReflectionKind()) {
+      case ReflectionKind::Type:
+        Hash.AddQualType(V.getReflectedType());
+        break;
+      case ReflectionKind::Declaration:
+        Hash.AddDecl(V.getReflectedDecl());
+        break;
+      case ReflectionKind::Template:
+        Hash.AddTemplateName(V.getReflectedTemplate());
+        break;
+      case ReflectionKind::Parameter:
+        Hash.AddDecl(V.getReflectedParameter());
+        break;
+      case ReflectionKind::Namespace:
+        Hash.AddDecl(V.getReflectedNamespace());
+        break;
+      default:
+        // Nothing else that identifies the entity in every translation unit:
+        // the kind alone (a weaker hash, never a different one).
+        break;
+      }
     }
   };
 }
@@ -2450,7 +2487,7 @@ void StmtProfiler::VisitCXXReflectExpr(const CXXReflectExpr *E) {
   if (E->hasDependentSubExpr()) {
     VisitExpr(E->getDependentSubExpr());
   } else {
-    E->getReflection().Profile(ID);
+    VisitReflectionValue(E->getReflection());
   }
 }
 
