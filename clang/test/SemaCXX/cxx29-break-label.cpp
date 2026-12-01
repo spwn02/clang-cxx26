@@ -68,6 +68,15 @@ constexpr int k() {
 }
 static_assert(k() == 7);
 
+// A pattern-matching arm and a do expression inside a labeled loop.
+int arms(int n) {
+  int r = 0;
+  o: for (int i = 0; i < 5; ++i) {
+    match (i) { case 2 => break o; case _ => ++r; }
+  }
+  return r;
+}
+
 template <class T> constexpr int tf(T n) {
   int r = 0;
   o: for (T i = 0; i < n; ++i) {
