@@ -336,6 +336,85 @@ INSTANTIATE_TEST_SUITE_P(
       return Info.param.toShortString();
     });
 
+// The forms of C++26 build the same nodes in C++29 mode.
+TEST_P(BuildSyntaxTreeContractCxx29Test, SameFormsAsCxx26) {
+  EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
+namespace std::contracts::controls {
+inline namespace __p4451 {
+struct __enforced_t {};
+inline constexpr __enforced_t enforced{};
+}
+}
+int f(int x) [[pre(x > 0)]] [[post(r: r > 0)]] [[pre<std::contracts::controls::enforced>(x > 1)]] { [[contract_assert(x != 1);]] return x; }
+)cpp", {R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractSpecifier ContractSpecifier
+|-'post' IntroducerKeyword
+|-'(' OpenParen
+|-'r' ResultName
+|-':' Colon
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'r'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'0' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractSpecifier ContractSpecifier
+|-'pre' IntroducerKeyword
+|-'<' OpenAngle
+|-IdExpression AssertionControl
+| |-NestedNameSpecifier Qualifier
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'std'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'contracts'
+| | |-'::' ListDelimiter
+| | |-IdentifierNameSpecifier ListElement
+| | | `-'controls'
+| | `-'::' ListDelimiter
+| `-UnqualifiedId UnqualifiedId
+|   `-'enforced'
+|-'>' CloseAngle
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'>' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'1' LiteralToken
+`-')' CloseParen
+)txt", R"txt(
+ContractAssertStatement Statement
+|-'contract_assert' IntroducerKeyword
+|-'(' OpenParen
+|-BinaryOperatorExpression Condition
+| |-IdExpression LeftHandSide
+| | `-UnqualifiedId UnqualifiedId
+| |   `-'x'
+| |-'!=' OperatorToken
+| `-IntegerLiteralExpression RightHandSide
+|   `-'1' LiteralToken
+|-')' CloseParen
+`-';'
+)txt"}));
+}
+
 TEST_P(BuildSyntaxTreeContractCxx29Test, VirtualFunction) {
   EXPECT_TRUE(treeDumpEqualOnAnnotations(R"cpp(
 struct B {
