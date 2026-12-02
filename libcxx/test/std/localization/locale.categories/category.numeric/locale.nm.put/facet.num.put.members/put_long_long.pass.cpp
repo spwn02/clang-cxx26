@@ -228,7 +228,7 @@ int main(int, char**) {
     std::ios ios(0);
     ios.imbue(std::locale(std::locale::classic(), new my_numpunct));
     std::oct(ios);
-    long long v = 0123467;
+    long long v = 42807 /*0123467*/;
     char str[50];
     cpp17_output_iterator<char*> iter = f.put(cpp17_output_iterator<char*>(str), ios, '*', v);
     std::string ex(str, base(iter));
@@ -239,7 +239,7 @@ int main(int, char**) {
     ios.imbue(std::locale(std::locale::classic(), new my_numpunct));
     std::oct(ios);
     std::showbase(ios);
-    long long v = 0123467;
+    long long v = 42807 /*0123467*/;
     char str[50];
     cpp17_output_iterator<char*> iter = f.put(cpp17_output_iterator<char*>(str), ios, '*', v);
     std::string ex(str, base(iter));
@@ -252,7 +252,7 @@ int main(int, char**) {
     std::showbase(ios);
     std::right(ios);
     ios.width(15);
-    long long v = 0123467;
+    long long v = 42807 /*0123467*/;
     char str[50];
     cpp17_output_iterator<char*> iter = f.put(cpp17_output_iterator<char*>(str), ios, '*', v);
     std::string ex(str, base(iter));
@@ -265,7 +265,7 @@ int main(int, char**) {
     std::showbase(ios);
     std::left(ios);
     ios.width(15);
-    long long v = 0123467;
+    long long v = 42807 /*0123467*/;
     char str[50];
     cpp17_output_iterator<char*> iter = f.put(cpp17_output_iterator<char*>(str), ios, '*', v);
     std::string ex(str, base(iter));
@@ -278,7 +278,7 @@ int main(int, char**) {
     std::showbase(ios);
     std::internal(ios);
     ios.width(15);
-    long long v = 0123467;
+    long long v = 42807 /*0123467*/;
     char str[50];
     cpp17_output_iterator<char*> iter = f.put(cpp17_output_iterator<char*>(str), ios, '*', v);
     std::string ex(str, base(iter));

@@ -2197,6 +2197,16 @@ public:
 }];
 }
 
+def StructuralType : InheritableAttr {
+  // P3861: a class type designated as structural by the library. Honored in
+  // C++29 only.
+  let Spellings = [Clang<"structural_type", 0>];
+  let Subjects = SubjectList<[CXXRecord]>;
+  let Documentation = [StructuralTypeDocs];
+  let LangOpts = [CPlusPlus];
+  let SimpleHandler = 1;
+}
+
 def TrivialABI : InheritableAttr {
   // This attribute does not have a C [[]] spelling because it requires the
   // CPlusPlus language option.

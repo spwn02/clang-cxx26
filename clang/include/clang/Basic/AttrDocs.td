@@ -4564,6 +4564,30 @@ annotated parameter.
   }];
 }
 
+def StructuralTypeDocs : Documentation {
+  let Category = DocCatDecl;
+  let Content = [{
+The ``structural_type`` attribute designates a class type as a structural type
+even though it has private or protected non-static data members or private or
+protected base classes (P3861, ``-std=c++29`` only; ignored in earlier modes).
+Every base class and non-static data member must still be of a structural type
+and no non-static data member may be mutable, so ``tuple<Ts...>`` is structural
+exactly when all its elements are. Two values are template-argument-equivalent
+when their corresponding subobjects are, as for any structural type.
+
+  .. code-block:: c++
+
+    template <class T> class [[clang::structural_type]] view {
+      const T *data_; unsigned long size_;
+    public:
+      constexpr view(const T *d, unsigned long n) : data_(d), size_(n) {}
+    };
+    static constexpr char text[] = "abc";
+    template <view<char> V> struct S {};
+    S<view<char>(text, 3)> s;   // OK in C++29
+  }];
+}
+
 def TrivialABIDocs : Documentation {
   let Category = DocCatDecl;
   let Content = [{

@@ -46,7 +46,7 @@ int main(int, char**)
     ASSERT_SAME_TYPE(decltype(s1 = v2), void);
 
 // The initializer list constructor is disabled in C++03 mode.
-#if TEST_STD_VER > 03
+#if TEST_STD_VER > 3
     std::valarray<double> m = { 0, 0, 0 };
     std::slice_array<double> s2 = m[std::slice(0, 3, 1)];
     s2 = { 1, 2, 3 };
@@ -55,7 +55,7 @@ int main(int, char**)
     assert(m[2] == 3);
 
     ASSERT_SAME_TYPE(decltype(s2 = {1, 2, 3}), void);
-#endif // TEST_STD_VER > 03
+#endif // TEST_STD_VER > 3
 
     return 0;
 }

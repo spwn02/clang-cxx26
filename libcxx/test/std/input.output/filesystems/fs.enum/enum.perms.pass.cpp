@@ -38,25 +38,25 @@ int main(int, char**) {
   static_assert(
         E::none         == ME(0) &&
 
-        E::owner_read   == ME(0400) &&
-        E::owner_write  == ME(0200) &&
-        E::owner_exec   == ME(0100) &&
-        E::owner_all    == ME(0700) &&
+        E::owner_read   == ME(256 /*0400*/) &&
+        E::owner_write  == ME(128 /*0200*/) &&
+        E::owner_exec   == ME(64 /*0100*/) &&
+        E::owner_all    == ME(448 /*0700*/) &&
 
-        E::group_read   == ME(040) &&
-        E::group_write  == ME(020) &&
-        E::group_exec   == ME(010) &&
-        E::group_all    == ME(070) &&
+        E::group_read   == ME(32 /*040*/) &&
+        E::group_write  == ME(16 /*020*/) &&
+        E::group_exec   == ME(8 /*010*/) &&
+        E::group_all    == ME(56 /*070*/) &&
 
-        E::others_read  == ME(04) &&
-        E::others_write == ME(02) &&
-        E::others_exec  == ME(01) &&
-        E::others_all   == ME(07) &&
-        E::all          == ME(0777) &&
-        E::set_uid      == ME(04000) &&
-        E::set_gid      == ME(02000) &&
-        E::sticky_bit   == ME(01000) &&
-        E::mask         == ME(07777) &&
+        E::others_read  == ME(4 /*04*/) &&
+        E::others_write == ME(2 /*02*/) &&
+        E::others_exec  == ME(1 /*01*/) &&
+        E::others_all   == ME(7 /*07*/) &&
+        E::all          == ME(511 /*0777*/) &&
+        E::set_uid      == ME(2048 /*04000*/) &&
+        E::set_gid      == ME(1024 /*02000*/) &&
+        E::sticky_bit   == ME(512 /*01000*/) &&
+        E::mask         == ME(4095 /*07777*/) &&
         E::unknown      == ME(0xFFFF),
         "Expected enumeration values do not match");
 

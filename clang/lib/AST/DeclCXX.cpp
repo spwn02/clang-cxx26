@@ -272,7 +272,9 @@ CXXRecordDecl::setBases(CXXBaseSpecifier const * const *Bases,
       // C++20 [temp.param]p7:
       //   A structural type is [...] a literal class type with [...] all base
       //   classes [...] public
-      data().StructuralIfLiteral = false;
+      // P3861: unless the library designates the type as structural.
+      if (!isDesignatedStructural())
+        data().StructuralIfLiteral = false;
     }
 
     // C++ [class.virtual]p1:
@@ -1031,7 +1033,9 @@ void CXXRecordDecl::addedMember(Decl *D) {
       // C++20 [temp.param]p7:
       //   A structural type is [...] a literal class type [for which] all
       //   non-static data members are public
-      data().StructuralIfLiteral = false;
+      // P3861: unless the library designates the type as structural.
+      if (!isDesignatedStructural())
+        data().StructuralIfLiteral = false;
     }
 
     // Track whether this is the first field. We use this when checking
@@ -1536,6 +1540,11 @@ void CXXRecordDecl::addedMember(Decl *D) {
   // * https://github.com/microsoft/hlsl-specs/pull/325
   if (getLangOpts().HLSL)
     data().Aggregate = data().UserDeclaredSpecialMembers == 0;
+}
+
+bool CXXRecordDecl::isDesignatedStructural() const {
+  return getASTContext().getLangOpts().CPlusPlus29 &&
+         hasAttr<StructuralTypeAttr>();
 }
 
 bool CXXRecordDecl::isLiteral() const {

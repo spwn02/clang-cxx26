@@ -36,7 +36,7 @@ struct test_basics : roundtrip_test_base<T>
         test(32768, 10);
         test(0xf, 16);
         test(0xdeadbeaf, 16);
-        test(0755, 8);
+        test(493, 8); // 0755
 
         for (int b = 2; b < 37; ++b)
         {

@@ -82,7 +82,7 @@ int main(int, char**) {
       fifo.emplace_back(ctx);
     for (int i = 0; i != K; ++i) {
       std::string p = dir / ("fifo" + std::to_string(i));
-      assert(::mkfifo(p.c_str(), 0600) == 0);
+      assert(::mkfifo(p.c_str(), 384 /*0600*/) == 0);
       assert(!fifo[i].open(p, io::file_base::read_write)); // does not block
       raw[i] = ::open(p.c_str(), O_WRONLY | O_NONBLOCK);
       assert(raw[i] >= 0);

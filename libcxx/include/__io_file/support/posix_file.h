@@ -153,7 +153,7 @@ __file_open(const char* __path, file_base::flags __f, __native_file& __fd) noexc
   __o |= O_CLOEXEC;
   int __r;
   do {
-    __r = ::open(__path, __o, 0666);
+    __r = ::open(__path, __o, 438 /*0666*/);
   } while (__r < 0 && errno == EINTR);
   if (__r < 0)
     return io::__file_errno(errno);

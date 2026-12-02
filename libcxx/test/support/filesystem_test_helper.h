@@ -265,7 +265,7 @@ struct scoped_test_env
     std::string create_dir(fs::path filename_path) {
         std::string filename = filename_path.string();
         filename = sanitize_path(std::move(filename));
-        int ret = utils::mkdir(filename.c_str(), 0777); // rwxrwxrwx mode
+        int ret = utils::mkdir(filename.c_str(), 511 /*0777*/); // rwxrwxrwx mode
         assert(ret == 0);
         return filename;
     }
@@ -311,7 +311,7 @@ struct scoped_test_env
 #ifndef _WIN32
     std::string create_fifo(std::string file) {
         file = sanitize_path(std::move(file));
-        int ret = ::mkfifo(file.c_str(), 0666); // rw-rw-rw- mode
+        int ret = ::mkfifo(file.c_str(), 438 /*0666*/); // rw-rw-rw- mode
         assert(ret == 0);
         return file;
     }

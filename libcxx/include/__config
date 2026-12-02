@@ -1029,6 +1029,14 @@ typedef __char32_t char32_t;
 #    define _LIBCPP_NOESCAPE
 #  endif
 
+// P3861: the library designates basic_string_view, span and tuple as structural types (C++29, which is when
+// the compiler honors the attribute).
+#  if _LIBCPP_STD_VER >= 29 && __has_cpp_attribute(_Clang::__structural_type__)
+#    define _LIBCPP_STRUCTURAL_TYPE [[_Clang::__structural_type__]]
+#  else
+#    define _LIBCPP_STRUCTURAL_TYPE
+#  endif
+
 #  if __has_cpp_attribute(_Clang::__no_specializations__)
 #    define _LIBCPP_NO_SPECIALIZATIONS                                                                                 \
       [[_Clang::__no_specializations__("Users are not allowed to specialize this standard library entity")]]

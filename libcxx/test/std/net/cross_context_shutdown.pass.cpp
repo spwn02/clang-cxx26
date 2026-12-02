@@ -148,7 +148,7 @@ int main(int, char**) {
   assert(::mkdtemp(tmpl));
   for (int i = 0; i != K; ++i) {
     fifo_path[i] = std::string(tmpl) + "/f" + std::to_string(i);
-    assert(::mkfifo(fifo_path[i].c_str(), 0600) == 0);
+    assert(::mkfifo(fifo_path[i].c_str(), 384 /*0600*/) == 0);
     fifo_fd[i] = -1;
   }
   scenario(&wait_timer, 3);

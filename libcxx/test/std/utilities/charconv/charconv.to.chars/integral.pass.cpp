@@ -67,7 +67,7 @@ struct test_basics : to_chars_test_base<T>
         test(32768, "32768", 10);
         test(0xf, "f", 16);
         test(0xdeadbeaf, "deadbeaf", 16);
-        test(0755, "755", 8);
+        test(493, "755", 8); // 0755
 
         // Test each len till len of UINT64_MAX = 20 because to_chars algorithm
         // makes branches based on decimal digits count in the value string

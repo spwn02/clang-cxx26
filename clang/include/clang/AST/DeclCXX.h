@@ -1488,6 +1488,10 @@ public:
   ///          that is not a copy or move constructor.
   bool isLiteral() const;
 
+  /// Whether the library designates this class as structural despite
+  /// non-public bases or members (P3861, C++29).
+  bool isDesignatedStructural() const;
+
   /// Determine whether this is a structural type.
   bool isStructural() const {
     return isLiteral() && data().StructuralIfLiteral;

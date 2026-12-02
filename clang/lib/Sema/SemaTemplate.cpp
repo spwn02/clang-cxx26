@@ -1424,7 +1424,7 @@ bool Sema::RequireStructuralType(QualType T, SourceLocation Loc) {
     // rvalue reference type. Check these conditions first to prefer a "local"
     // reason over a more distant one.
     for (const FieldDecl *FD : RD->fields()) {
-      if (FD->getAccess() != AS_public) {
+      if (FD->getAccess() != AS_public && !RD->isDesignatedStructural()) {
         Diag(FD->getLocation(), diag::note_not_structural_non_public) << T << 0;
         return true;
       }
@@ -1441,7 +1441,8 @@ bool Sema::RequireStructuralType(QualType T, SourceLocation Loc) {
 
     // All bases are required to be public.
     for (const auto &BaseSpec : RD->bases()) {
-      if (BaseSpec.getAccessSpecifier() != AS_public) {
+      if (BaseSpec.getAccessSpecifier() != AS_public &&
+          !RD->isDesignatedStructural()) {
         Diag(BaseSpec.getBaseTypeLoc(), diag::note_not_structural_non_public)
             << T << 1;
         return true;
