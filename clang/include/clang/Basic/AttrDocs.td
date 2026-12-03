@@ -4588,6 +4588,18 @@ when their corresponding subobjects are, as for any structural type.
   }];
 }
 
+def StructuralFlattenDocs : Documentation {
+  let Category = DocCatDecl;
+  let Content = [{
+The ``structural_flatten`` attribute marks an implementation-detail class that is
+a subobject of a type designated with ``structural_type``. When the mangler
+encodes a template argument of the designated type, the subobjects of a
+flattened class are written in place of the class itself, so the mangled name
+does not depend on the private layout of the standard library (P3861,
+``-std=c++29`` only; provisional vendor encoding).
+  }];
+}
+
 def TrivialABIDocs : Documentation {
   let Category = DocCatDecl;
   let Content = [{

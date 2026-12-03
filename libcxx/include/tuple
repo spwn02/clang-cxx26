@@ -431,7 +431,7 @@ swap(const __tuple_leaf<_Ip, _Hp, _Ep>& __x,
 }
 
 template <size_t _Ip, class _Hp, bool>
-class _LIBCPP_STRUCTURAL_TYPE __tuple_leaf {
+class _LIBCPP_STRUCTURAL_TYPE _LIBCPP_STRUCTURAL_FLATTEN __tuple_leaf {
   _Hp __value_;
 
 public:
@@ -509,7 +509,7 @@ public:
 };
 
 template <size_t _Ip, class _Hp>
-class _LIBCPP_STRUCTURAL_TYPE __tuple_leaf<_Ip, _Hp, true> : private __remove_cv_t<_Hp> {
+class _LIBCPP_STRUCTURAL_TYPE _LIBCPP_STRUCTURAL_FLATTEN __tuple_leaf<_Ip, _Hp, true> : private __remove_cv_t<_Hp> {
 public:
   _LIBCPP_CONSTEXPR_SINCE_CXX14 __tuple_leaf& operator=(const __tuple_leaf&) = delete;
 
@@ -578,7 +578,7 @@ struct __value_init {};
 struct __from_tuple {};
 
 template <size_t... _Indx, class... _Tp>
-struct _LIBCPP_DECLSPEC_EMPTY_BASES
+struct _LIBCPP_DECLSPEC_EMPTY_BASES _LIBCPP_STRUCTURAL_FLATTEN
     __tuple_impl<__index_sequence<_Indx...>, _Tp...> : public __tuple_leaf<_Indx, _Tp>... {
   _LIBCPP_HIDE_FROM_ABI constexpr __tuple_impl() noexcept(
       __all<is_nothrow_default_constructible<_Tp>::value...>::value) {}

@@ -2207,6 +2207,16 @@ def StructuralType : InheritableAttr {
   let SimpleHandler = 1;
 }
 
+def StructuralFlatten : InheritableAttr {
+  // P3861: implementation-detail class of a designated structural type whose
+  // subobjects are mangled inline into the enclosing type. C++29 only.
+  let Spellings = [Clang<"structural_flatten", 0>];
+  let Subjects = SubjectList<[CXXRecord]>;
+  let Documentation = [StructuralFlattenDocs];
+  let LangOpts = [CPlusPlus];
+  let SimpleHandler = 1;
+}
+
 def TrivialABI : InheritableAttr {
   // This attribute does not have a C [[]] spelling because it requires the
   // CPlusPlus language option.

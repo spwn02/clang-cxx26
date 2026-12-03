@@ -1033,8 +1033,10 @@ typedef __char32_t char32_t;
 // the compiler honors the attribute).
 #  if _LIBCPP_STD_VER >= 29 && __has_cpp_attribute(_Clang::__structural_type__)
 #    define _LIBCPP_STRUCTURAL_TYPE [[_Clang::__structural_type__]]
+#    define _LIBCPP_STRUCTURAL_FLATTEN [[_Clang::__structural_flatten__]]
 #  else
 #    define _LIBCPP_STRUCTURAL_TYPE
+#    define _LIBCPP_STRUCTURAL_FLATTEN
 #  endif
 
 #  if __has_cpp_attribute(_Clang::__no_specializations__)

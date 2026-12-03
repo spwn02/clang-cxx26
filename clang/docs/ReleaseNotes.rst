@@ -274,7 +274,8 @@ C++2d (C++29) Feature Support
   paper is not adopted. See :ref:`do expressions <do_expressions>`.
 - Added the ``[[clang::structural_type]]`` attribute (P3861, R0 design, provisional) for library types that are
   structural despite non-public members or bases; it is honored in ``-std=c++29`` only. libc++ designates
-  ``basic_string_view``, ``span`` and ``tuple``. Mangling uses the existing structural-value encoding.
+  ``basic_string_view``, ``span`` and ``tuple``. Mangling uses the structural-value encoding, with the classes marked
+  ``[[clang::structural_flatten]]`` (tuple internals) written inline; this vendor encoding is provisional.
 - Added ``0o`` octal literals (P0085R4, compiler side) in ``-std=c++29`` without the extension warning, and the
   deprecation warning (``-Wdeprecated-octal-literals``) for octal literals without the prefix other than ``0``.
   ``__cpp_0o_octals`` is ``202611L``; **provisional**, the paper gives no value, and the adopted R5 is not yet

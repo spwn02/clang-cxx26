@@ -7156,6 +7156,26 @@ static IdentifierInfo *getUnionInitName(SourceLocation UnionLoc,
   return nullptr;
 }
 
+/// The subobject values of a designated structural class (P3861), expanding
+/// the classes marked structural_flatten in place.
+static void collectFlattenedElements(
+    const CXXRecordDecl *RD, const APValue &V,
+    llvm::SmallVectorImpl<std::pair<QualType, const APValue *>> &Out) {
+  auto Add = [&](QualType T, const APValue &Sub) {
+    const CXXRecordDecl *SubRD = T->getAsCXXRecordDecl();
+    if (SubRD && SubRD->hasAttr<StructuralFlattenAttr>() && Sub.isStruct())
+      collectFlattenedElements(SubRD, Sub, Out);
+    else
+      Out.push_back({T, &Sub});
+  };
+  unsigned I = 0;
+  for (const CXXBaseSpecifier &BS : RD->bases())
+    Add(BS.getType(), V.getStructBase(I++));
+  for (const FieldDecl *FD : RD->fields())
+    if (!FD->isUnnamedBitField())
+      Add(FD->getType(), V.getStructField(FD->getFieldIndex()));
+}
+
 void CXXNameMangler::mangleValueInTemplateArg(QualType T, const APValue &V,
                                               bool TopLevel,
                                               bool NeedExactType) {
@@ -7190,6 +7210,21 @@ void CXXNameMangler::mangleValueInTemplateArg(QualType T, const APValue &V,
   case APValue::Struct: {
     const CXXRecordDecl *RD = T->getAsCXXRecordDecl();
     assert(RD && "unexpected type for record value");
+
+    // P3861 (provisional vendor encoding): a designated structural type
+    // writes the subobjects of its implementation-detail (flattened) classes
+    // in place of the classes, so the name does not expose the private layout.
+    if (RD->isDesignatedStructural()) {
+      llvm::SmallVector<std::pair<QualType, const APValue *>, 8> Elems;
+      collectFlattenedElements(RD, V, Elems);
+      NotPrimaryExpr();
+      Out << "tl";
+      mangleType(T);
+      for (const auto &E : Elems)
+        mangleValueInTemplateArg(E.first, *E.second, false);
+      Out << 'E';
+      break;
+    }
 
     // Drop trailing zero-initialized elements.
     llvm::SmallVector<const FieldDecl *, 16> Fields(RD->fields());
