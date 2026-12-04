@@ -2671,6 +2671,13 @@ StmtResult Parser::ParseBreakOrContinueStatement(bool IsContinue) {
   SourceLocation KwLoc = ConsumeToken(); // Eat the keyword.
   SourceLocation LabelLoc;
   LabelDecl *Target = nullptr;
+  if (Tok.is(tok::code_completion)) {
+    cutOffParsing();
+    if (getLangOpts().NamedLoops)
+      Actions.CodeCompletion().CodeCompleteBreakContinueLabel(getCurScope(),
+                                                              IsContinue);
+    return StmtError();
+  }
   if (Tok.is(tok::identifier)) {
     // The label of the innermost enclosing statement that is labeled by this
     // name (a label may be defined more than once in C++29, P3568R4).

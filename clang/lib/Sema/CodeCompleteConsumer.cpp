@@ -82,6 +82,7 @@ bool CodeCompletionContext::wantConstructorResults() const {
   case CCC_IncludedFile:
   case CCC_Attribute:
   case CCC_ObjCClassForwardDecl:
+  case CCC_Label:
     return false;
   }
 
@@ -171,6 +172,8 @@ StringRef clang::getCompletionKindString(CodeCompletionContext::Kind Kind) {
     return "ObjCClassForwardDecl";
   case CCKind::CCC_TopLevelOrExpression:
     return "ReplTopLevel";
+  case CCKind::CCC_Label:
+    return "Label";
   }
   llvm_unreachable("Invalid CodeCompletionContext::Kind!");
 }

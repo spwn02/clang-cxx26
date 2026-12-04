@@ -3104,6 +3104,61 @@ TEST_F(FormatTest, ShortCaseLabels) {
                Style);
 }
 
+TEST_F(FormatTest, FormatsLoopLabels) {
+  // A label in front of a loop or a switch is a `break label;` /
+  // `continue label;` target and stays with its statement.
+  verifyFormat("void f() {\n"
+               "  outer:\n"
+               "  while (true) {\n"
+               "    break outer;\n"
+               "  }\n"
+               "}");
+  verifyFormat("void f() {\n"
+               "  outer:\n"
+               "  for (int i = 0; i < 3; ++i) {\n"
+               "    inner:\n"
+               "    for (int j = 0; j < 3; ++j) {\n"
+               "      if (j)\n"
+               "        continue outer;\n"
+               "      break inner;\n"
+               "    }\n"
+               "  }\n"
+               "}");
+  verifyFormat("void f() {\n"
+               "  sw:\n"
+               "  switch (x) {\n"
+               "  default:\n"
+               "    break sw;\n"
+               "  }\n"
+               "}");
+  verifyFormat("void f() {\n"
+               "  a:\n"
+               "  b:\n"
+               "  do {\n"
+               "    break a;\n"
+               "  } while (true);\n"
+               "}");
+  verifyFormat("void f() {\n"
+               "  for (auto &x : xs)\n"
+               "    for (auto &y : x)\n"
+               "      if (y)\n"
+               "        break;\n"
+               "}");
+
+  // The option for `goto` labels does not apply to them.
+  FormatStyle Style = getLLVMStyle();
+  Style.IndentGotoLabels = false;
+  verifyFormat("void f() {\n"
+               "  outer:\n"
+               "  while (true) {\n"
+               "    break outer;\n"
+               "  }\n"
+               "done:\n"
+               "  g();\n"
+               "}",
+               Style);
+}
+
 TEST_F(FormatTest, FormatsLabels) {
   verifyFormat("void f() {\n"
                "  some_code();\n"
@@ -23395,8 +23450,10 @@ TEST_F(FormatTest, FormatsDoExpressions) {
                "  do {\n"
                "    ++n;\n"
                "  } while (n < 5);");
+  // A `do` after a label is a do-while statement; the label is the target of
+  // a `break label;` / `continue label;` and stays with it.
   verifyFormat("void f() {\n"
-               "label:\n"
+               "  label:\n"
                "  do {\n"
                "    n--;\n"
                "  } while (n);\n"

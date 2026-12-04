@@ -51,7 +51,8 @@ struct CognitiveComplexity final {
     // * ForStmt, CXXForRangeStmt
     // * WhileStmt, DoStmt
     // * CXXCatchStmt
-    // * GotoStmt, IndirectGotoStmt (but not BreakStmt, ContinueStmt)
+    // * GotoStmt, IndirectGotoStmt
+    // * BreakStmt, ContinueStmt with a label (but not unlabeled ones)
     // * sequences of binary logical operators (BinOpLAnd, BinOpLOr)
     // * each method in a recursion cycle (not implemented)
     Increment = 1U << 0,
@@ -369,10 +370,14 @@ public:
     case Stmt::IndirectGotoStmtClass:
       Reasons |= CognitiveComplexity::Criteria::Increment;
       break;
-    default:
-      // break LABEL, continue LABEL increase cognitive complexity,
-      // but they are not supported in C++ or C.
+    case Stmt::BreakStmtClass:
+    case Stmt::ContinueStmtClass:
+      // break LABEL, continue LABEL increase cognitive complexity.
       // Regular break/continue do not increase cognitive complexity.
+      if (cast<LoopControlStmt>(Node)->hasLabelTarget())
+        Reasons |= CognitiveComplexity::Criteria::Increment;
+      break;
+    default:
       break;
     }
 

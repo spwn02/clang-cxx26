@@ -7048,6 +7048,37 @@ void SemaCodeCompletion::CodeCompleteKeywordAfterIf(bool AfterExclaim) const {
                             Results.size());
 }
 
+void SemaCodeCompletion::CodeCompleteBreakContinueLabel(Scope *S,
+                                                        bool IsContinue) {
+  ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
+                        CodeCompleter->getCodeCompletionTUInfo(),
+                        CodeCompletionContext::CCC_Label);
+  Results.EnterNewScope();
+
+  // Walk outwards through the enclosing statements, innermost first, and offer
+  // the labels of each statement that this jump can target. A jump never
+  // crosses a function boundary.
+  llvm::SmallPtrSet<const IdentifierInfo *, 8> Seen;
+  for (Scope *Cur = S; Cur && !Cur->isFunctionScope(); Cur = Cur->getParent()) {
+    if (!(Cur->getFlags() & (IsContinue ? Scope::ContinueScope
+                                        : Scope::BreakScope)))
+      continue;
+    for (LabelDecl *LD : llvm::reverse(Cur->getPrecedingLabels())) {
+      // A shadowed duplicate label cannot be named from here.
+      if (!Seen.insert(LD->getIdentifier()).second)
+        continue;
+      Results.AddResult(CodeCompletionResult(LD, CCP_LocalDeclaration),
+                        SemaRef.CurContext, /*Hiding=*/nullptr,
+                        /*InBaseClass=*/false);
+    }
+  }
+
+  Results.ExitScope();
+  HandleCodeCompleteResults(&SemaRef, CodeCompleter,
+                            Results.getCompletionContext(), Results.data(),
+                            Results.size());
+}
+
 void SemaCodeCompletion::CodeCompleteAfterIf(Scope *S, bool IsBracedThen) {
   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
                         CodeCompleter->getCodeCompletionTUInfo(),

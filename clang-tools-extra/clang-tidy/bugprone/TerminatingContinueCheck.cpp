@@ -8,12 +8,18 @@
 
 #include "TerminatingContinueCheck.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "clang/ASTMatchers/ASTMatchersMacros.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Tooling/FixIt.h"
 
 using namespace clang::ast_matchers;
 
 namespace clang::tidy::bugprone {
+
+namespace {
+// `continue label;` continues the labelled loop, not the `do ... while (0)`.
+AST_MATCHER(ContinueStmt, isUnlabeled) { return !Node.hasLabelTarget(); }
+} // namespace
 
 void TerminatingContinueCheck::registerMatchers(MatchFinder *Finder) {
   const auto DoWithFalse =
@@ -24,6 +30,7 @@ void TerminatingContinueCheck::registerMatchers(MatchFinder *Finder) {
 
   Finder->addMatcher(
       continueStmt(
+          isUnlabeled(),
           hasAncestor(stmt(anyOf(forStmt(), whileStmt(), cxxForRangeStmt(),
                                  doStmt(), switchStmt()))
                           .bind("closestLoop")),

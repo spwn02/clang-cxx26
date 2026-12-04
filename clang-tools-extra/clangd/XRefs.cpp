@@ -1138,6 +1138,9 @@ class FindControlFlow : public RecursiveASTVisitor<FindControlFlow> {
   // when the root is the body of a do expression.
   int Ignore = DoReturn;
   SourceRange Bounds; // Half-open, restricts reported targets.
+  // The loop or switch whose body we are traversing. A labeled break/continue
+  // belongs to it when it targets this statement, however deeply it is nested.
+  const Stmt *JumpTarget = nullptr;
   std::vector<SourceLocation> &Result;
   const SourceManager &SM;
 
@@ -1162,16 +1165,28 @@ class FindControlFlow : public RecursiveASTVisitor<FindControlFlow> {
   void found(Target T, SourceLocation Loc) {
     if (T & Ignore)
       return;
+    foundInBounds(Loc);
+  }
+
+  void foundInBounds(SourceLocation Loc) {
     if (SM.isBeforeInTranslationUnit(Loc, Bounds.getBegin()) ||
         SM.isBeforeInTranslationUnit(Bounds.getEnd(), Loc))
       return;
     Result.push_back(Loc);
   }
 
+  // A named break/continue (P3568) is not bound to the innermost loop: it
+  // belongs to the root exactly when it targets it.
+  void foundNamed(const LoopControlStmt *S) {
+    if (JumpTarget && S->getNamedLoopOrSwitch() == JumpTarget)
+      foundInBounds(S->getKwLoc());
+  }
+
 public:
   FindControlFlow(SourceRange Bounds, std::vector<SourceLocation> &Result,
-                  const SourceManager &SM, bool DoBody = false)
-      : Bounds(Bounds), Result(Result), SM(SM) {
+                  const SourceManager &SM, bool DoBody = false,
+                  const Stmt *JumpTarget = nullptr)
+      : Bounds(Bounds), JumpTarget(JumpTarget), Result(Result), SM(SM) {
     // Inside a do expression body the only exits that belong to the body are
     // its do_return statements.
     if (DoBody)
@@ -1201,11 +1216,17 @@ public:
     return true;
   }
   bool VisitBreakStmt(BreakStmt *B) {
-    found(Break, B->getKwLoc());
+    if (B->hasLabelTarget())
+      foundNamed(B);
+    else
+      found(Break, B->getKwLoc());
     return true;
   }
   bool VisitContinueStmt(ContinueStmt *C) {
-    found(Continue, C->getKwLoc());
+    if (C->hasLabelTarget())
+      foundNamed(C);
+    else
+      found(Continue, C->getKwLoc());
     return true;
   }
   bool VisitSwitchCase(SwitchCase *C) {
@@ -1298,7 +1319,32 @@ std::vector<SourceLocation> relatedControlFlow(const SelectionTree::Node &N) {
   }
 
   const Stmt *Root = nullptr; // Loop or function body to traverse.
+  const Stmt *RootTarget = nullptr; // Loop/switch that Root is the body of.
   SourceRange Bounds;
+  // `break label;` / `continue label;`: associate with the statement the label
+  // names rather than the innermost loop.
+  const LoopControlStmt *NamedJump = N.ASTNode.get<BreakStmt>();
+  if (!NamedJump)
+    NamedJump = N.ASTNode.get<ContinueStmt>();
+  if (const auto *LC = NamedJump) {
+    if (LC->hasLabelTarget()) {
+      if (const Stmt *T = LC->getNamedLoopOrSwitch()) {
+        Result.push_back(T->getBeginLoc());
+        Result.push_back(LC->getLabelDecl()->getLocation());
+        if (const auto *SS = dyn_cast<SwitchStmt>(T))
+          Root = SS->getBody();
+        else if (const Stmt *Body = getLoopBody(DynTypedNode::create(*T)))
+          Root = Body;
+        RootTarget = T;
+        if (Root) {
+          Bounds = Root->getSourceRange();
+          FindControlFlow(Bounds, Result, SM, /*DoBody=*/false, RootTarget)
+              .TraverseStmt(const_cast<Stmt *>(Root));
+        }
+        return Result;
+      }
+    }
+  }
   // Look up the tree for a root (or just at this node if we didn't find a leaf)
   bool DoBody = false;
   for (const auto *P = &N; P; P = P->Parent) {
@@ -1326,6 +1372,7 @@ std::vector<SourceLocation> relatedControlFlow(const SelectionTree::Node &N) {
       if (Cursor == Cur::None || Cursor == Cur::Break ||
           Cursor == Cur::Continue) {
         Root = LoopBody;
+        RootTarget = P->ASTNode.get<Stmt>();
         // Highlight the loop keyword itself.
         // FIXME: for do-while, this only covers the `do`..
         Result.push_back(P->ASTNode.getSourceRange().getBegin());
@@ -1339,6 +1386,7 @@ std::vector<SourceLocation> relatedControlFlow(const SelectionTree::Node &N) {
       if (Cursor == Cur::Break || Cursor == Cur::Case) {
         Result.push_back(SS->getSwitchLoc()); // Highlight the switch.
         Root = SS->getBody();
+        RootTarget = SS;
         // Limit to enclosing case, if there is one.
         Bounds = findCaseBounds(*SS, N.ASTNode.getSourceRange().getBegin(), SM);
         break;
@@ -1351,7 +1399,7 @@ std::vector<SourceLocation> relatedControlFlow(const SelectionTree::Node &N) {
   if (Root) {
     if (!Bounds.isValid())
       Bounds = Root->getSourceRange();
-    FindControlFlow(Bounds, Result, SM, DoBody)
+    FindControlFlow(Bounds, Result, SM, DoBody, RootTarget)
         .TraverseStmt(const_cast<Stmt *>(Root));
   }
   return Result;
@@ -1395,12 +1443,25 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
     return {};
   }
   std::vector<DocumentHighlight> Result;
+  unsigned Offset =
+      AST.getSourceManager().getDecomposedSpellingLoc(*CurLoc).second;
   auto TryTree = [&](SelectionTree ST) {
     if (const SelectionTree::Node *N = ST.commonAncestor()) {
       DeclRelationSet Relations =
           DeclRelation::TemplatePattern | DeclRelation::Alias;
+      // On the `break`/`continue` keyword of a named jump we want the control
+      // flow it belongs to; only its label operand refers to the label.
+      const LoopControlStmt *Jump = N->ASTNode.get<BreakStmt>();
+      if (!Jump)
+        Jump = N->ASTNode.get<ContinueStmt>();
+      const bool OnJumpKeyword =
+          Jump && Jump->hasLabelTarget() &&
+          Offset < SM.getDecomposedSpellingLoc(Jump->getLabelLoc()).second;
       auto TargetDecls =
-          targetDecl(N->ASTNode, Relations, AST.getHeuristicResolver());
+          OnJumpKeyword
+              ? decltype(targetDecl(N->ASTNode, Relations,
+                                    AST.getHeuristicResolver()))()
+              : targetDecl(N->ASTNode, Relations, AST.getHeuristicResolver());
       if (!TargetDecls.empty()) {
         // FIXME: we may get multiple DocumentHighlights with the same location
         // and different kinds, deduplicate them.
@@ -1419,8 +1480,6 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
     return false;
   };
 
-  unsigned Offset =
-      AST.getSourceManager().getDecomposedSpellingLoc(*CurLoc).second;
   SelectionTree::createEach(AST.getASTContext(), AST.getTokens(), Offset,
                             Offset, TryTree);
   return Result;

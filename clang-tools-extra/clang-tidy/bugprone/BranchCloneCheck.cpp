@@ -146,10 +146,13 @@ static bool isIdenticalStmt(const ASTContext &Ctx, const Stmt *Stmt1,
   case Stmt::OMPIteratorExprClass:
   case Stmt::ImplicitCastExprClass:
   case Stmt::ParenExprClass:
-  case Stmt::BreakStmtClass:
-  case Stmt::ContinueStmtClass:
   case Stmt::NullStmtClass:
     return true;
+  case Stmt::BreakStmtClass:
+  case Stmt::ContinueStmtClass:
+    // `break a;` and `break b;` jump to different places.
+    return cast<LoopControlStmt>(Stmt1)->getLabelDecl() ==
+           cast<LoopControlStmt>(Stmt2)->getLabelDecl();
   case Stmt::CStyleCastExprClass: {
     const auto *CastExpr1 = cast<CStyleCastExpr>(Stmt1);
     const auto *CastExpr2 = cast<CStyleCastExpr>(Stmt2);

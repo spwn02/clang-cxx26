@@ -2205,6 +2205,60 @@ TEST_F(FindExplicitReferencesTest, AllRefs) {
   }
 }
 
+// `break label;` and `continue label;` (C++29) refer to the label, so
+// go-to-definition, references and rename see them.
+TEST(NamedLoopTargets, BreakContinueReferenceTheLabel) {
+  llvm::Annotations Code(R"cpp(
+    void foo() {
+      $decl^outer:
+      for (;;) {
+        for (;;) {
+          if (true) break $brk^outer;
+          continue $cont^outer;
+        }
+      }
+    }
+  )cpp");
+  auto TU = TestTU::withCode(Code.code());
+  TU.ExtraArgs = {"-std=c++29"};
+  auto AST = TU.build();
+  std::vector<ReferenceLoc> Refs;
+  for (auto *TopLevel : AST.getLocalTopLevelDecls())
+    findExplicitReferences(
+        TopLevel, [&Refs](ReferenceLoc R) { Refs.push_back(std::move(R)); },
+        AST.getHeuristicResolver());
+
+  const auto &SM = AST.getSourceManager();
+  auto offsetOf = [&](const ReferenceLoc &R) {
+    return SM.getFileOffset(R.NameLoc);
+  };
+  std::vector<std::pair<unsigned, bool>> Labels; // offset, IsDecl
+  for (const ReferenceLoc &R : Refs)
+    if (R.Targets.size() == 1 && llvm::isa<LabelDecl>(R.Targets.front()))
+      Labels.push_back({offsetOf(R), R.IsDecl});
+  EXPECT_THAT(Labels, ::testing::UnorderedElementsAre(
+                          ::testing::Pair(Code.point("decl"), true),
+                          ::testing::Pair(Code.point("brk"), false),
+                          ::testing::Pair(Code.point("cont"), false)));
+
+  // Selecting the label operand finds the label as its target.
+  auto Selected = [&](llvm::StringRef Point) {
+    std::vector<const NamedDecl *> Decls;
+    auto ST = SelectionTree::createRight(AST.getASTContext(), AST.getTokens(),
+                                         Code.point(Point), Code.point(Point));
+    if (const SelectionTree::Node *N = ST.commonAncestor())
+      for (const auto &Target :
+           allTargetDecls(N->ASTNode, AST.getHeuristicResolver()))
+        Decls.push_back(Target.first);
+    return Decls;
+  };
+  for (const char *P : {"brk", "cont"}) {
+    auto Targets = Selected(P);
+    ASSERT_EQ(Targets.size(), 1u) << P;
+    EXPECT_TRUE(llvm::isa<LabelDecl>(Targets.front())) << P;
+  }
+}
+
 } // namespace
 } // namespace clangd
 } // namespace clang

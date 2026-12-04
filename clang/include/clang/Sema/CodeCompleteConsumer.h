@@ -348,6 +348,10 @@ public:
     /// but also in expression statements. This is because REPL inputs can be
     /// declarations or expression statements.
     CCC_TopLevelOrExpression,
+
+    /// Code completion of the label operand of a 'break' or 'continue'
+    /// statement (C++29 / -fnamed-loops).
+    CCC_Label,
   };
 
   using VisitedContextSet = llvm::SmallPtrSet<DeclContext *, 8>;

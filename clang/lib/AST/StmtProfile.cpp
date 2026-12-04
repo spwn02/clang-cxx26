@@ -394,10 +394,14 @@ void StmtProfiler::VisitIndirectGotoStmt(const IndirectGotoStmt *S) {
 
 void StmtProfiler::VisitContinueStmt(const ContinueStmt *S) {
   VisitStmt(S);
+  if (S->hasLabelTarget())
+    VisitDecl(S->getLabelDecl());
 }
 
 void StmtProfiler::VisitBreakStmt(const BreakStmt *S) {
   VisitStmt(S);
+  if (S->hasLabelTarget())
+    VisitDecl(S->getLabelDecl());
 }
 
 void StmtProfiler::VisitReturnStmt(const ReturnStmt *S) {

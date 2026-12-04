@@ -97,6 +97,16 @@ Potentially Breaking Changes
 Improvements to clangd
 ----------------------
 
+Named break and continue
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``break label;`` and ``continue label;`` (C++29, P3568R4) are supported:
+  code completion offers the labels of the enclosing loops and switches that
+  the jump can target, the label operand is a reference to the label
+  (go-to-definition, find references, rename, semantic highlighting), and
+  highlighting a named jump or its loop shows the jumps that target it, however
+  deeply nested.
+
 Compile flags
 ^^^^^^^^^^^^^
 
@@ -468,6 +478,17 @@ New check aliases
 
 Changes in existing checks
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Made :doc:`bugprone-branch-clone <clang-tidy/checks/bugprone/branch-clone>`,
+  :doc:`bugprone-terminating-continue
+  <clang-tidy/checks/bugprone/terminating-continue>`,
+  :doc:`readability-function-cognitive-complexity
+  <clang-tidy/checks/readability/function-cognitive-complexity>` and
+  :doc:`readability-redundant-control-flow
+  <clang-tidy/checks/readability/redundant-control-flow>` aware of C++29
+  ``break label;`` and ``continue label;``: jumps to different labels are not
+  clones, a ``continue label;`` is neither terminating nor redundant, and a
+  labeled jump counts as an increment of the cognitive complexity.
 
 - Improved :doc:`bugprone-chained-comparison
   <clang-tidy/checks/bugprone/chained-comparison>` check by adding a

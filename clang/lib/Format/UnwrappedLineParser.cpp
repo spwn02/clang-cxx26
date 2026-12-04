@@ -1857,7 +1857,7 @@ void UnwrappedLineParser::parseStructuralElement(
       if (!Line->InMacroBody || CurrentLines->size() > 1)
         Line->Tokens.begin()->Tok->MustBreakBefore = true;
       FormatTok->setFinalizedType(TT_GotoLabelColon);
-      parseLabel(!Style.IndentGotoLabels);
+      parseLabel(!Style.IndentGotoLabels, /*IsGotoLabel=*/true);
       if (HasLabel)
         *HasLabel = true;
       return;
@@ -3544,11 +3544,24 @@ void UnwrappedLineParser::parseDoWhile() {
   parseStructuralElement();
 }
 
-void UnwrappedLineParser::parseLabel(bool LeftAlignLabel) {
+void UnwrappedLineParser::parseLabel(bool LeftAlignLabel, bool IsGotoLabel) {
   nextToken();
   unsigned OldLineLevel = Line->Level;
 
-  if (LeftAlignLabel)
+  // A label directly in front of a loop or a switch is the target of a
+  // `break label;` / `continue label;` (C2y, C++29) and belongs to that
+  // statement, so it is aligned with it instead of being outdented like a
+  // `goto` label. A label following another label continues such a chain.
+  const bool IsLoopLabel =
+      IsGotoLabel && IsCpp &&
+      (FormatTok->isOneOf(tok::kw_for, tok::kw_while, tok::kw_do,
+                          tok::kw_switch) ||
+       (FormatTok->is(tok::identifier) &&
+        Tokens->peekNextToken()->is(tok::colon)));
+
+  if (IsLoopLabel) {
+    // Keep the level of the statement.
+  } else if (LeftAlignLabel)
     Line->Level = 0;
   else if (Line->Level > 1 || (!Line->InPPDirective && Line->Level > 0))
     --Line->Level;

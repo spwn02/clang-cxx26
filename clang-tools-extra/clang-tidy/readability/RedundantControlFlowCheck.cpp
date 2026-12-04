@@ -22,6 +22,9 @@ AST_MATCHER_P(CompoundStmt, hasFinalStmt, StatementMatcher, InnerMatcher) {
          InnerMatcher.matches(*Node.body_back(), Finder, Builder);
 }
 
+// `continue label;` may target an enclosing loop, so it is not redundant.
+AST_MATCHER(ContinueStmt, isUnlabeled) { return !Node.hasLabelTarget(); }
+
 } // namespace
 
 static constexpr StringRef RedundantReturnDiag =
@@ -39,7 +42,7 @@ void RedundantControlFlowCheck::registerMatchers(MatchFinder *Finder) {
       this);
   Finder->addMatcher(mapAnyOf(forStmt, cxxForRangeStmt, whileStmt, doStmt)
                          .with(hasBody(compoundStmt(
-                             hasFinalStmt(continueStmt().bind("stmt"))))),
+                             hasFinalStmt(continueStmt(isUnlabeled()).bind("stmt"))))),
                      this);
 }
 

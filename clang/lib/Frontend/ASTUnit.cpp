@@ -1897,6 +1897,7 @@ static void CalculateHiddenNames(const CodeCompletionContext &Context,
   case CodeCompletionContext::CCC_Attribute:
   case CodeCompletionContext::CCC_NewName:
   case CodeCompletionContext::CCC_ObjCClassForwardDecl:
+  case CodeCompletionContext::CCC_Label:
     // We're looking for nothing, or we're looking for names that cannot
     // be hidden.
     return;

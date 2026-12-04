@@ -284,6 +284,23 @@ int use_zz() { return zz; }
   EXPECT_TRUE(It->Modifiers & (1 << unsigned(HighlightingModifier::Definition)));
 }
 
+// The label operand of a C++29 `break label;` / `continue label;` is a use of
+// the label, like the one of a `goto`.
+TEST(SemanticHighlighting, NamedBreakContinue) {
+  checkHighlightings(R"cpp(
+    void $Function_def[[f]]() {
+      $Label_decl[[outer]]:
+      for (;;) {
+        for (;;) {
+          if (true) break $Label[[outer]];
+          continue $Label[[outer]];
+        }
+      }
+    }
+  )cpp",
+                     {}, ~ScopeModifierMask, {"-std=c++29"});
+}
+
 TEST(SemanticHighlighting, DoExpressions) {
   checkHighlightings(R"cpp(
     int $Function_def[[f]](bool $Parameter_def[[b]]) {

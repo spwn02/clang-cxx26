@@ -1176,6 +1176,9 @@ clang-format
 - Add ``NumericLiteralCase`` option for enforcing character case in numeric
   literals.
 - Add ``Leave`` suboption to ``IndentPPDirectives``.
+- A label directly in front of a loop or a ``switch`` (the target of a C2y/C++29 ``break label;`` / ``continue label;``)
+  is aligned with that statement instead of being outdented like a ``goto`` label; ``IndentGotoLabels`` does not
+  apply to it.
 - Add ``AllowBreakBeforeQtProperty`` option.
 - Add ``BraceWrapping/BeforeDoExpressionBody`` option for the opening brace of the
   body of a C++29 do expression (P2806); it is off in every built-in style.

@@ -59,6 +59,8 @@ The following structures increase the function's Cognitive Complexity metric
 
 * ``catch ()``
 * ``goto LABEL``, ``goto *(&&LABEL))``,
+* ``break LABEL``, ``continue LABEL`` (C++29 named break and continue; the
+  unlabeled forms do not increase the complexity),
 * sequences of binary logical operators:
 
    - ``boolean1 || boolean2``

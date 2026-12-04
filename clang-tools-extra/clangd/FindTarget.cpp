@@ -303,6 +303,15 @@ public:
         if (auto *LabelDecl = Label->getDecl())
           Outer.add(LabelDecl, Flags);
       }
+      // `break label;` / `continue label;` refer to the label like a goto.
+      void VisitBreakStmt(const BreakStmt *Break) {
+        if (const auto *LabelDecl = Break->getLabelDecl())
+          Outer.add(LabelDecl, Flags);
+      }
+      void VisitContinueStmt(const ContinueStmt *Continue) {
+        if (const auto *LabelDecl = Continue->getLabelDecl())
+          Outer.add(LabelDecl, Flags);
+      }
       void
       VisitCXXDependentScopeMemberExpr(const CXXDependentScopeMemberExpr *E) {
         if (Outer.Resolver) {
@@ -838,6 +847,20 @@ llvm::SmallVector<ReferenceLoc> refInStmt(const Stmt *S,
                                   LS->getIdentLoc(),
                                   /*IsDecl=*/true,
                                   {LS->getDecl()}});
+    }
+
+    void VisitBreakStmt(const BreakStmt *BS) {
+      if (BS->hasLabelTarget())
+        Refs.push_back(ReferenceLoc{NestedNameSpecifierLoc(), BS->getLabelLoc(),
+                                    /*IsDecl=*/false,
+                                    {BS->getLabelDecl()}});
+    }
+
+    void VisitContinueStmt(const ContinueStmt *CS) {
+      if (CS->hasLabelTarget())
+        Refs.push_back(ReferenceLoc{NestedNameSpecifierLoc(), CS->getLabelLoc(),
+                                    /*IsDecl=*/false,
+                                    {CS->getLabelDecl()}});
     }
   };
 

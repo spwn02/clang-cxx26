@@ -174,6 +174,10 @@ public:
   void CodeCompleteKeywordAfterIf(bool AfterExclaim) const;
   void CodeCompleteAfterIf(Scope *S, bool IsBracedThen);
 
+  /// Complete the label operand of 'break'/'continue': the labels of the
+  /// enclosing statements that the jump may target.
+  void CodeCompleteBreakContinueLabel(Scope *S, bool IsContinue);
+
   void CodeCompleteQualifiedId(Scope *S, CXXScopeSpec &SS, bool EnteringContext,
                                bool IsUsingDeclaration, QualType BaseType,
                                QualType PreferredType);

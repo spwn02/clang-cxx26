@@ -348,6 +348,58 @@ TEST(HighlightsTest, DoExpressions) {
   }
 }
 
+TEST(HighlightsTest, NamedBreakContinue) {
+  const char *Tests[] = {
+      R"cpp(
+        // The loop keyword highlights the jumps that target it, however deeply
+        // nested; an unlabeled jump of an inner loop is not one of them.
+        void f() {
+        outer:
+          [[fo^r]] (;;) {
+            for (;;) {
+              [[break]] outer;
+              [[continue]] outer;
+              break;
+            }
+            [[break]];
+          }
+        }
+      )cpp",
+      R"cpp(
+        // A named jump associates with the statement its label names.
+        void f() {
+          [[outer]]:
+          [[for]] (;;) {
+            for (;;) {
+              [[br^eak]] outer;
+              [[continue]] outer;
+              break;
+            }
+            [[break]];
+          }
+        }
+      )cpp",
+      R"cpp(
+        void f() {
+          sw:
+          [[switch]] (0) {
+          [[default]]:
+            for (;;) { [[break]] sw; }
+            [[br^eak]];
+          }
+        }
+      )cpp",
+  };
+  for (const char *Test : Tests) {
+    Annotations T(Test);
+    auto TU = TestTU::withCode(T.code());
+    TU.ExtraArgs.push_back("-std=c++29");
+    auto AST = TU.build();
+    EXPECT_THAT(findDocumentHighlights(AST, T.point()), highlightsFrom(T))
+        << Test;
+  }
+}
+
 MATCHER_P3(sym, Name, Decl, DefOrNone, "") {
   std::optional<Range> Def = DefOrNone;
   if (Name != arg.Name) {

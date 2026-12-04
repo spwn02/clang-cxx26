@@ -171,6 +171,44 @@ TEST(CompletionTest, ReflectionOperatorOperand) {
                     Contains(named("evaluation_ns"))));
 }
 
+// P3568 named break/continue: only the labels of the enclosing loops and
+// switches that the jump can target are offered.
+TEST(CompletionTest, BreakContinueLabels) {
+  Annotations Test(R"cpp(
+    int not_a_label;
+    void f() {
+    outer:
+      while (true) {
+      middle:
+        inner:
+        for (;;) {
+          break $b^;
+          continue $c^;
+        }
+        sw: switch (0) {
+        case 0:
+          break $s^;
+        }
+        break $o^;
+      }
+    }
+  )cpp");
+  auto TU = TestTU::withCode(Test.code());
+  TU.ExtraArgs = {"-std=c++29"};
+  EXPECT_THAT(completions(TU, Test.point("b")).Completions,
+              UnorderedElementsAre(named("inner"), named("middle"),
+                                   named("outer")));
+  // `continue` cannot target a switch.
+  EXPECT_THAT(completions(TU, Test.point("c")).Completions,
+              UnorderedElementsAre(named("inner"), named("middle"),
+                                   named("outer")));
+  // The labels of the for loop (`middle`, `inner`) do not enclose the switch.
+  EXPECT_THAT(completions(TU, Test.point("s")).Completions,
+              UnorderedElementsAre(named("outer"), named("sw")));
+  EXPECT_THAT(completions(TU, Test.point("o")).Completions,
+              UnorderedElementsAre(named("outer")));
+}
+
 // P4380 token sequences: what is in scope is offered inside \( ) of a token
 // sequence literal (#391).
 TEST(CompletionTest, TokenSequenceInterpolation) {
