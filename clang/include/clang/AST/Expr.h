@@ -4795,6 +4795,12 @@ public:
   const VarDecl *getNRVOCandidate() const { return NRVOCandidate; }
   void setNRVOCandidate(const VarDecl *VD) { NRVOCandidate = VD; }
 
+  /// Record that the body contains erroneous operands (e.g. a failed
+  /// do_return operand during template instantiation).
+  void setContainsErrors() {
+    setDependence(getDependence() | ExprDependence::Error);
+  }
+
   SourceLocation getBeginLoc() const LLVM_READONLY { return DoLoc; }
   SourceLocation getEndLoc() const LLVM_READONLY { return RBraceLoc; }
 

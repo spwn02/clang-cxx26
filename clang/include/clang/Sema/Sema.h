@@ -8238,6 +8238,10 @@ public:
     QualType DeducedType;             ///< First non-dependent yielded type.
     unsigned TemplateDepth = 0;        ///< Template depth of this expression.
     bool HasDependentDoReturn = false; ///< True iff some yielded type is deferred.
+    /// True iff a deferred do_return operand contains errors; the resulting
+    /// do-expression must then report ContainsErrors so that the constant
+    /// evaluator does not treat it as a valid dependent expression.
+    bool HasErroneousDoReturn = false;
     bool TypeIsExplicit;              ///< True iff ExplicitType was given.
     bool DeductionFailed = false;     ///< Tracks irrecoverable deduction error.
     /// True while the parser is inside the `-> type` of this do-expression;

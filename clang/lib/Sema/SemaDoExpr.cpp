@@ -649,6 +649,12 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
       DoExpr(InitStmt, Compound, ResultType, VK, ExplicitType, DoLoc, LBraceLoc,
              RBraceLoc, TemplateDepth, Entry.ContainsUnexpandedParameterPack);
 
+  // A deferred do_return operand that already contains errors makes the whole
+  // do-expression erroneous, so callers (e.g. the constant evaluator) can tell
+  // it apart from a valid value-dependent expression.
+  if (Entry.HasErroneousDoReturn)
+    Result->setContainsErrors();
+
   // Apply the named return value optimization if every value-yielding
   // `do_return` in the body agreed on one candidate -- unless an outer-scope
   // `return` in the body already claimed that variable for the enclosing
@@ -712,6 +718,8 @@ StmtResult Sema::BuildDoReturnStmt(SourceLocation DoReturnLoc, Expr *Operand) {
   if ((Entry.TemplateDepth > 0 || isParsingExpansionStmtPattern(*this)) &&
       doExprHasDeducedResultType(Entry)) {
     Entry.HasDependentDoReturn = true;
+    if (Operand && Operand->containsErrors())
+      Entry.HasErroneousDoReturn = true;
     return new (Context) DoReturnStmt(DoReturnLoc, Operand);
   }
 
@@ -753,6 +761,8 @@ StmtResult Sema::BuildDoReturnStmt(SourceLocation DoReturnLoc, Expr *Operand) {
   // instantiation via TreeTransform.
   if (Operand->isTypeDependent()) {
     Entry.HasDependentDoReturn = true;
+    if (Operand && Operand->containsErrors())
+      Entry.HasErroneousDoReturn = true;
     return new (Context) DoReturnStmt(DoReturnLoc, Operand);
   }
 
