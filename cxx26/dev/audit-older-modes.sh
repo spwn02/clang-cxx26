@@ -26,7 +26,7 @@ for p in "c++23 n4950" "c++20 n4861" "c++17 n4659" "c++14 n4140" "c++11 n3337"; 
   set -- $p; std="$1"; tag="$2"
   git -C "$draft" checkout -q "$tag" || { echo "$std: cannot check out $tag" >&2; fail=1; continue; }
   python3 -I libcxx/utils/vocabulary_audit.py --draft "$draft" --sd6 libcxx/utils/sd6_lib_macros.txt \
-    --allow libcxx/utils/vocabulary_allowlist.txt --clang build-nyx/bin/clang++ --include "$inc" \
+    --allow libcxx/utils/vocabulary_allowlist.txt --clang build-llvm/bin/clang++ --include "$inc" \
     ${extra[@]+"${extra[@]}"} --std "$std" >"$out/audit-$std.txt" 2>&1
   added=0
   while read -r kind entry _; do

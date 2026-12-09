@@ -2,7 +2,7 @@
 # Does the compiler survive a module graph whose dependency was rebuilt differently?
 # (#486 hypothesis: the module files used at crash time were older than the sources.)
 # usage: stale-graph.sh <clang++> <libcxx-source-dir> <libcxx-build-include-dir>
-#   e.g. stale-graph.sh build-nyx/bin/clang++ libcxx build-libcxx/include/c++/v1
+#   e.g. stale-graph.sh build-llvm/bin/clang++ libcxx build-libcxx/include/c++/v1
 # Builds `std`, a project module P (partition P:Concepts + primary P) against it, then a
 # second `std` built from different sources, and compiles an importer of P against the
 # NEW std with the OLD P files. C++20 named-module imports store no signature of the

@@ -8,7 +8,7 @@ program plan, issue #362).
 
 Example (do expressions, C++29):
 
-    cxx26/dev/clangd-replay/replay.sh build-nyx/bin/clangd t.cpp \
+    cxx26/dev/clangd-replay/replay.sh build-llvm/bin/clangd t.cpp \
       '[{"input":"ggjjOint z = do ","show":true,"report":"after-do","wait":3000}]' \
       -std=c++29
 
@@ -28,5 +28,5 @@ or is not (`never`) among the LSP items blink received. Hover steps use
 `must-contain`/`never-contain`. The step moves with normal-mode `G` and `|`, calls
 `vim.lsp.buf.hover()`, and captures its response callback. Every C++29
 feature that adds completions ships one scenario directory (do expressions:
-`scenarios/do-expr`); the close-out gate runs the script against `build-nyx/bin/clangd`
+`scenarios/do-expr`); the close-out gate runs the script against `build-llvm/bin/clangd`
 (done-checklist item 10, issue #359).

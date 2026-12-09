@@ -11,7 +11,7 @@ promoted unless the whole table is green.
     STEPS="build clang" cxx26/dev/release-gate.sh        # a subset
     STDS="c++26 c++20" STEPS="libcxx-c++26 libcxx-c++20" cxx26/dev/release-gate.sh
 
-Steps, in order: `build` (all clang tools in build-nyx, `cxx-tidy` and `cxx-test-depends` in build-libcxx), `clang`
+Steps, in order: `build` (all clang tools in build-llvm, `cxx-tidy` and `cxx-test-depends` in build-libcxx), `clang`
 (check-clang), `clangd` (check-clangd and ClangdTests), `libcxx-<std>` for c++26, 23, 20, 17, 14, 11, 03 (one lit
 run per test directory, `sweep-libcxx-std.sh`, tallied by `sweep-summary.py`, which parses both spellings of the
 lit totals), `modules` (the std / std.compat export drift tests at c++23 and c++26) and `audit` (the vocabulary audit

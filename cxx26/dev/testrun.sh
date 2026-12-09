@@ -22,7 +22,7 @@
 #   LABEL         extra label appended to the archive filename
 set -euo pipefail
 
-# Disable core dumps for this test run. An assertions-enabled build-nyx
+# Disable core dumps for this test run. An assertions-enabled build-llvm
 # (Contracts hardening epic, 2026-09) turns every ICE into a SIGABRT, and a full
 # check-clang/check-cxx run can crash dozens of test processes; each one was
 # writing a full systemd-coredump core file, which filled the disk and took
@@ -70,10 +70,10 @@ fingerprint() {
     | sort | sha256sum | cut -c1-16
 }
 
-nyx_fp="$(fingerprint build-nyx/CMakeCache.txt)"
+nyx_fp="$(fingerprint build-llvm/CMakeCache.txt)"
 libcxx_fp="$(fingerprint build-libcxx/CMakeCache.txt)"
 clang_version="unknown"
-[[ -x build-nyx/bin/clang ]] && clang_version="$(build-nyx/bin/clang --version | head -1)"
+[[ -x build-llvm/bin/clang ]] && clang_version="$(build-llvm/bin/clang --version | head -1)"
 
 out_json="$RESULTS_DIR/${suite}-${stamp}-${short_sha}${label}.json"
 meta_json="$RESULTS_DIR/${suite}-${stamp}-${short_sha}${label}.meta.json"
@@ -124,7 +124,7 @@ run_lit() {
   local desc="$1"; shift
   echo "==> $desc"
   run_with_diskguard \
-    ./build-nyx/bin/llvm-lit -q -o "$out_json" --xunit-xml-output "${out_json%.json}.xunit.xml" --time-tests "$@" "${extra_args[@]}"
+    ./build-llvm/bin/llvm-lit -q -o "$out_json" --xunit-xml-output "${out_json%.json}.xunit.xml" --time-tests "$@" "${extra_args[@]}"
 }
 
 run_ninja_target() {
@@ -139,7 +139,7 @@ run_ninja_target() {
 set +e
 case "$suite" in
   check-clang)
-    run_ninja_target build-nyx check-clang
+    run_ninja_target build-llvm check-clang
     ;;
   check-cxx)
     # clang_modules_include.gen.py's own module-precompilation cache is
@@ -243,7 +243,7 @@ echo "==> archived: $out_json"
 echo "==> metadata: $meta_json"
 
 # Back up .lit_test_times.txt so it survives a tree deletion.
-for f in build-nyx/.lit_test_times.txt build-libcxx/.lit_test_times.txt; do
+for f in build-llvm/.lit_test_times.txt build-libcxx/.lit_test_times.txt; do
   [[ -f "$f" ]] && cp "$f" "$LITTIMES_DIR/$(basename "$(dirname "$f")").lit_test_times.txt"
 done
 

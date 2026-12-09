@@ -4,7 +4,7 @@
 LLVM is built as C++17, and MSVC (which has no designated initializers or other C++20 extensions in /std:c++17) builds
 it too. Clang accepts them as an extension, so the Linux build does not notice; this scan does.
 
-    cxx26/dev/scan-cxx20-extensions.py build-nyx          # build directory with a compile_commands.json
+    cxx26/dev/scan-cxx20-extensions.py build-llvm          # build directory with a compile_commands.json
 
 Prints one line per translation unit with a hit and exits 1 if there is any.
 """
@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 
-build = sys.argv[1] if len(sys.argv) > 1 else "build-nyx"
+build = sys.argv[1] if len(sys.argv) > 1 else "build-llvm"
 commands = json.load(open(os.path.join(build, "compile_commands.json")))
 entries = [e for e in commands
            if re.search(r"/(clang|clang-tools-extra)/", e["file"]) and "/test/" not in e["file"]

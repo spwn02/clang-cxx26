@@ -4,7 +4,7 @@ for h in "$@"; do
 for i in 1 2 3 4 5; do
   cp -r libcxx/include/. $I/
   echo "#include <$h>" > $CLAUDE_JOB_DIR/tmp/one.cpp
-  build-nyx/bin/clang++ -std=c++26 -nostdinc++ -I $I -fsyntax-only $CLAUDE_JOB_DIR/tmp/one.cpp 2>&1 | grep "note: previous declaration is here" | sed -E 's/^([^:]+):([0-9]+):.*/\1 \2/' | sort -u > $CLAUDE_JOB_DIR/tmp/prev.txt
+  build-llvm/bin/clang++ -std=c++26 -nostdinc++ -I $I -fsyntax-only $CLAUDE_JOB_DIR/tmp/one.cpp 2>&1 | grep "note: previous declaration is here" | sed -E 's/^([^:]+):([0-9]+):.*/\1 \2/' | sort -u > $CLAUDE_JOB_DIR/tmp/prev.txt
   n=$(wc -l < $CLAUDE_JOB_DIR/tmp/prev.txt); echo "$h iter$i prev=$n"; [ $n = 0 ] && break
   python3 - <<'P'
 import os,re,collections

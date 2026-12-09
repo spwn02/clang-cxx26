@@ -11,7 +11,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "libcxx/utils"))
 from libcxx.header_information import lit_header_restrictions, lit_header_undeprecations, public_headers
 
-tidy = root / "build-nyx/bin/clang-tidy"
+tidy = root / "build-llvm/bin/clang-tidy"
 plugin = root / "build-libcxx/libcxx/test/tools/clang_tidy_checks/libcxx-tidy.plugin"
 INCLUDE = pathlib.Path(os.environ.get("TIDY_HEADERS_INCLUDE", str(root / "libcxx/include")))
 FLAGS = ["-Wweak-vtables", "-pthread", "--target=x86_64-unknown-linux-gnu", "-nostdinc++",

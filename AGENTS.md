@@ -27,13 +27,13 @@ not imply Bloomberg endorses this fork.
 
 This repository uses a **two-build-tree architecture**:
 
-1. **`build-nyx/`**: Main LLVM/Clang build (configured from `llvm/` with projects: `clang;clang-tools-extra`). Generates `clang`, `clang-tools-extra`, and `llvm-*` tools.
-2. **`build-libcxx/`**: libc++ build (configured from `runtimes/` with `LLVM_ENABLE_RUNTIMES=libcxx;libcxxabi;libunwind`). **Bootstraps from `build-nyx/bin/clang`** — front-end changes require rebuilding both trees in order. **`ninja -C build-libcxx cxx` has no dependency edge on the external `build-nyx/bin/clang` binary and can silently no-op after a fresh clang rebuild**, leaving a stale `libc++.so`/`.a` in place (the `libcxx-lit` wrapper's `cxx-test-depends` rebuild only runs `cmake --install` steps, which doesn't force a relink either). After any `clang/lib/Sema` or `clang/lib/AST` change, before trusting libc++ test results run `ninja -C build-libcxx -t clean cxx && ninja -C build-libcxx -j$(nproc) cxx` explicitly.
+1. **`build-llvm/`**: Main LLVM/Clang build (configured from `llvm/` with projects: `clang;clang-tools-extra`). Generates `clang`, `clang-tools-extra`, and `llvm-*` tools.
+2. **`build-libcxx/`**: libc++ build (configured from `runtimes/` with `LLVM_ENABLE_RUNTIMES=libcxx;libcxxabi;libunwind`). **Bootstraps from `build-llvm/bin/clang`** — front-end changes require rebuilding both trees in order. **`ninja -C build-libcxx cxx` has no dependency edge on the external `build-llvm/bin/clang` binary and can silently no-op after a fresh clang rebuild**, leaving a stale `libc++.so`/`.a` in place (the `libcxx-lit` wrapper's `cxx-test-depends` rebuild only runs `cmake --install` steps, which doesn't force a relink either). After any `clang/lib/Sema` or `clang/lib/AST` change, before trusting libc++ test results run `ninja -C build-libcxx -t clean cxx && ninja -C build-libcxx -j$(nproc) cxx` explicitly.
 
 Both use Ninja and Release builds. Check actual configurations with:
 
 ```bash
-grep CMAKE_BUILD_TYPE build-nyx/CMakeCache.txt build-libcxx/CMakeCache.txt
+grep CMAKE_BUILD_TYPE build-llvm/CMakeCache.txt build-libcxx/CMakeCache.txt
 ```
 
 **Two configure-time traps:**
@@ -41,7 +41,7 @@ grep CMAKE_BUILD_TYPE build-nyx/CMakeCache.txt build-libcxx/CMakeCache.txt
   target — `CLANG_INCLUDE_TESTS` is a separate cached CMake option that
   only defaults from `LLVM_INCLUDE_TESTS` on a *fresh* configure; once
   cached `OFF` it stays `OFF` regardless of `LLVM_INCLUDE_TESTS`. Pass both
-  explicitly: `cmake -S llvm -B build-nyx -DLLVM_INCLUDE_TESTS=ON -DCLANG_INCLUDE_TESTS=ON`.
+  explicitly: `cmake -S llvm -B build-llvm -DLLVM_INCLUDE_TESTS=ON -DCLANG_INCLUDE_TESTS=ON`.
 - A bare `-DCMAKE_CXX_FLAGS=...` on an already-configured cache **replaces**
   a toolchain file's `_INIT` flags rather than appending to them (e.g.
   re-injecting `-fcontract-evaluation-semantic=enforce` alone silently drops the toolchain's
@@ -56,12 +56,12 @@ parallelism or a fixed lower job count unless the user explicitly requests it.
 
 ```bash
 # Full rebuild (after clang changes, rebuild both)
-ninja -C build-nyx -j$(nproc)
+ninja -C build-llvm -j$(nproc)
 ninja -C build-libcxx -j$(nproc) libcxx-generate-files
 ninja -C build-libcxx -j$(nproc) cxx
 
 # Incremental clang-only
-ninja -C build-nyx -j$(nproc) clang
+ninja -C build-llvm -j$(nproc) clang
 ```
 
 Generated C++26 module files must be refreshed after upstream changes:
@@ -83,13 +83,13 @@ libcxx/utils/libcxx-lit build-libcxx -sv libcxx/test/std/experimental/reflection
 ninja -C build-libcxx check-cxx
 
 # Clang reflection tests
-./build-nyx/bin/llvm-lit clang/test/Reflection/ -v
+./build-llvm/bin/llvm-lit clang/test/Reflection/ -v
 
 # Single Clang reflection test
-./build-nyx/bin/llvm-lit clang/test/Reflection/splice-types.cpp -v
+./build-llvm/bin/llvm-lit clang/test/Reflection/splice-types.cpp -v
 
 # Full Clang suite
-ninja -C build-nyx check-clang
+ninja -C build-llvm check-clang
 ```
 
 ### Known pre-existing baseline failures (not regressions — check here before re-investigating)
@@ -141,7 +141,7 @@ cxx26/dev/testdiff.py <baseline.json> <candidate.json>
 
 # Idempotent build-tree setup (never deletes an existing tree, unlike
 # cxx26/toolchain/build-linux-x86_64.sh, which rm -rfs its arguments):
-cxx26/dev/configure-build-trees.sh {nyx|libcxx|all}
+cxx26/dev/configure-build-trees.sh {llvm|libcxx|all}
 ```
 
 Each archived result is stamped with the git SHA, a `CMakeCache.txt` config
@@ -163,7 +163,7 @@ C++29 work lives on the long-lived branch `cxx29`, branched from `cxx26`; `cxx26
 
 Tracking: milestones `C++29 Foundation` (shared dependencies and P2806 do expressions), `C++29: Token Sequence Injection (P4380)`, `C++29: Pattern Matching (P2688)`, `C++29: Networking (P4100/P4048)` and `C++29: Staged library papers`; every issue carries the label `cxx29`. A shared dependency is filed once in `C++29 Foundation` (label `shared-dependency`) and linked from each epic with `Blocked by #N`. Library status is in `libcxx/docs/Status/Cxx29Papers.csv` and `Cxx29Issues.csv`.
 
-**A C++29 feature is not complete until the whole Clang toolchain understands it.** Every feature epic carries the 15-item done-checklist (issue #359): keyword/flag/`-std` plumbing; AST nodes and `RecursiveASTVisitor`; parser, Sema and `TreeTransform`; serialization and PCH/modules (issue #360); dependence, constant evaluation and CodeGen; `StmtPrinter`/`TextNodeDumper`/`JSONNodeDumper`/`StmtProfile`; CFG and static analyzer `ExprEngine`; `ASTImporter`, ASTMatchers (and the Dynamic registry) and Syntax trees; libclang, `c-index-test` and the Python bindings; clangd (completion contract for every semantic of the feature, hover, go-to-definition, references/rename, semantic tokens, folding; plus a scenario directory in `cxx26/dev/clangd-replay/scenarios/` that `run-all.sh` passes against `build-nyx/bin/clangd`); clang-tidy; clang-format; the feature-test macro; docs; and tests at every layer plus `check-clang`, `check-clang-tools`, `ClangdTests`, a libc++ regression run in c++26 and one older mode, and advisor validation. The do-expression port is the measured baseline (compiler core and the toolchain wiring are done and verified; the P2806 epic #378 closes with its last sub-issue). The Token Sequence Injection port (P4380, epic #400) is the second: run every tool over the feature's tests before writing layer code (a smoke matrix of `-ast-dump`, `-ast-dump=json`, `-ast-print`, `-analyze`, `clang-tidy -checks='*'`, `c-index-test -test-load-source all`, `clang-format` twice, `clangd --check`); it found four crashes the lit suites never reached. The replay harness needs an absolute clangd path (`replay.sh` changes directory), and `AllClangUnitTests` does not include `FormatTests`. Do not add inline data members to `ASTContext` (one trailing out-of-line pointer worked; inline members next to the builtin types were followed by crashes in unrelated code, cause unidentified).
+**A C++29 feature is not complete until the whole Clang toolchain understands it.** Every feature epic carries the 15-item done-checklist (issue #359): keyword/flag/`-std` plumbing; AST nodes and `RecursiveASTVisitor`; parser, Sema and `TreeTransform`; serialization and PCH/modules (issue #360); dependence, constant evaluation and CodeGen; `StmtPrinter`/`TextNodeDumper`/`JSONNodeDumper`/`StmtProfile`; CFG and static analyzer `ExprEngine`; `ASTImporter`, ASTMatchers (and the Dynamic registry) and Syntax trees; libclang, `c-index-test` and the Python bindings; clangd (completion contract for every semantic of the feature, hover, go-to-definition, references/rename, semantic tokens, folding; plus a scenario directory in `cxx26/dev/clangd-replay/scenarios/` that `run-all.sh` passes against `build-llvm/bin/clangd`); clang-tidy; clang-format; the feature-test macro; docs; and tests at every layer plus `check-clang`, `check-clang-tools`, `ClangdTests`, a libc++ regression run in c++26 and one older mode, and advisor validation. The do-expression port is the measured baseline (compiler core and the toolchain wiring are done and verified; the P2806 epic #378 closes with its last sub-issue). The Token Sequence Injection port (P4380, epic #400) is the second: run every tool over the feature's tests before writing layer code (a smoke matrix of `-ast-dump`, `-ast-dump=json`, `-ast-print`, `-analyze`, `clang-tidy -checks='*'`, `c-index-test -test-load-source all`, `clang-format` twice, `clangd --check`); it found four crashes the lit suites never reached. The replay harness needs an absolute clangd path (`replay.sh` changes directory), and `AllClangUnitTests` does not include `FormatTests`. Do not add inline data members to `ASTContext` (one trailing out-of-line pointer worked; inline members next to the builtin types were followed by crashes in unrelated code, cause unidentified).
 
 **Serialization recipe for a new AST node or flag (done-checklist item 4, issue #360).** Copy `clang/test/PCH/cxx29-do-expr.cpp` and `clang/test/Modules/cxx29-do-expr.cppm` (write, read back, print/dump equal) and the clangd test `PrerequisiteModulesTests.ModuleWithADoExpression`. Writer and reader must push and read fields in the same order (`ASTWriterStmt.cpp`/`ASTReaderStmt.cpp`); a new `BitsPacker` flag needs the abbreviation width checked (`fitsFixedAbbrevOperand` falls back to the unabbreviated record, never overflows) and the flag excluded from an abbreviation's use-condition when it can be set; packed bits that are set by default must be re-checked for the total width. Register the node in `ASTBitCodes.h` (`STMT_*`/`EXPR_*`) and `ASTReader::ReadStmtFromStream`.
 

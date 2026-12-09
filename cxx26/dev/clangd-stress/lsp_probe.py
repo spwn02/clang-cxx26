@@ -16,7 +16,7 @@ CASES = HERE / "cases"
 INPUTS = HERE.parents[2] / "clang" / "test" / "Reflection" / "Inputs"
 LIBCXX_INCLUDE = HERE.parents[2] / "libcxx" / "include"
 LIBCXX_BUILD_INCLUDE = HERE.parents[2] / "build-libcxx" / "include" / "c++" / "v1"
-RESOURCE_INCLUDE = HERE.parents[2] / "build-nyx" / "lib" / "clang" / "22" / "include"
+RESOURCE_INCLUDE = HERE.parents[2] / "build-llvm" / "lib" / "clang" / "22" / "include"
 MACRO_CASES = (
     "expression-raw", "expression-typed", "statement-raw", "declaration-raw",
     "nested", "statement-typed", "declaration-typed", "meminit-raw",

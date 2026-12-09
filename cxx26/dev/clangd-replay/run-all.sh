@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# usage: run-all.sh [clangd]   (default: build-nyx/bin/clangd of this tree)
+# usage: run-all.sh [clangd]   (default: build-llvm/bin/clangd of this tree)
 # Runs every scenarios/<name>/ (t.cpp, flags, steps.json, expect) through replay.sh and
 # checks the expectations: lines "<label> must|never <item>" (completion items) or "<label> must-contain|never-contain <text>" (substring of the answer to an LSP request step), compared to the items that
 # blink received at the step with that report label. Exit status 1 on any failure.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-clangd="${1:-$here/../../../build-nyx/bin/clangd}"
+clangd="${1:-$here/../../../build-llvm/bin/clangd}"
 status=0
 repo="$(cd "$here/../../.." && pwd)"
 for dir in "$here"/scenarios/*/; do

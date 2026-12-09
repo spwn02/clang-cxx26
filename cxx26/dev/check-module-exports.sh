@@ -3,9 +3,9 @@
 # module_std_compat.gen.py) and, with EXTRA_TESTS, others that need the libcxx-tidy plugin
 # (e.g. EXTRA_TESTS="libcxx/test/libcxx/clang_tidy.gen.py").
 #
-# The plugin is built by libc++'s CMake against build-nyx: build-libcxx has to be configured with
-#   -DClang_DIR=<build-nyx>/lib/cmake/clang -DLLVM_DIR=<build-nyx>/lib/cmake/llvm
-#   -DLIBCXX_CLANG_TIDY_EXTRA_INCLUDE_DIRS="<src>/clang-tools-extra;<src>/clang-tools-extra/clang-tidy;<build-nyx>/tools/clang/tools/extra/clang-tidy"
+# The plugin is built by libc++'s CMake against build-llvm: build-libcxx has to be configured with
+#   -DClang_DIR=<build-llvm>/lib/cmake/clang -DLLVM_DIR=<build-llvm>/lib/cmake/llvm
+#   -DLIBCXX_CLANG_TIDY_EXTRA_INCLUDE_DIRS="<src>/clang-tools-extra;<src>/clang-tools-extra/clang-tidy;<build-llvm>/tools/clang/tools/extra/clang-tidy"
 # (see libcxx/test/tools/clang_tidy_checks/CMakeLists.txt); the lit configuration then finds the clang-tidy
 # next to the compiler under test. clang, clang-tidy and the plugin must come from the same revision, so
 # this script rebuilds them first.
@@ -15,11 +15,11 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
-nyx="$repo_root/build-nyx"
+llvm_dir="$repo_root/build-llvm"
 libcxx_build="$repo_root/build-libcxx"
 
 echo "==> refreshing clang, clang-tidy and the libcxx-tidy plugin (their embedded revisions must match)"
-ninja -C "$nyx" -j"${JOBS:-12}" clang clang-tidy >/dev/null
+ninja -C "$llvm_dir" -j"${JOBS:-12}" clang clang-tidy >/dev/null
 ninja -C "$libcxx_build" -j"${JOBS:-12}" cxx-tidy >/dev/null
 
 echo "==> running the tests"

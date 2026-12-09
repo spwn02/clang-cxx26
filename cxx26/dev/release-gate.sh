@@ -5,7 +5,7 @@
 #
 # Steps (select with STEPS="build clang clangd libcxx-<std>... modules audit"; default: all):
 #   build        ninja: clang clang-tidy clang-query clang-scan-deps clangd clang-extdef-mapping c-index-test
-#                (build-nyx) and cxx-tidy, cxx-test-depends (build-libcxx); both must exit 0
+#                (build-llvm) and cxx-tidy, cxx-test-depends (build-libcxx); both must exit 0
 #   clang        check-clang (the whole clang test suite) and check-clang-tools (clang-tidy and the other tools)
 #   clangd       check-clangd (lit) and the ClangdTests unit binary
 #   audit-constexpr every function that the synopses of <cmath>, <cstdlib> and <cinttypes> declare constexpr (tags
@@ -44,7 +44,7 @@ head_rev="$(git rev-parse --short HEAD)"
 out="${OUT:-$HOME/.local/share/$gate_name-release-gate/$head_rev}"
 draft_dir="${DRAFT_DIR:-}"
 draft_tag="${DRAFT_TAG:-$default_tag}"
-nyx="$repo_root/build-nyx"
+llvm_dir="$repo_root/build-llvm"
 lcx="$repo_root/build-libcxx"
 
 default_steps="build clang clangd audit-constexpr"
@@ -88,21 +88,21 @@ clean_lit_cache() {
 }
 
 step_build() {
-  run build-nyx "$out/build-nyx.log" ninja -C "$nyx" -j"$jobs" clang clang-tidy clang-query clang-scan-deps clangd clang-extdef-mapping c-index-test
+  run build-llvm "$out/build-llvm.log" ninja -C "$llvm_dir" -j"$jobs" clang clang-tidy clang-query clang-scan-deps clangd clang-extdef-mapping c-index-test
   run build-libcxx "$out/build-libcxx.log" ninja -C "$lcx" -j"$jobs" cxx-tidy cxx-test-depends
 }
 step_clang() {
-  run check-clang "$out/check-clang.log" ninja -C "$nyx" -j"$jobs" check-clang
-  run check-clang-tools "$out/check-clang-tools.log" ninja -C "$nyx" -j"$jobs" check-clang-tools
+  run check-clang "$out/check-clang.log" ninja -C "$llvm_dir" -j"$jobs" check-clang
+  run check-clang-tools "$out/check-clang-tools.log" ninja -C "$llvm_dir" -j"$jobs" check-clang-tools
 }
 step_clangd() {
-  run check-clangd "$out/check-clangd.log" ninja -C "$nyx" -j"$jobs" check-clangd
-  run ClangdTests "$out/ClangdTests.log" "$nyx/tools/clang/tools/extra/clangd/unittests/ClangdTests"
+  run check-clangd "$out/check-clangd.log" ninja -C "$llvm_dir" -j"$jobs" check-clangd
+  run ClangdTests "$out/ClangdTests.log" "$llvm_dir/tools/clang/tools/extra/clangd/unittests/ClangdTests"
 }
 step_audit_constexpr() {
   if [[ -z "$draft_dir" || ! -d "$draft_dir/source" ]]; then record audit-constexpr FAIL "DRAFT_DIR is not a cplusplus/draft checkout"; return; fi
   run audit-constexpr "$out/audit-constexpr.log" python3 -I cxx26/dev/audit-cmath-constexpr.py \
-    --clang "$nyx/bin/clang++" --headers libcxx/include --generated "$lcx/include/c++/v1" --draft "$draft_dir"
+    --clang "$llvm_dir/bin/clang++" --headers libcxx/include --generated "$lcx/include/c++/v1" --draft "$draft_dir"
 }
 step_libcxx() {
   local std="$1" log="$out/sweep-$1.log"
@@ -136,12 +136,12 @@ step_audit() {
   for flags in ""; do
     run "audit [${flags:-default}]" "$out/audit-${flags:-default}.log" python3 -I libcxx/utils/vocabulary_audit.py \
       --draft "$draft_dir" --sd6 libcxx/utils/sd6_lib_macros.txt --allow libcxx/utils/vocabulary_allowlist.txt \
-      --clang "$nyx/bin/clang++" --include "$inc" ${extra[@]+"${extra[@]}"} "--flags=$flags"
+      --clang "$llvm_dir/bin/clang++" --include "$inc" ${extra[@]+"${extra[@]}"} "--flags=$flags"
   done
   # Overload sets: no function, member function or constructor accepts a number of arguments that no declaration
   # of the draft with that name does, and no declaration the draft specifies unconditionally noexcept lacks noexcept.
   run "audit overloads" "$out/audit-overloads.log" python3 -I libcxx/utils/overload_audit.py \
-    --draft "$draft_dir" --clang "$nyx/bin/clang++" --include "$inc" --allow libcxx/utils/overload_allowlist.txt --noexcept --constexpr
+    --draft "$draft_dir" --clang "$llvm_dir/bin/clang++" --include "$inc" --allow libcxx/utils/overload_allowlist.txt --noexcept --constexpr
 }
 
 echo "release gate at $head_rev, steps: $steps"

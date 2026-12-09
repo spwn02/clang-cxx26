@@ -5,7 +5,7 @@
 import re, sys, os, subprocess, concurrent.futures
 D, OUT = sys.argv[1:3]
 os.makedirs(OUT, exist_ok=True)
-CLANG='/home/spawn/dev/toolchains/clang-cxx26/build-nyx/bin/clang++'
+CLANG='/home/spawn/dev/toolchains/clang-cxx26/build-llvm/bin/clang++'
 FILES=['lex','basic','expressions','statements','declarations','classes','overloading','templates','exceptions','modules','cpp','intro','support']
 def clean(code):
     code=re.sub(r'@\\caret@','^',code)

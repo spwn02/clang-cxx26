@@ -37,7 +37,7 @@ target_include_directories(clangTidy INTERFACE
                           )
 
 # When Clang_DIR/LLVM_DIR point at the build tree of the compiler that is being tested (this fork's
-# build-nyx, instead of an installed development package) the clang-tidy headers are not installed:
+# build-llvm, instead of an installed development package) the clang-tidy headers are not installed:
 # LIBCXX_CLANG_TIDY_EXTRA_INCLUDE_DIRS lists the directories they are found in (the clang-tools-extra
 # source directory and the build directory of clang-tidy). The plugin is then built like clang-tidy itself,
 # with assertions (the classes of the Clang libraries differ in layout otherwise).
