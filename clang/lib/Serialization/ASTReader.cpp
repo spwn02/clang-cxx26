@@ -8811,6 +8811,20 @@ void ASTReader::FindFileRegionDecls(FileID File,
         *DInfo.Mod, LocalDeclID::get(*this, *DInfo.Mod, *DIt))));
 }
 
+NamedDecl *ASTReader::getNamedDeclOrDiagnose(GlobalDeclID ID) {
+  Decl *D = GetDecl(ID);
+  if (!D)
+    return nullptr;
+  if (auto *ND = dyn_cast<NamedDecl>(D))
+    return ND;
+  // A lookup table names a declaration that is not a NamedDecl: the module
+  // file refers to a dependency that was rebuilt (C++20 named-module imports
+  // record no signature of what they import). Diagnose instead of asserting;
+  // see #486, which hardened ReadDeclAs the same way.
+  diagnoseUnexpectedDeclKind(D);
+  return nullptr;
+}
+
 bool ASTReader::FindExternalVisibleDeclsByName(const DeclContext *DC,
                                                DeclarationName Name,
                                                const DeclContext *OriginalDC) {
@@ -8825,7 +8839,9 @@ bool ASTReader::FindExternalVisibleDeclsByName(const DeclContext *DC,
 
   auto Find = [&, this](auto &&Table, auto &&Key) {
     for (GlobalDeclID ID : Table.find(Key)) {
-      NamedDecl *ND = cast<NamedDecl>(GetDecl(ID));
+      NamedDecl *ND = getNamedDeclOrDiagnose(ID);
+      if (!ND)
+        continue;
       if (ND->getDeclName() == Name && Found.insert(ND).second)
         Decls.push_back(ND);
     }
@@ -8880,7 +8896,9 @@ void ASTReader::completeVisibleDeclsMap(const DeclContext *DC) {
     NumRead++;
 
     for (GlobalDeclID ID : It->second.Table.findAll()) {
-      NamedDecl *ND = cast<NamedDecl>(GetDecl(ID));
+      NamedDecl *ND = getNamedDeclOrDiagnose(ID);
+      if (!ND)
+        continue;
       Decls[ND->getDeclName()].push_back(ND);
     }
 

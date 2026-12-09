@@ -2212,6 +2212,10 @@ public:
   /// As above, for an entity that is not a declaration.
   void diagnoseUnexpectedKind() const;
 
+  /// Returns the NamedDecl for \p ID, or null (after diagnosing a module file
+  /// that is out of date with its imports) when it names another kind.
+  NamedDecl *getNamedDeclOrDiagnose(GlobalDeclID ID);
+
   /// When set, the process exits right after reporting an entity of an
   /// unexpected kind in a module file. The reader cannot recover from it (the
   /// null results it would return make later reads fail in unrelated ways),
