@@ -1000,8 +1000,100 @@ void ClangdServer::applyTweak(PathRef File, Range Sel, StringRef TweakID,
   WorkScheduler->runWithAST("ApplyTweak", File, std::move(Action));
 }
 
+// Where the module or partition spelled at \param Offset in \param Code is
+// declared: the name in the module-declaration of every file that declares it
+// (one, unless a project declares it more than once). For std and std.compat,
+// the two module units of the standard library.
+static std::vector<LocatedSymbol>
+locateModuleDeclarations(ModulesBuilder &Modules, const ThreadsafeFS &FS,
+                         PathRef File, llvm::StringRef Code, unsigned Offset) {
+  auto Spelling = moduleNameSpellingAt(Code, Offset);
+  if (!Spelling)
+    return {};
+  const bool InPartition = Spelling->isInPartition(Offset);
+  std::string Module = Spelling->Name;
+  if (Module.empty()) {
+    // `import :P;` names a partition of the module of its own unit.
+    auto Own = moduleOfUnit(Code);
+    if (!Own)
+      return {};
+    Module = *Own;
+  }
+  const std::string Key =
+      InPartition ? Module + ":" + Spelling->Partition : Module;
+  const bool IsStd = Key == "std" || Key == "std.compat";
+
+  std::vector<LocatedSymbol> Result;
+  auto FileSystem = FS.view(std::nullopt);
+  for (const std::string &Unit : Modules.locateModuleUnits(File, Key, FS)) {
+    std::string Text;
+    if (Unit == File) {
+      Text = Code.str();
+    } else {
+      auto Buffer = FileSystem->getBufferForFile(Unit);
+      if (!Buffer)
+        continue;
+      Text = (*Buffer)->getBuffer().str();
+    }
+    for (const ModuleNameSpelling &Decl : moduleNameSpellings(Text)) {
+      if (!Decl.IsModuleDeclaration)
+        continue;
+      // The module units of the standard library are what is wanted whichever
+      // of std and std.compat they declare.
+      const bool Matches =
+          IsStd ? Decl.Partition.empty()
+                : Decl.Name == Module &&
+                      (InPartition ? Decl.Partition == Spelling->Partition
+                                   : Decl.Partition.empty());
+      if (!Matches)
+        continue;
+      unsigned Begin = InPartition ? Decl.PartitionBegin : Decl.Begin;
+      unsigned End = InPartition ? Decl.PartitionEnd : Decl.End;
+      LocatedSymbol Symbol;
+      Symbol.Name = IsStd ? Decl.Name : Key;
+      Symbol.PreferredDeclaration =
+          Location{URIForFile::canonicalize(Unit, File),
+                   Range{offsetToPosition(Text, Begin),
+                         offsetToPosition(Text, End)}};
+      Symbol.Definition = Symbol.PreferredDeclaration;
+      Result.push_back(std::move(Symbol));
+      break;
+    }
+  }
+  return Result;
+}
+
 void ClangdServer::locateSymbolAt(PathRef File, Position Pos,
                                   Callback<std::vector<LocatedSymbol>> CB) {
+  // A module or partition name is not a declaration of the AST: it is found
+  // by the module graph of the project. Which names are one is known from the
+  // text, the graph is asked on the scheduler (it may scan the project).
+  if (ModulesManager) {
+    if (auto Code = getDraft(File)) {
+      if (auto Offset = positionToOffset(*Code, Pos)) {
+        if (moduleNameSpellingAt(*Code, *Offset)) {
+          auto Lookup = [this, File = File.str(), Code, Offset = *Offset,
+                         Pos, CB = std::move(CB)]() mutable {
+            auto Found = locateModuleDeclarations(*ModulesManager, *DirtyFS,
+                                                  File, *Code, Offset);
+            if (!Found.empty())
+              return CB(std::move(Found));
+            // Not a module of the project: the AST answers as before.
+            auto Action = [Pos, CB = std::move(CB),
+                           this](llvm::Expected<InputsAndAST> InpAST) mutable {
+              if (!InpAST)
+                return CB(InpAST.takeError());
+              CB(clangd::locateSymbolAt(InpAST->AST, Pos, Index));
+            };
+            WorkScheduler->runWithAST("Definitions", File, std::move(Action));
+          };
+          return WorkScheduler->run("ModuleDefinitions", File,
+                                    std::move(Lookup));
+        }
+      }
+    }
+  }
+
   auto Action = [Pos, CB = std::move(CB),
                  this](llvm::Expected<InputsAndAST> InpAST) mutable {
     if (!InpAST)

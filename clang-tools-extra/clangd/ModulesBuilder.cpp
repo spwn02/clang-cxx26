@@ -769,6 +769,13 @@ public:
     return Result;
   }
 
+  // Not cached: the files that declare a module can change with any scan.
+  std::vector<std::string>
+  getSourcesForModuleName(llvm::StringRef ModuleName,
+                          PathRef RequiredSrcFile) override {
+    return MDB->getSourcesForModuleName(ModuleName, RequiredSrcFile);
+  }
+
 private:
   std::unique_ptr<ProjectModules> MDB;
   ModuleNameToSourceCache &Cache;
@@ -1105,6 +1112,32 @@ ModulesBuilder::~ModulesBuilder() {}
 
 namespace clang {
 namespace clangd {
+std::vector<std::string>
+ModulesBuilder::locateModuleUnits(PathRef File, llvm::StringRef ModuleName,
+                                  const ThreadsafeFS &TFS) {
+  std::unique_ptr<ProjectModules> MDB = Impl->getCDB().getProjectModules(File);
+  if (!MDB)
+    return {};
+  MDB->setFileSystem(TFS);
+  std::vector<std::string> Units = MDB->getSourcesForModuleName(ModuleName, File);
+  // A compilation database may list a file relative to the directory of its
+  // command.
+  if (auto Cmd = Impl->getCDB().getCompileCommand(File))
+    for (std::string &Unit : Units)
+      if (!llvm::sys::path::is_absolute(Unit)) {
+        llvm::SmallString<256> Absolute(Cmd->Directory);
+        llvm::sys::path::append(Absolute, Unit);
+        llvm::sys::path::remove_dots(Absolute, /*remove_dot_dot=*/true);
+        Unit = std::string(Absolute);
+      }
+  // The same file named by a relative and an absolute path is one file.
+  std::vector<std::string> Distinct;
+  for (std::string &Unit : Units)
+    if (!llvm::is_contained(Distinct, Unit))
+      Distinct.push_back(std::move(Unit));
+  return Distinct;
+}
+
 std::vector<std::string>
 ModulesBuilder::getProjectSourceFiles(PathRef File, const ThreadsafeFS &TFS) {
   if (std::unique_ptr<ProjectModules> MDB = Impl->getCDB().getProjectModules(File)) {

@@ -113,6 +113,14 @@ public:
   };
   KnownModules getKnownModules(PathRef File, const ThreadsafeFS &TFS);
 
+  /// The files that declare the module or partition \param ModuleName
+  /// ("A", "A:P") for \param File: empty when there is none, several when a
+  /// project declares it more than once. For std and std.compat both modules
+  /// of the standard library, the named one first.
+  std::vector<std::string> locateModuleUnits(PathRef File,
+                                             llvm::StringRef ModuleName,
+                                             const ThreadsafeFS &TFS);
+
   /// The source files of the project of \param File (the files of the
   /// compilation database and the module units that it does not list).
   std::vector<std::string> getProjectSourceFiles(PathRef File,

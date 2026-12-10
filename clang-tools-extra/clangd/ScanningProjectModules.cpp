@@ -470,6 +470,13 @@ public:
                                      PathRef ImportingFile,
                                      const ProjectModules::CommandMangler &Mangler);
 
+  /// Every source that declares \param ModuleName: the one that
+  /// getSourceForModuleName finds, then the others the scan saw (sorted). For
+  /// std and std.compat, then the other module of the two.
+  std::vector<std::string>
+  getSourcesForModuleName(llvm::StringRef ModuleName, PathRef ImportingFile,
+                          const ProjectModules::CommandMangler &Mangler);
+
   /// The command registered for a source that is not in the project's
   /// compilation database (see getSourceForModuleName).
   std::optional<tooling::CompileCommand>
@@ -900,6 +907,42 @@ std::string ModuleDependencyScanner::getSourceForModuleName(
   return {};
 }
 
+std::vector<std::string> ModuleDependencyScanner::getSourcesForModuleName(
+    llvm::StringRef ModuleName, PathRef ImportingFile,
+    const ProjectModules::CommandMangler &Mangler) {
+  std::vector<std::string> Result;
+  auto Add = [&](std::string Source) {
+    if (!Source.empty() && !llvm::is_contained(Result, Source))
+      Result.push_back(std::move(Source));
+  };
+  Add(getSourceForModuleName(ModuleName, ImportingFile, Mangler));
+  if (ModuleName == "std" || ModuleName == "std.compat") {
+    Add(getSourceForModuleName(ModuleName == "std" ? "std.compat" : "std",
+                               ImportingFile, Mangler));
+    return Result;
+  }
+  std::vector<std::string> Others;
+  std::vector<std::string> NotKept;
+  {
+    std::lock_guard<std::mutex> Lock(Cache->Mu);
+    for (const auto &Entry : Cache->Files)
+      if (Entry.getValue().ModuleName == ModuleName)
+        Others.push_back(Entry.getKey().str());
+    // A file that cannot be examined (a relative path of a test database) is
+    // scanned every time and has no entry.
+    for (const std::string &Listed : CDB->getAllFiles())
+      if (!Cache->Files.contains(Listed))
+        NotKept.push_back(Listed);
+  }
+  for (const std::string &File : NotKept)
+    if (auto Info = scan(File, Mangler); Info && Info->ModuleName == ModuleName)
+      Others.push_back(File);
+  llvm::sort(Others);
+  for (std::string &Other : Others)
+    Add(std::move(Other));
+  return Result;
+}
+
 std::vector<std::string> ModuleDependencyScanner::getKnownModuleNames(
     PathRef ImportingFile, bool ScanProject,
     const ProjectModules::CommandMangler &Mangler) {
@@ -997,6 +1040,13 @@ public:
                                      PathRef RequiredSourceFile) override {
     return Scanner.getSourceForModuleName(ModuleName, RequiredSourceFile,
                                           Mangler);
+  }
+
+  std::vector<std::string>
+  getSourcesForModuleName(llvm::StringRef ModuleName,
+                          PathRef RequiredSourceFile) override {
+    return Scanner.getSourcesForModuleName(ModuleName, RequiredSourceFile,
+                                           Mangler);
   }
 
   std::optional<tooling::CompileCommand>

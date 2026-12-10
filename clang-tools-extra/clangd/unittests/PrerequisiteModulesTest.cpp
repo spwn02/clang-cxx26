@@ -82,6 +82,12 @@ public:
     return Underlying->getSourceForModuleName(ModuleName, RequiredSrcFile);
   }
 
+  std::vector<std::string>
+  getSourcesForModuleName(llvm::StringRef ModuleName,
+                          PathRef RequiredSrcFile) override {
+    return Underlying->getSourcesForModuleName(ModuleName, RequiredSrcFile);
+  }
+
 private:
   std::unique_ptr<ProjectModules> Underlying;
   std::atomic<unsigned> &Count;
@@ -1793,6 +1799,131 @@ import M;
   ModuleInfo2->adjustHeaderSearchOptions(HS2);
 
   EXPECT_EQ(HS.PrebuiltModuleFiles, HS2.PrebuiltModuleFiles);
+}
+
+// Go to definition on the name of a module or a partition opens the file that
+// declares it.
+class ModuleDefinitionTests : public PrerequisiteModulesTests {
+public:
+  // What go to definition finds at the ^ of \param Contents (the contents of
+  // \param File, a file of \param CDB), as "<file>:<line>:<col>-<col>".
+  std::vector<std::string> definitionsAt(MockDirectoryCompilationDatabase &CDB,
+                                         ModulesBuilder *Builder,
+                                         llvm::StringRef File,
+                                         llvm::StringRef Contents) {
+    ClangdServer::Options Opts = ClangdServer::optsForTest();
+    Opts.ModulesManager = Builder;
+    ClangdServer Server(CDB, FS, Opts);
+    Annotations Test(Contents);
+    std::string Path = getFullPath(File);
+    runAddDocument(Server, Path, Test.code());
+    auto Found = runLocateSymbolAt(Server, Path, Test.point());
+    EXPECT_TRUE(bool(Found)) << llvm::toString(Found.takeError());
+    std::vector<std::string> Result;
+    if (Found)
+      for (const LocatedSymbol &Symbol : *Found) {
+        const Location &Loc = Symbol.Definition.value_or(Symbol.PreferredDeclaration);
+        Result.push_back((llvm::sys::path::filename(Loc.uri.file()) + ":" +
+                          llvm::Twine(Loc.range.start.line) + ":" +
+                          llvm::Twine(Loc.range.start.character) + "-" +
+                          llvm::Twine(Loc.range.end.character))
+                             .str());
+      }
+    return Result;
+  }
+};
+
+TEST_F(ModuleDefinitionTests, ModuleNameGoesToItsDeclaration) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("Mod.cppm", "export module Miracle.Numeric;\nexport int g();\n");
+  CDB.addFile("Use.cpp", "import Miracle.Numeric;\n");
+  ModulesBuilder Builder(CDB);
+  // Anywhere in the dotted name, the whole name is the target.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import Miracle.N^umeric;\n"),
+              ::testing::ElementsAre("Mod.cppm:0:14-29"));
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^Miracle.Numeric;\n"),
+              ::testing::ElementsAre("Mod.cppm:0:14-29"));
+}
+
+TEST_F(ModuleDefinitionTests, PartitionGoesToItsDeclaration) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("M.cppm", "export module M;\nexport import :P;\n");
+  CDB.addFile("P.cppm", "export module M:P;\nexport int g();\n");
+  CDB.addFile("Use.cpp", "import M;\n");
+  ModulesBuilder Builder(CDB);
+  // In the interface: `:P` names the partition of the module of the unit.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "M.cppm",
+                            "export module M;\nexport import :^P;\n"),
+              ::testing::ElementsAre("P.cppm:0:16-17"));
+  // From another unit, `M:P` has two names: the module and its partition.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^M:P;\n"),
+              ::testing::ElementsAre("M.cppm:0:14-15"));
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import M:^P;\n"),
+              ::testing::ElementsAre("P.cppm:0:16-17"));
+}
+
+TEST_F(ModuleDefinitionTests, ModuleDeclaredByManyFilesOffersEach) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("A.cppm", "export module M;\n");
+  CDB.addFile("B.cppm", "export module M;\n");
+  CDB.addFile("Use.cpp", "import M;\n");
+  ModulesBuilder Builder(CDB);
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^M;\n"),
+              ::testing::UnorderedElementsAre("A.cppm:0:14-15", "B.cppm:0:14-15"));
+}
+
+TEST_F(ModuleDefinitionTests, OtherNamesAreNotModuleNames) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("Mod.cppm", "export module M;\nexport int g();\n");
+  CDB.addFile("Use.cpp", "import M;\nint f() { return g(); }\n");
+  ModulesBuilder Builder(CDB);
+  // `g` is found by the AST as before.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp",
+                            "import M;\nint f() { return ^g(); }\n"),
+              ::testing::ElementsAre("Mod.cppm:1:11-12"));
+  // A module that the project does not have has no definition.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^Missing;\n"),
+              ::testing::IsEmpty());
+  // Without the modules manager the names are not looked up.
+  EXPECT_THAT(definitionsAt(CDB, nullptr, "Use.cpp", "import ^M;\n"),
+              ::testing::IsEmpty());
+}
+
+TEST_F(ModuleDefinitionTests, StandardLibraryOffersStdAndStdCompat) {
+  SmallString<256> ToolchainDir;
+  ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("modules-toolchain", ToolchainDir));
+  auto Cleanup = llvm::make_scope_exit(
+      [&] { llvm::sys::fs::remove_directories(ToolchainDir); });
+  auto Write = [&](llvm::StringRef Rel, llvm::StringRef Contents) {
+    SmallString<256> Abs(ToolchainDir);
+    llvm::sys::path::append(Abs, Rel);
+    ASSERT_FALSE(llvm::sys::fs::create_directories(llvm::sys::path::parent_path(Abs)));
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(Abs, EC);
+    ASSERT_FALSE(EC);
+    OS << Contents;
+  };
+  Write("tc/lib/libc++.modules.json", R"json({
+  "version": 1, "revision": 1,
+  "modules": [
+    {"logical-name": "std", "source-path": "../share/std.cppm", "is-std-library": true},
+    {"logical-name": "std.compat", "source-path": "../share/std.compat.cppm", "is-std-library": true}
+  ]
+})json");
+  Write("tc/share/std.cppm", "export module std;\nexport namespace std { inline int one() { return 1; } }\n");
+  Write("tc/share/std.compat.cppm", "export module std.compat;\nexport import std;\n");
+
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  SmallString<256> Compiler(ToolchainDir);
+  llvm::sys::path::append(Compiler, "tc", "bin", "clang++");
+  CDB.FakeCompiler = std::string(Compiler);
+  CDB.addFile("Use.cpp", "import std;\n");
+  ModulesBuilder Builder(CDB);
+  // The named module first, then the other one of the two.
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^std;\n"),
+              ::testing::ElementsAre("std.cppm:0:14-17", "std.compat.cppm:0:14-24"));
+  EXPECT_THAT(definitionsAt(CDB, &Builder, "Use.cpp", "import ^std.compat;\n"),
+              ::testing::ElementsAre("std.compat.cppm:0:14-24", "std.cppm:0:14-17"));
 }
 
 } // namespace

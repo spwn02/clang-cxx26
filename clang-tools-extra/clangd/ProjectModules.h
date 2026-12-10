@@ -47,6 +47,19 @@ public:
   virtual std::string getSourceForModuleName(llvm::StringRef ModuleName,
                                              PathRef RequiredSrcFile) = 0;
 
+  /// Every source file that declares \param ModuleName (a module or a
+  /// partition, "A:P"), the one getSourceForModuleName finds first. The
+  /// language wants one, but a project can have several (targets that do not
+  /// build together). For the modules of the standard library the other one of
+  /// std and std.compat follows, so that a user can see both.
+  virtual std::vector<std::string>
+  getSourcesForModuleName(llvm::StringRef ModuleName, PathRef RequiredSrcFile) {
+    std::string Source = getSourceForModuleName(ModuleName, RequiredSrcFile);
+    if (Source.empty())
+      return {};
+    return {std::move(Source)};
+  }
+
   /// The compile command to build the module unit \param File with, if the
   /// project does not have it in its compilation database. This is the case for
   /// the module units of the standard library (std, std.compat), which live in
