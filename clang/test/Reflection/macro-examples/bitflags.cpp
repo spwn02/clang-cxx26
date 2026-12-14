@@ -71,6 +71,17 @@ static_assert((~t::read).empty());
 static_assert(std::formattable<t, char>);
 bitflags!(u : std::uint8_t { a = 1, b = , c = 4 }); // expected-error {{expected a value after '='}}
 static_assert((u::a | u::c).bits() == 5);
+// A flag whose value names a flag left out is left out too, and so on along a
+// chain (a value is never guessed); a flag that names none is recovered.
+bitflags!(p1 : std::uint8_t { read = 1, write = , all = read | write }); // expected-error {{expected a value after '='}}
+static_assert(p1::read.bits() == 1);
+bitflags!(p2 : std::uint8_t { read 1, all = read }); // expected-error {{expected '=' after flag name}}
+static_assert(p2{}.empty());
+bitflags!(chain : std::uint8_t { a = , b = a, c = b, d = 8 }); // expected-error {{expected a value after '='}}
+static_assert(chain::d.bits() == 8);
+template <class T> concept has_b = requires { T::b; };
+template <class T> concept has_c = requires { T::c; };
+static_assert(!has_b<chain> && !has_c<chain>);
 
 #endif
 
@@ -86,9 +97,11 @@ static_assert((u::a | u::c).bits() == 5);
 // WHERE: bitflags.cpp:31:27: error: expected '{' after the underlying type
 // WHERE: bitflags.cpp:36:62: error: static assertion failed{{.*}}flag value does not fit
 
-// The one fix-it: insert " =" after the flag name.
+// The fix-its: insert " =" after the flag name.
 // FIXIT: bitflags.cpp:24:38: error: expected '=' after flag name
 // FIXIT: fix-it:"{{.*}}bitflags.cpp":{24:42-24:42}:" ="
+// FIXIT: bitflags.cpp:78:31: error: expected '=' after flag name
+// FIXIT: fix-it:"{{.*}}bitflags.cpp":{78:35-78:35}:" ="
 
 // Each flag name is an enum_constant (11), declaration|readonly (1|16 = 17).
 // ROLE: bitflags.cpp:40:40: remark: macro role kind=11 modifiers=17

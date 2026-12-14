@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <source_location>
 #include <span>
@@ -319,10 +320,9 @@ consteval std::string quote(std::string_view text) {
 }
 
 // The decimal digits of n, for a name made by std::meta::id: id("node_",
-// digits(k)). (A string-like argument, data() and size(). An integer argument
-// makes the compiler check the evaluation for heap allocations still live;
-// the note it records about the macro's own containers is then reported with
-// a located error.)
+// digits(k)), a string-like argument (data() and size()). It works around
+// spwn02/clang-cxx26#588 (an integer argument of std::meta::id); revert to the
+// integer argument when #588 is fixed.
 class digits {
 public:
   consteval explicit digits(std::size_t n) {
@@ -335,7 +335,7 @@ public:
   consteval std::size_t size() const { return sizeof d_ - first_; }
 
 private:
-  char d_[20] = {};
+  char d_[std::numeric_limits<std::size_t>::digits10 + 1] = {};
   std::size_t first_ = sizeof d_;
 };
 

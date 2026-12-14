@@ -125,6 +125,14 @@ args!(nohelp {
 // reported. A duplicate flag keeps its first occurrence (the entry it is
 // repeated in keeps its other flags, or is left out with no long flag left);
 // an entry with no help string has an empty one; a malformed entry is left out.
+// An entry whose default or type names the member of an entry left out is left
+// out too, and so on along a chain (a value is never guessed); an entry that
+// names none is recovered.
+args!(chain { --a = 1 "x"; --b <M: int> = a + 1 "y"; --c <C: decltype(b)> "z"; --d <D: int> = 4 "w"; }); // expected-error {{a switch has no value to give a default}}
+static_assert(std::is_same_v<decltype(chain::options{}.d), int>);
+static_assert(sizeof(chain::options) == sizeof(int));
+args!(positional { <count: > "x"; --n <N: int> = count "y"; --m "z"; }); // expected-error {{expected a type after ':'}}
+static_assert(sizeof(positional::options) == sizeof(bool));
 void use_recovered() {
   dup_short::options o = dup_short::parse(0, nullptr);
   (void)o.verbose;

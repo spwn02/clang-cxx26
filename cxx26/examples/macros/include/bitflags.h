@@ -37,8 +37,9 @@
 // wrap it in parentheses.
 //
 // After an error the macro reports (a duplicate flag, a missing '=' or value),
-// the type is still defined, from the flags without one, so the code that uses
-// it reports nothing more.
+// the type is still defined, from the flags without one (a flag whose value
+// names a flag left out is left out too), so the code that uses it reports
+// nothing more.
 
 #ifndef BITFLAGS_H
 #define BITFLAGS_H
@@ -143,6 +144,8 @@ struct flag {
   std::string_view spelling;
   std::meta::token_sequence value;
   bool loose; // the value holds an operator that binds looser than '=='
+  std::size_t first_value; // the value is the tokens [first_value, end_value)
+  std::size_t end_value;
 };
 
 
@@ -266,9 +269,18 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
   token name = t[0];
   token_sequence utype = ts.subseq(2, open - 2);
 
+  // Is token k of a value that starts at token `from` a name of its own (not a
+  // member, after '.', '::' or '->')?
+  auto own_name = [&](std::size_t k, std::size_t from) {
+    return !(k > from && (sp[k - 1] == "." || sp[k - 1] == "::" || sp[k - 1] == "->"));
+  };
+
   // The flags: name '=' value, separated by commas at depth 0.
   std::vector<flag> flags;
   std::map<std::string_view, token> declared; // flag name -> where it was declared
+  // The flags left out for an error of their own. (Not a duplicate: its name
+  // stays declared by its first value.)
+  std::vector<std::string_view> dropped;
   std::size_t begin = open + 1;
   int depth = 0;
   for (std::size_t i = open + 1; i <= close && i < n; ++i) {
@@ -296,14 +308,17 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     }
     if (i - first < 2) {
       fail(flag_name, "expected '=' after flag name");
+      dropped.push_back(sp[first]);
       continue;
     }
     if (sp[first + 1] != "=") {
       fail(flag_name, "expected '=' after flag name", mx::__insert_after(flag_name, " ="));
+      dropped.push_back(sp[first]);
       continue;
     }
     if (i - first < 3) {
       fail(t[first + 1], "expected a value after '='");
+      dropped.push_back(sp[first]);
       continue;
     }
     if (auto seen = declared.find(sp[first]); seen != declared.end()) {
@@ -316,13 +331,10 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
                      static_cast<unsigned>(mx::__semantic_token_modifier::declaration) |
                          static_cast<unsigned>(mx::__semantic_token_modifier::readonly));
     // An earlier flag named in the value is highlighted as the constant it is.
-    for (std::size_t k = first + 2; k < i; ++k) {
-      if (k > first + 2 && (sp[k - 1] == "." || sp[k - 1] == "::" || sp[k - 1] == "->"))
-        continue;
-      if (declared.contains(sp[k]))
+    for (std::size_t k = first + 2; k < i; ++k)
+      if (own_name(k, first + 2) && declared.contains(sp[k]))
         (void)mx::__role(t[k], mx::__semantic_token_kind::enum_constant,
                          static_cast<unsigned>(mx::__semantic_token_modifier::readonly));
-    }
     // Does the value hold, outside any brackets, an operator that binds
     // looser than '=='? Then it cannot be the left operand of '=='.
     bool is_loose = false;
@@ -336,10 +348,28 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
         is_loose = true;
     }
     declared.emplace(sp[first], flag_name);
-    flags.push_back({flag_name, sp[first], ts.subseq(first + 2, i - first - 2), is_loose});
+    flags.push_back({flag_name, sp[first], ts.subseq(first + 2, i - first - 2), is_loose, first + 2, i});
   }
   if (failed && completing)
     return ^^{};
+  // A flag whose value names a flag left out is left out too, until nothing
+  // changes: the type is recovered from the flags without an error, and a value
+  // is never guessed.
+  for (bool changed = !dropped.empty(); changed;) {
+    changed = false;
+    for (std::size_t f = 0; f < flags.size() && !changed; ++f) {
+      for (std::size_t k = flags[f].first_value; k < flags[f].end_value; ++k) {
+        if (!own_name(k, flags[f].first_value) || declared.contains(sp[k]) ||
+            std::find(dropped.begin(), dropped.end(), sp[k]) == dropped.end())
+          continue;
+        dropped.push_back(flags[f].spelling);
+        declared.erase(flags[f].spelling);
+        flags.erase(flags.begin() + static_cast<std::ptrdiff_t>(f));
+        changed = true;
+        break;
+      }
+    }
+  }
 
   // The generated declarations, as quotes with the user's tokens spliced in
   // (building them as text would cost the evaluator a step per character).
@@ -418,7 +448,7 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     // constexpr member of its own incomplete type.
     \(defs)
   };
-  // After an error, the type is recovered from the flags without one (a
+  // After an error, the type is recovered from the flags kept above (a
   // duplicate kept its first value), so the code after the invocation sees it.
   if (failed) {
     (void)mx::__recover(expansion);

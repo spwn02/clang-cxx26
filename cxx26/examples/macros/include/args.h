@@ -42,8 +42,9 @@
 // Errors are reported at the user's tokens: a flag given twice (with a note at
 // the first), a flag with no long name to name its member, a missing help
 // string (with the fix that inserts one), a missing ':' or '>'. After an error
-// the namespace is still defined, from the entries that could be read, so the
-// code that uses it reports nothing more. While the editor is completing
+// the namespace is still defined, from the entries that could be read (an entry
+// whose type or default names the member of one left out is left out too), so
+// the code that uses it reports nothing more. While the editor is completing
 // nothing is reported, and the types being typed are offered by the compiler.
 //
 // This header does not include Lyra: the user includes <lyra/lyra.hpp> first.
@@ -98,6 +99,8 @@ struct entry_spec {
   token member{};           // the declaring token, the user's own where it is one word
   std::string member_spelling;
   bool own_member = false;  // `member` is the user's token
+  std::size_t type_first = 0, type_end = 0;   // the type is the tokens [type_first, type_end)
+  std::size_t value_first = 0, value_end = 0; // the default is the tokens [value_first, value_end)
 };
 
 class parser {
@@ -193,8 +196,11 @@ public:
   // was first given: an entry that repeats it keeps its other flags, or is
   // left out when no long flag is left to name its member. (An entry with no
   // help string was read with an empty one; a malformed entry was not read.)
+  // An entry whose type or default names the member of an entry left out is
+  // left out too, until nothing changes: a value is never guessed.
   consteval token_sequence recovery() const {
     std::vector<entry_spec> entries;
+    std::vector<std::string> dropped = dropped_;
     for (const entry_spec& e : entries_) {
       entry_spec kept = e;
       if (!e.flags.empty()) {
@@ -202,11 +208,23 @@ public:
         for (const flag_spec& f : e.flags)
           if (!f.duplicate)
             kept.flags.push_back(f);
-        if (!name_member(kept))
+        if (!name_member(kept)) {
+          dropped.push_back(e.member_spelling);
           continue;
+        }
       }
       kept.usable = true;
       entries.push_back(std::move(kept));
+    }
+    for (bool changed = !dropped.empty(); changed;) {
+      changed = false;
+      for (std::size_t k = 0; k < entries.size() && !changed; ++k) {
+        if (!names_left_out(entries[k], entries, dropped))
+          continue;
+        dropped.push_back(entries[k].member_spelling);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(k));
+        changed = true;
+      }
     }
     return expand(entries);
   }
@@ -277,6 +295,30 @@ private:
     };
   }
 
+  // Does the type or the default of e name, as a name of its own (not a member,
+  // after '.', '::' or '->'), one of `left_out` that no entry of `entries`
+  // declares?
+  consteval bool names_left_out(const entry_spec& e, const std::vector<entry_spec>& entries,
+                                const std::vector<std::string>& left_out) const {
+    auto names = [&](std::size_t first, std::size_t last) {
+      for (std::size_t k = first; k < last; ++k) {
+        const std::string_view before = k > first ? std::string_view(sp_[k - 1]) : std::string_view();
+        if (before == "." || before == "::" || before == "->")
+          continue;
+        const std::string_view name = sp_[k];
+        bool gone = false;
+        for (const std::string& d : left_out)
+          gone = gone || d == name;
+        for (const entry_spec& o : entries)
+          gone = gone && o.member_spelling != name;
+        if (gone)
+          return true;
+      }
+      return false;
+    };
+    return names(e.type_first, e.type_end) || names(e.value_first, e.value_end);
+  }
+
   // Names the member of an entry with flags for its first long flag; false
   // when it has none.
   static consteval bool name_member(entry_spec& e) {
@@ -314,12 +356,27 @@ private:
       (void)mx::__note(at, message);
   }
 
-  // The tokens [begin, end) are one entry, ended by the token `semi`.
+  // The tokens [begin, end) are one entry, ended by the token `semi`. A
+  // malformed entry is left out; the member it would declare (named for its
+  // first long flag, or its positional name) is recorded, for the recovery.
   consteval void read_entry(std::size_t begin, std::size_t end, std::size_t semi) {
     entry_spec e;
+    if (parse_entry(e, begin, end, semi)) {
+      e.usable = !dup_;
+      dup_ = false;
+      entries_.push_back(std::move(e));
+    } else if (name_member(e)) {
+      dropped_.push_back(e.member_spelling);
+    } else if (e.flags.empty() && e.typed) {
+      dropped_.push_back(e.hint_spelling);
+    }
+  }
+
+  // Reads the entry [begin, end) into e; false when it is malformed.
+  consteval bool parse_entry(entry_spec& e, std::size_t begin, std::size_t end, std::size_t semi) {
     if (begin == end) {
       error(t_[semi], "expected an option");
-      return;
+      return false;
     }
     std::size_t i = begin;
     // The flags.
@@ -328,7 +385,7 @@ private:
       const std::string dash = is_long ? "--" : "-";
       if (i + 1 >= end || !is_name(i + 1) || !macro_kit::touching(t_[i], t_[i + 1])) {
         error(t_[i], "expected a flag name after '" + dash + "'");
-        return;
+        return false;
       }
       flag_spec f;
       f.first = t_[i];
@@ -365,7 +422,7 @@ private:
       ++i;
       if (i >= end || !is_name(i)) {
         error(t_[lt], "expected a name after '<'");
-        return;
+        return false;
       }
       e.typed = true;
       e.hint = t_[i];
@@ -373,7 +430,7 @@ private:
       ++i;
       if (i >= end || ch_[i] != ':') {
         error(e.hint, "expected ':' after the name", mx::__insert_after(e.hint, ":"));
-        return;
+        return false;
       }
       ++i;
       // The type runs to the '>' that closes the '<': a nested '<' opens a
@@ -402,7 +459,7 @@ private:
             break;
           } else {
             error(t_[i], "unbalanced '>' in the type");
-            return;
+            return false;
           }
         }
       }
@@ -414,15 +471,17 @@ private:
           close = end - 1;
         error(t_[close - 1], "expected '>' to close the type", mx::__insert_after(t_[close - 1], ">"));
         if (!completing_)
-          return;
+          return false;
       }
       e.type = ts_.subseq(type_begin, close - type_begin);
+      e.type_first = type_begin;
+      e.type_end = close;
       for (std::size_t k = 0; k < extra; ++k)
         e.type += std::meta::tokenize(">");
       if (e.type.empty()) {
         error(closed ? t_[close] : t_[lt], "expected a type after ':'");
         if (!completing_)
-          return;
+          return false;
       }
       type_end = closed ? close + 1 : close;
       i = type_end;
@@ -435,7 +494,7 @@ private:
     } else if (i < end && ch_[i] == '=') {
       if (!e.typed) {
         error(t_[i], "a switch has no value to give a default");
-        return;
+        return false;
       }
       value_begin = i + 1;
     }
@@ -446,7 +505,7 @@ private:
       const token eq = equals_joined ? t_[type_end - 1] : t_[value_begin - 1];
       if (value_begin >= end) {
         error(eq, "expected a value after '='");
-        return;
+        return false;
       }
       std::size_t value_end = end;
       if (end - value_begin >= 2 && is_string(end - 1)) {
@@ -455,6 +514,8 @@ private:
       }
       e.has_default = true;
       e.value = ts_.subseq(value_begin, value_end - value_begin);
+      e.value_first = value_begin;
+      e.value_end = value_end;
     } else if (i < end) {
       if (is_string(i) && i + 1 == end) {
         help_at = i;
@@ -463,7 +524,7 @@ private:
           error(t_[i + 1], "unexpected tokens after the help string");
         else
           error(t_[i], "expected a help string");
-        return;
+        return false;
       }
     }
     if (help_at < end) {
@@ -477,18 +538,16 @@ private:
     if (e.flags.empty()) {
       if (!e.typed) {
         error(t_[begin], "expected a flag or '<name: type>'");
-        return;
+        return false;
       }
       e.member = e.hint;
       e.member_spelling = e.hint_spelling;
       e.own_member = true;
     } else if (!name_member(e)) {
       error(e.flags[0].word, "flag '" + e.flags[0].spelling + "' needs a long name to name its member");
-      return;
+      return false;
     }
-    e.usable = !dup_;
-    dup_ = false;
-    entries_.push_back(std::move(e));
+    return true;
   }
 
   token_sequence ts_;
@@ -505,6 +564,7 @@ private:
   bool named_ = false;
   bool dup_ = false;
   std::vector<entry_spec> entries_;
+  std::vector<std::string> dropped_; // the members of the malformed entries
   std::map<std::string, token> declared_; // flag spelling -> its name token
 };
 
