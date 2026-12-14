@@ -1924,9 +1924,12 @@ error. Expression, declaration and statement invocations (``name!(...)``) then p
 failed expansion; member, operator and mem-initializer invocations, and declaration or statement invocations expanded
 at template instantiation, ignore it. Diagnostics from parsing the recovery are reported as usual, with an "in
 expansion of" note for an expression invocation. The located errors have already been reported, so the program stays
-ill-formed. In expression position the result is a recovery expression with the recovery's type and value category:
-names in the recovery are resolved and can be highlighted and hovered, but the enclosing expression is not checked
-against the recovered value, and a variable declared ``auto`` from it is invalid.
+ill-formed. In expression position the result is a recovery expression around the parsed recovery, whose names are
+resolved and can be highlighted and hovered. A recovery of a type gives it that type and value category: the
+enclosing expression is checked against the type (not the recovered value), so a macro should recover with the type
+its expansion would have; a mismatch is reported. A recovery of no fixed type (a ``void`` expression, an overload set
+or a bound member function) gives an untyped recovery expression: nothing that uses it is checked. A variable declared
+``auto`` from either is invalid.
 
 The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``

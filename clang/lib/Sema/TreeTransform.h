@@ -72,6 +72,22 @@ inline ImplicitCastExpr *findTokenSequenceCast(Expr *E) {
   }
   return nullptr;
 }
+
+/// The type that gives a RecoveryExpr standing for \p E both E's type and its
+/// value category: a RecoveryExpr takes its value category from a reference
+/// type, and stores the type without the reference. A dependent or
+/// placeholder type is returned as it is (never a reference to it).
+inline QualType getRecoveryTypeKeepingValueCategory(const ASTContext &Ctx,
+                                                    const Expr *E) {
+  QualType T = E->getType();
+  if (T.isNull() || T->isDependentType() || T->isPlaceholderType())
+    return T;
+  if (E->isLValue())
+    return Ctx.getLValueReferenceType(T);
+  if (E->isXValue())
+    return Ctx.getRValueReferenceType(T);
+  return T;
+}
 using namespace sema;
 
 // This helper class is used to facilitate pack expansion during tree transform.
@@ -15141,8 +15157,11 @@ ExprResult TreeTransform<Derived>::TransformRecoveryExpr(RecoveryExpr *E) {
   }
   if (!getDerived().AlwaysRebuild() && !Changed)
     return E;
-  return getDerived().RebuildRecoveryExpr(E->getBeginLoc(), E->getEndLoc(),
-                                          Children, E->getType());
+  // (E->getType() alone would make an lvalue or xvalue of a non-dependent type
+  // a prvalue.)
+  return getDerived().RebuildRecoveryExpr(
+      E->getBeginLoc(), E->getEndLoc(), Children,
+      getRecoveryTypeKeepingValueCategory(SemaRef.Context, E));
 }
 
 template<typename Derived>

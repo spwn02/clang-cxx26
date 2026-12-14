@@ -1,6 +1,7 @@
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Xclang -verify %s
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Xclang -ast-dump -Xclang -ast-dump-filter=use_want3 %s 2>/dev/null | FileCheck %s --check-prefix=AST-WANT3
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Xclang -ast-dump -Xclang -ast-dump-filter=use_str_or %s 2>/dev/null | FileCheck %s --check-prefix=AST-STR
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Xclang -ast-dump -Xclang -ast-dump-filter=use_untyped_recovery %s 2>/dev/null | FileCheck %s --check-prefix=AST-UNTYPED
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro'
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 %s 2>&1 | FileCheck %s --check-prefix=DIAG
 
@@ -8,7 +9,8 @@
 // after reporting a located error, an expression, declaration or statement
 // invocation parses the recovery in place of the failed expansion. The
 // program stays ill-formed; an expression result is a recovery expression of
-// the recovery's type.
+// the recovery's type and value category, or an untyped one when the
+// recovery has no fixed type (void, an overload set, a bound member).
 //
 // Clang reports nothing more after a failed initializer, so "no further
 // error" never proves that a recovery was used: every case that uses one has
@@ -77,7 +79,7 @@ int h = hole!(bad undeclared_name); // expected-error {{bad hole}} expected-erro
 
 // 4. No located error: the recovery is ignored.
 __macro ok(token_sequence) {
-  (void)mx::__recover(^^{ 0 });
+  (void)mx::__recover(^^{ ((void)marker_ok, 0) });
   return ^^{ 42 };
 }
 static_assert(ok!(1 2 3) == 42);
@@ -191,6 +193,19 @@ void use_lv() {
   (void)p;
   lv!(bad)++; // expected-error {{lvalue failure}}
 }
+// Also once the template it is written in is instantiated.
+__macro hole_any(token_sequence ts) {
+  (void)mx::__error(ts[0], "hole failure");
+  (void)mx::__recover(^^{ \(ts[1]) });
+  return ^^{ 0 };
+}
+template <class T> void lv_template() {
+  int local = 0;
+  hole_any!(bad local) = 1; // expected-error {{hole failure}}
+  int *p = &hole_any!(bad local); // expected-error {{hole failure}}
+  (void)p;
+}
+template void lv_template<int>();
 
 // 14. Member and operator invocations ignore the recovery.
 struct M {
@@ -207,3 +222,42 @@ struct M {
 };
 int mf = M{}.member_fail!(tok); // expected-error {{member failure}}
 int of = M{} + 1; // expected-error {{operator failure}}
+
+// 15. A recovery of no fixed type (an overload set, a bound member function,
+// a void expression) is untyped: nothing that uses it is checked.
+int ovl(int);
+int ovl(double);
+struct BM { int f(); } bm_object;
+__macro bm(token_sequence ts) {
+  (void)mx::__error(ts[0], "bound failure");
+  (void)mx::__recover(^^{ bm_object.f });
+  return ^^{ 0 };
+}
+__macro vr(token_sequence ts) {
+  (void)mx::__error(ts[0], "void failure");
+  (void)mx::__recover(^^{ ((void)(1), (void)(2)) });
+  return ^^{ 1 + };
+}
+template <class T> int use_member(T t) { return t.a; }
+int use_untyped_recovery() {
+  (void)hole_any!(bad ovl); // expected-error {{hole failure}}
+  int bound = bm!(bad); // expected-error {{bound failure}}
+  int v = vr!(bad); // expected-error {{void failure}}
+  int a = vr!(bad).a; // expected-error {{void failure}}
+  return bound + v + a + use_member(vr!(bad)); // expected-error {{void failure}}
+}
+// AST-UNTYPED: FunctionDecl {{.*}} use_untyped_recovery 'int ()'
+// AST-UNTYPED: CXXMacroInvocationExpr {{.*}} '<dependent type>' contains-errors
+// AST-UNTYPED-NEXT: UnresolvedLookupExpr {{.*}} 'hole_any'
+// AST-UNTYPED-NEXT: RecoveryExpr {{.*}} '<dependent type>' contains-errors
+// AST-UNTYPED-NEXT: UnresolvedLookupExpr {{.*}} 'ovl'
+// AST-UNTYPED: VarDecl {{.*}} bound 'int' cinit
+// AST-UNTYPED: RecoveryExpr {{.*}} '<dependent type>' contains-errors
+// AST-UNTYPED-NEXT: MemberExpr {{.*}} '<bound member function type>' .f
+// AST-UNTYPED: VarDecl {{.*}} v 'int' cinit
+// AST-UNTYPED: RecoveryExpr {{.*}} '<dependent type>' contains-errors
+// AST-UNTYPED-NEXT: ParenExpr {{.*}} 'void'
+
+// 16. A typed recovery is checked against what uses it: a macro recovers with
+// the type its expansion would have.
+int mismatch = str_or!(bad); // expected-error {{not a string}} expected-error {{no viable conversion from 'std::string' (aka 'basic_string<char>') to 'int'}} expected-note@* {{candidate function}}

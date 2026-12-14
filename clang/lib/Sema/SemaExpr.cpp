@@ -8637,16 +8637,17 @@ ExprResult Sema::BuildExpressionMacroExpansion(
   if (::CheckMacroArgumentEvaluation(*this, {Parsed.get()}, ArgOVEs))
     return ExprError();
   // A recovery expansion is parsed (its names are resolved and its errors
-  // reported) but stands for no value: the enclosing expression is not
-  // checked against it. It keeps the parsed expression's type and value
-  // category, so that using it as an lvalue reports nothing more either.
+  // reported) but stands for no value. A recovery of a type keeps that type
+  // and its value category: the enclosing expression is checked against the
+  // type, as it would be against the expansion's. One of no fixed type (void,
+  // or a placeholder such as an overload set or a bound member function) is
+  // untyped: nothing that uses it is checked.
   if (Recovered) {
     Expr *E = Parsed.get();
     QualType T = E->getType();
-    if (E->isLValue())
-      T = Context.getLValueReferenceType(T);
-    else if (E->isXValue())
-      T = Context.getRValueReferenceType(T);
+    T = T->isVoidType() || T->isPlaceholderType()
+            ? QualType()
+            : getRecoveryTypeKeepingValueCategory(Context, E);
     return CreateRecoveryExpr(Fn->getBeginLoc(), RParenLoc, {E}, T);
   }
   return Parsed;
