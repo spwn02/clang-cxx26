@@ -61,7 +61,7 @@ auto settings() {
 }
 #define ID(x) (x)
 auto wrapped() { return ID(json!({"key": 1})); }
-auto negative() { return json!({"t": -2.5}); }
+auto negative() { return json!({"t": -2.5}); } auto spaced() { return json!({"n": - 1}); }
 #elif defined(CASE_FAIL)
 
 // The macro reports an error.
@@ -126,6 +126,10 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 // ROLE: json.cpp:64:33: remark: macro role kind=6 modifiers=1
 // ROLE: json.cpp:64:38: remark: macro role kind=25 modifiers=0
 // ROLE: json.cpp:64:39: remark: macro role kind=25 modifiers=0
+// A '-' that does not touch its number (line 64, after the first invocation) is
+// no part of it: only the number has a role (--implicit-check-not).
+// ROLE: json.cpp:64:78: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:64:85: remark: macro role kind=25 modifiers=0
 
 // The expansion of json!({"port": 8080, "ok": true}): a do expression that
 // declares the struct (a member for each key, annotated with the key, whose

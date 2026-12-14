@@ -9,3 +9,5 @@ auto dup = json!({"a": 1, "a": 2});
 void use() { cfg.; }
 #define ID(x) (x)
 auto wrapped = ID(json!({"w": 1}));
+auto neg = json!({"n": -5});
+auto spaced = json!({"n": - 7});

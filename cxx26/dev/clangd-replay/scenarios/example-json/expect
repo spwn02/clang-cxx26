@@ -30,6 +30,12 @@ semantic-tokens must-contain 8:24:1:number
 semantic-tokens never-contain 8:24:1:unknown
 semantic-tokens must-contain 11:31:1:number
 semantic-tokens never-contain 11:31:1:unknown
+# A '-' that touches its number is part of its role (line 12: the '-' and the
+# 5); one that does not (line 13) is not: only the 7 is a number.
+semantic-tokens must-contain 12:24:1:number
+semantic-tokens must-contain 12:25:1:number
+semantic-tokens must-contain 13:29:1:number
+semantic-tokens never-contain 13:27:1:number
 # The duplicate key is reported at the second one, with the first as a note;
 # the unfinished name is an ordinary C++ error at the user's token.
 diagnostics must-contain Duplicate key "a" [related: First defined here]

@@ -327,9 +327,9 @@ private:
 
   // ------------------------------------------------------ type inference ----
 
-  // A number is one role, with its '-' when it has one.
+  // A number is one role, with its '-' when it has one that touches it.
   consteval void number_role(bool negative, std::size_t i, token t) const {
-    if (negative)
+    if (negative && macro_kit::touching(t_[i], t))
       (void)mx::__role(t_[i], t, mx::__semantic_token_kind::number);
     else
       (void)mx::__role(t, mx::__semantic_token_kind::number);
