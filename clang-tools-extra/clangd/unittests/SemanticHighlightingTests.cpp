@@ -1619,17 +1619,58 @@ int bad = failed!($failed[[failed_token]]); // error-ok
   EXPECT_NE(Ok->Modifiers &
                 (1u << static_cast<unsigned>(HighlightingModifier::UserDefined)),
             0u);
-  // Expansions that disagree on one token, and a failed expansion, give no
-  // role: the token keeps its dependent-name highlighting.
-  for (llvm::StringRef Name : {"shared", "failed"}) {
-    const HighlightingToken *T = At(Name);
-    ASSERT_NE(T, nullptr) << Name.str();
-    EXPECT_EQ(T->Kind, HighlightingKind::Unknown) << Name.str();
-  }
+  // Expansions that disagree on one token give no role: the token keeps its
+  // dependent-name highlighting.
+  const HighlightingToken *Shared = At("shared");
+  ASSERT_NE(Shared, nullptr);
+  EXPECT_EQ(Shared->Kind, HighlightingKind::Unknown);
+  // A failed expansion that reported a located error still delivers its role,
+  // and the role replaces the dependent-name modifier.
+  const HighlightingToken *Failed = At("failed");
+  ASSERT_NE(Failed, nullptr);
+  EXPECT_EQ(Failed->Kind, HighlightingKind::Type);
+  EXPECT_EQ(Failed->Modifiers &
+                (1u << static_cast<unsigned>(HighlightingModifier::DependentName)),
+            0u);
   // The private remarks never reach the user.
   EXPECT_THAT(AST.getDiagnostics(),
               Not(Contains(::testing::Field(&Diag::Message,
                                             ::testing::HasSubstr("macro role")))));
+}
+
+TEST(SemanticHighlighting, MacroRoleFailedDisagrees) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+constexpr auto shared = @@{ $shared[[shared_name]] };
+__macro failed_as_type() {
+  (void)mx::__role(shared[0], mx::__semantic_token_kind::type);
+  (void)mx::__error(shared[0], "role failure");
+  return @@{ 0 };
+}
+__macro valid_as_variable() {
+  (void)mx::__role(shared[0], mx::__semantic_token_kind::variable);
+  return @@{ 0 };
+}
+int bad = failed_as_type!(); // error-ok
+static_assert(valid_as_variable!() == 0);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Tokens = getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  Range R = Test.range("shared");
+  const HighlightingToken *T = nullptr;
+  for (const auto &Token : Tokens)
+    if (Token.R == R)
+      T = &Token;
+  // One expansion says type, the other variable: no role, so the token keeps
+  // its AST kind.
+  ASSERT_NE(T, nullptr);
+  EXPECT_EQ(T->Kind, HighlightingKind::Unknown);
 }
 
 TEST(SemanticHighlighting, MacroRoleKinds) {

@@ -4,7 +4,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=greeting %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_ARG -Rmacro-role -Xclang -code-completion-at=%s:80:33 %s -o - 2>&1 | FileCheck %s --check-prefix=ARG
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_STRING -Rmacro-role -Xclang -code-completion-at=%s:84:31 %s -o - 2>&1 | FileCheck %s --check-prefix=STRING --allow-empty
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_NAMED -Rmacro-role -Xclang -code-completion-at=%s:88:42 %s -o - 2>&1 | FileCheck %s --check-prefix=NAMED
@@ -149,9 +149,9 @@ auto unfinished = format!("{} {}", cou);
 // AST: DeclRefExpr {{.*}} 'int' lvalue Var {{.*}} 'count'
 
 // The macro reports an error: the role it had set on the named argument is
-// not reported (today the roles of a failed expansion are dropped).
+// still reported, after the error.
 // FAILROLE: format.cpp:76:23: error: unmatched '{' in format string
-// FAILROLE-NOT: remark: macro role
+// FAILROLE: format.cpp:76:32: remark: macro role kind=2 modifiers=1 expansion=
 
 // Completing in an argument: the user's tokens are injected, so ordinary C++
 // completion offers the variable; the macro offers no candidate of its own,

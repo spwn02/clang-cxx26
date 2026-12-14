@@ -8,10 +8,13 @@ semantic-tokens must-contain 6:88:6:property:declaration
 semantic-tokens must-contain 6:109:14:property:declaration
 semantic-tokens must-contain 6:96:9:variable:globalScope
 semantic-tokens never-contain 6:96:9:property
-# An invocation with an error gets no roles (today): its keys stay uncoloured.
+# An invocation with an error still gets the roles it set before the error: its
+# keys are properties.
 semantic-tokens must-contain 8:6:3:variable:declaration,definition,globalScope
-semantic-tokens never-contain 8:19:3:property
-semantic-tokens never-contain 8:27:3:property
+semantic-tokens must-contain 8:19:3:property:declaration
+semantic-tokens must-contain 8:27:3:property:declaration
+semantic-tokens never-contain 8:19:3:unknown
+semantic-tokens never-contain 8:27:3:unknown
 # A key inside a preprocessor macro argument still gets its role, at the
 # spelled token.
 semantic-tokens must-contain 11:26:3:property:declaration

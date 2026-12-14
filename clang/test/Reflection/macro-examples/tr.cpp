@@ -4,7 +4,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=greeting_text %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_FIRST -Rmacro-role -Xclang -code-completion-at=%s:86:28 %s -o - 2>&1 | FileCheck %s --check-prefix=FIRST --implicit-check-not='label=items' --implicit-check-not='label=hello' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_NEXT -Rmacro-role -Xclang -code-completion-at=%s:90:32 %s -o - 2>&1 | FileCheck %s --check-prefix=NEXT --implicit-check-not='label=hello' --implicit-check-not='label=greeting' --implicit-check-not='label=cart' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_ARG -Rmacro-role -Xclang -code-completion-at=%s:95:52 %s -o - 2>&1 | FileCheck %s --check-prefix=ARG --implicit-check-not='macro completion' --implicit-check-not='error:'
@@ -139,9 +139,12 @@ auto in_arg = tr!<messages>(cart.items, count = cou);
 // AST: StringLiteral {{.*}} "Hello, {0}!"
 // AST: CXXFunctionalCastExpr {{.*}} 'std::string' functional cast to std::string
 
-// The macro reports an error: the roles it had set on the key are not
-// reported (today the roles of a failed expansion are dropped).
+// The macro reports an error: the roles it had set on the key are still
+// reported, after the error (the key is a key even when it is unknown).
 // FAILROLE: tr.cpp:82:29: error: unknown message key 'greeting.helo'; did you mean 'greeting.hello'?
+// FAILROLE: tr.cpp:82:29: remark: macro role kind=11 modifiers=0 expansion=
+// FAILROLE: tr.cpp:82:38: remark: macro role kind=11 modifiers=0 expansion=
+// FAILROLE: tr.cpp:82:44: remark: macro role kind=2 modifiers=0 expansion=
 
 // Completing at the first segment: the first segments of the catalog, as
 // values; no later segment and no error.

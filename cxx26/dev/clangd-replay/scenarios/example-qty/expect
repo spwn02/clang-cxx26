@@ -9,9 +9,10 @@ semantic-tokens must-contain 4:36:1:type
 semantic-tokens must-contain 4:37:1:operator
 semantic-tokens never-contain 3:30:2:variable
 semantic-tokens never-contain 4:36:1:variable
-# An invocation with an error gets no roles (today): its units stay unknown.
-semantic-tokens must-contain 8:31:2:unknown:dependentName
-semantic-tokens never-contain 8:31:2:type
+# An invocation with an error still gets the roles it set before the error: its
+# units are types, not names the editor cannot resolve.
+semantic-tokens must-contain 8:31:2:type
+semantic-tokens never-contain 8:31:2:unknown
 # Hover on a unit of a valid invocation shows the unit's documentation, though
 # another invocation in the file is wrong.
 hover-km must-contain variable `km`

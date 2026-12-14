@@ -8523,6 +8523,12 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
         Diag(IsLocated && PD.first.isInvalid() ? LParenLoc : PD.first,
              PD.second);
       }
+      // The body returned: its roles are still delivered, after the located
+      // diagnostics. Completion candidates of a failed expansion are not.
+      if (Result.isTokenSequence())
+        for (const PartialDiagnosticAt &PD : Notes)
+          if (PD.second.getDiagID() == diag::remark_macro_role)
+            Diag(PD.first, PD.second) << MacroRoleExpansionID;
       return true;
     }
     // A std::constexpr_error_str in the body is the macro explicitly

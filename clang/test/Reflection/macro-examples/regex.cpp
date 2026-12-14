@@ -5,7 +5,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --allow-empty
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=first_date %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE -Rmacro-role -Xclang -code-completion-at=%s:87:6 %s -o - 2>&1 | FileCheck %s --check-prefix=MEMBER
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_STRING -Rmacro-role -Xclang -code-completion-at=%s:92:48 %s -o - 2>&1 | FileCheck %s --check-prefix=STRING --allow-empty
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_PLAIN -Rmacro-role -Xclang -code-completion-at=%s:96:46 %s -o - 2>&1 | FileCheck %s --check-prefix=PLAIN --allow-empty
@@ -143,10 +143,9 @@ auto in_plain = regex!("(?<year>\\d{4})-(?<mo");
 // AST: DoReturnStmt
 // AST: InitListExpr {{.*}} 'regex_matcher'
 
-// The macro reports an error: no role is reported, as for a valid one (today the
-// roles of a failed expansion are dropped; regex! sets none).
+// The macro reports an error: no role is reported, as for a valid one (regex!
+// sets none).
 // FAILROLE: regex.cpp:81:22: error: duplicate group name 'y'
-// FAILROLE-NOT: remark: macro role
 
 // Completing after `m->` on the result: ordinary C++ completion of the
 // generated struct lists whole and the three groups; the macro offers no

@@ -4,7 +4,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=server_config %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE -Rmacro-role -Xclang -code-completion-at=%s:72:36 %s -o - 2>&1 | FileCheck %s --check-prefix=VALUE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_NESTED -Rmacro-role -Xclang -code-completion-at=%s:76:52 %s -o - 2>&1 | FileCheck %s --check-prefix=NESTED
 // RUN: %python %S/Inputs/gen_large.py json 300 > %t.cpp
@@ -131,11 +131,11 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 // AST: IntegerLiteral {{.*}}<col:25> 'int' 8080
 // AST: CXXBoolLiteralExpr {{.*}}json.cpp:57:37> 'bool' true
 
-// The macro reports an error: the key it had marked is not coloured (today
-// the roles it set are dropped with the failed expansion).
-// FAILROLE-NOT: remark: macro role
+// The macro reports an error: the keys it had marked are still coloured, the
+// roles are reported after the error.
 // FAILROLE: json.cpp:68:30: error: duplicate key "a"
-// FAILROLE-NOT: remark: macro role
+// FAILROLE: json.cpp:68:22: remark: macro role kind=6 modifiers=1 expansion=
+// FAILROLE: json.cpp:68:30: remark: macro role kind=6 modifiers=1 expansion=
 
 // Completing in a value: the user's tokens are injected, so ordinary C++
 // completion offers the variable; the macro offers no candidate of its own,

@@ -22,10 +22,10 @@ semantic-tokens must-contain 4:61:1:parameter
 semantic-tokens never-contain 4:61:1:macro
 semantic-tokens must-contain 4:67:1:parameter
 semantic-tokens never-contain 4:67:1:macro
-# An invocation with an error gets no roles (today): \frac stays a name the
-# editor cannot resolve.
-semantic-tokens must-contain 7:40:4:unknown:dependentName
-semantic-tokens never-contain 7:40:4:macro
+# An invocation with an error still gets the roles it set before the error:
+# \frac is a macro-kind command, not a name the editor cannot resolve.
+semantic-tokens must-contain 7:40:4:macro
+semantic-tokens never-contain 7:40:4:unknown
 # A command inside a preprocessor macro argument still gets its role, at the
 # spelled token.
 semantic-tokens must-contain 13:43:1:macro

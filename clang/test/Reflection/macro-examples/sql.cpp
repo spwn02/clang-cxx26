@@ -4,7 +4,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=first_query %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_SELECT -Rmacro-role -Xclang -code-completion-at=%s:99:38 -o - %s 2>&1 | FileCheck %s --check-prefix=SELECT --implicit-check-not='label=total' --implicit-check-not='label=id' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_QUALIFIED -Rmacro-role -Xclang -code-completion-at=%s:103:40 -o - %s 2>&1 | FileCheck %s --check-prefix=QUALIFIED --implicit-check-not='label=total' --implicit-check-not='label=id' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_TABLE -Rmacro-role -Xclang -code-completion-at=%s:107:46 -o - %s 2>&1 | FileCheck %s --check-prefix=TABLE --implicit-check-not='label=name' --implicit-check-not='label=WHERE' --implicit-check-not='error:'
@@ -224,11 +224,11 @@ auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 // AST: CXXFunctionalCastExpr {{.*}} '::sql_lib::lit< ::std::string_view>':'sql_lib::lit<std::string_view>'
 // AST: StringLiteral {{.*}}<col:98> 'const char[5]' lvalue "root"
 
-// The macro reports an error: today none of the roles it set survive (the
-// failed expansion drops them), so the invocation loses its colours. (The
-// query sets the role of SELECT before it fails; the check is over the whole
-// output, whichever side of the error the remarks would print on.)
+// The macro reports an error: the roles it set (SELECT and FROM) are still
+// reported, after the error; the table named by the error has none.
 // FAILROLE: sql.cpp:95:45: error: unknown table 'user'; did you mean 'users'?
+// FAILROLE: sql.cpp:95:28: remark: macro role kind=18 modifiers=0 expansion=
+// FAILROLE: sql.cpp:95:40: remark: macro role kind=18 modifiers=0 expansion=
 
 // Completing at the column of the select list or after `u.`: the columns of
 // the table named after the cursor (field, with the type), and no column of

@@ -17,9 +17,10 @@ semantic-tokens never-contain 4:23:5:keyword
 # An invocation inside a preprocessor macro argument still gets its roles.
 semantic-tokens must-contain 13:28:5:property
 semantic-tokens never-contain 13:28:5:keyword
-# An invocation with an error gets no roles (today): its tags stay unknown.
-semantic-tokens must-contain 5:24:2:unknown:dependentName
-semantic-tokens never-contain 5:24:2:class
+# An invocation with an error still gets the roles it set before the error: its
+# tags are classes, not names the editor cannot resolve.
+semantic-tokens must-contain 5:24:2:class
+semantic-tokens never-contain 5:24:2:unknown
 # Hover on a start tag shows the documentation of its anchor, though another
 # invocation in the file is wrong.
 hover-ul must-contain variable `ul`

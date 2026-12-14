@@ -30,5 +30,7 @@ int bad = failed_with_role!(failure_token); // expected-error {{failed expansion
 // ROLE: remark: macro role kind=13 modifiers=0 expansion=
 // ROLE: remark: macro role kind=19 modifiers=8192 expansion=
 // ROLE-COUNT-3: remark: macro role kind=21 modifiers=0 expansion=
+// ROLE: error: failed expansion
+// ROLE: remark: macro role kind=13 modifiers=0 expansion=
 // ROLE-NOT: remark: macro role
 // QUIET-NOT: macro role

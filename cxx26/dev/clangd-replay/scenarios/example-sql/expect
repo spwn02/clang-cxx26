@@ -18,12 +18,13 @@ semantic-tokens never-contain 5:40:3:unknown
 semantic-tokens never-contain 5:49:5:unknown
 # The value in braces keeps its C++ colour: a variable of the user's.
 semantic-tokens must-contain 5:75:7:variable:globalScope
-# An invocation with an error gets no roles (today): its keywords and names
-# stay names the editor cannot resolve.
-semantic-tokens must-contain 6:25:6:unknown:dependentName
-semantic-tokens must-contain 6:37:4:unknown:dependentName
-semantic-tokens never-contain 6:25:6:macro
-semantic-tokens never-contain 6:42:5:class
+# An invocation with an error still gets the roles it set before the error: its
+# keywords and table are coloured, not names the editor cannot resolve.
+semantic-tokens must-contain 6:25:6:macro
+semantic-tokens must-contain 6:37:4:macro
+semantic-tokens must-contain 6:42:5:class
+semantic-tokens never-contain 6:25:6:unknown
+semantic-tokens never-contain 6:37:4:unknown
 # An invocation inside a preprocessor macro argument still gets its roles.
 semantic-tokens must-contain 13:32:6:macro
 semantic-tokens must-contain 13:39:5:property

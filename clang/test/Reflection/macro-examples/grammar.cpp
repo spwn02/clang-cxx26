@@ -3,7 +3,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not="remark: macro role"
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=calc::factor %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not="remark: macro role"
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_LEADING -Rmacro-role -Xclang -code-completion-at=%s:66:14 -o - %s 2>&1 | FileCheck %s --check-prefix=LEADING --implicit-check-not="label=expr" --implicit-check-not="error:"
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_LATER -Rmacro-role -Xclang -code-completion-at=%s:74:28 -o - %s 2>&1 | FileCheck %s --check-prefix=LATER --implicit-check-not="error:"
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_NULLABLE -Rmacro-role -Xclang -code-completion-at=%s:78:35 -o - %s 2>&1 | FileCheck %s --check-prefix=NULLABLE --implicit-check-not="label=start" --implicit-check-not="error:"
@@ -134,9 +134,11 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 // AST: CXXMethodDecl {{.*}} parse_at 'bool (std::string_view, std::size_t &)'
 // AST: FriendDecl
 
-// The macro reports an error: it gives no role (today: roles set before an
-// error are dropped, the K2 "before" picture) and no declaration.
+// The macro reports an error: the roles set before it are still reported, after
+// the error. No declaration comes out of it.
 // FAILROLE: grammar.cpp:61:29: error: undefined rule 'trem'; did you mean 'term'?
+// FAILROLE: grammar.cpp:61:22: remark: macro role kind=8 modifiers=1 expansion=
+// FAILROLE: grammar.cpp:61:35: remark: macro role kind=8 modifiers=1 expansion=
 
 // Completing 'expr = te': the rules that would not make this use left
 // recursive. 'expr' itself is not offered, and the macro reports no error: 'te'

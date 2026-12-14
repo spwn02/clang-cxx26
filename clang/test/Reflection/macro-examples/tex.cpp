@@ -5,7 +5,7 @@
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=phi %s 2>&1 | FileCheck %s --check-prefix=AST
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=area %s 2>&1 | FileCheck %s --check-prefix=VARAST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='macro role'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_COMMAND -Rmacro-role -Xclang -code-completion-at=%s:78:43 %s -o - 2>&1 | FileCheck %s --check-prefix=COMMAND --implicit-check-not='documentation= [' --implicit-check-not=label=sin --implicit-check-not=COMPLETION: --implicit-check-not=error:
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_BARE -Rmacro-role -Xclang -code-completion-at=%s:82:38 %s -o - 2>&1 | FileCheck %s --check-prefix=BARE --implicit-check-not=label=sin --implicit-check-not=label=upsilon --implicit-check-not=COMPLETION: --implicit-check-not=error:
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_NESTED -Rmacro-role -Xclang -code-completion-at=%s:86:49 %s -o - 2>&1 | FileCheck %s --check-prefix=NESTED --implicit-check-not=label=sin --implicit-check-not='documentation= [' --implicit-check-not=COMPLETION: --implicit-check-not=error:
@@ -174,11 +174,13 @@ double variable(double alpha) { return tex!(2 + a ); }
 // VARAST: DeclRefExpr {{.*}}<col:51> 'double' lvalue ParmVar {{.*}} 'd' 'double'
 // VARAST-NOT: FloatingLiteral
 
-// The macro reports an error: no roles come out of it (today the roles it set
-// for '\frac' and '\sqrt' are dropped with the expansion, which is what a
-// wrong formula looks like in an editor: the commands lose their colours).
-// (No role anywhere in the output, before the error or after it.)
+// The macro reports an error: the roles it set for the commands before it
+// are still reported, after the error, so a wrong formula keeps its colours.
 // FAILROLE: tex.cpp:{{[0-9]+}}:41: error: division by zero
+// FAILROLE: tex.cpp:74:22: remark: macro role kind=18 modifiers=0 expansion=
+// FAILROLE: tex.cpp:74:23: remark: macro role kind=18 modifiers=0 expansion=
+// FAILROLE: tex.cpp:74:32: remark: macro role kind=18 modifiers=0 expansion=
+// FAILROLE: tex.cpp:74:33: remark: macro role kind=18 modifiers=0 expansion=
 
 // Completing '\fr': every command, as a keyword (6) with its form as detail
 // and a sentence as documentation, then every Greek letter. No other

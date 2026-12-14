@@ -4,7 +4,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=page %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_TAG -Rmacro-role -Xclang -code-completion-at=%s:79:23 %s -o - 2>&1 | FileCheck %s --check-prefix=TAG --implicit-check-not='label=href' --implicit-check-not='reported an error' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_ATTR -Rmacro-role -Xclang -code-completion-at=%s:83:26 %s -o - 2>&1 | FileCheck %s --check-prefix=ATTR --implicit-check-not='label=src' --implicit-check-not='reported an error' --implicit-check-not='error:'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_END -Rmacro-role -Xclang -code-completion-at=%s:87:27 %s -o - 2>&1 | FileCheck %s --check-prefix=END --implicit-check-not='label=li' --implicit-check-not='label=div' --implicit-check-not='reported an error' --implicit-check-not='error:'
@@ -238,11 +238,18 @@ auto paren = html!(<a );
 // AST: CXXFunctionalCastExpr {{.*}} functional cast to ::std::string
 // AST: CXXConstructExpr {{.*}} 'void (std::string &&) noexcept'
 
-// The macro reports an error: today none of the roles it set survive (the
-// failed expansion drops them), so the invocation loses its colours.
-// FAILROLE-NOT: remark: macro role
+// The macro reports an error: the roles it set before it are still reported,
+// after the error, so the invocation keeps its colours (the end tag is a tag).
 // FAILROLE: html.cpp:75:41: error: end tag </ol> does not match <ul>
-// FAILROLE-NOT: remark: macro role
+// FAILROLE: html.cpp:75:21: remark: macro role kind=21 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:22: remark: macro role kind=8 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:25: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:30: remark: macro role kind=20 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:38: remark: macro role kind=21 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:39: remark: macro role kind=21 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:40: remark: macro role kind=21 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:41: remark: macro role kind=8 modifiers=0 expansion=
+// FAILROLE: html.cpp:75:43: remark: macro role kind=21 modifiers=0 expansion=
 
 // Completing '<d': every tag is a class_ (3) candidate with the doc, and no
 // attribute (href is only offered inside a start tag); the unfinished input

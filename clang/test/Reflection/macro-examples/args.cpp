@@ -3,7 +3,7 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -Wmacro-located-diagnostics -ferror-limit=0 -DCASE_DIAG %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not="remark: macro role"
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=cli::options %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not="remark: macro role"
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_COMPLETE -Rmacro-role -Xclang -code-completion-at=%s:108:17 -o - %s 2>&1 | FileCheck %s --check-prefix=COMPLETE --implicit-check-not="error:" --implicit-check-not="remark: macro completion"
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -I %S/Inputs/lyra-stub -fsyntax-only -DCASE_COMPLETE_NOHELP -Rmacro-role -Xclang -code-completion-at=%s:116:20 -o - %s 2>&1 | FileCheck %s --check-prefix=NOHELP --implicit-check-not="error:" --implicit-check-not="remark: macro completion"
 // RUN: %python %S/Inputs/gen_large.py args 50 > %t.cpp
@@ -211,9 +211,17 @@ args!(nohelp {
 // AST: FieldDecl {{.*}}args.h:{{[0-9]+:[0-9]+}}, col:{{[0-9]+}}> line:{{[0-9]+:[0-9]+}} referenced dry_run 'bool'
 // AST: FieldDecl {{.*}}args.cpp:70:4 referenced input 'std::string'
 
-// The macro reports an error: it gives no role (today: roles set before an
-// error are dropped, the K2 "before" picture) and no declaration.
+// The macro reports an error: the roles set before it are still reported, after
+// the error. No declaration comes out of it.
 // FAILROLE: args.cpp:103:32: error: duplicate flag '-v'
+// FAILROLE: args.cpp:103:13: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:14: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:16: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:18: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:31: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:32: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:34: remark: macro role kind=6 modifiers=0 expansion=
+// FAILROLE: args.cpp:103:36: remark: macro role kind=6 modifiers=0 expansion=
 
 // Completing the type: the compiler's own candidates, such as 'int'; the
 // macro offers none and reports no error (--implicit-check-not).

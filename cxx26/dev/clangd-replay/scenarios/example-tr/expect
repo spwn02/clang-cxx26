@@ -10,10 +10,10 @@ semantic-tokens must-contain 11:45:5:parameter:
 semantic-tokens never-contain 4:25:8:unknown
 semantic-tokens never-contain 4:41:4:unknown
 semantic-tokens never-contain 11:33:4:unknown
-# An invocation with an error gets no roles (today): its key stays a name the
-# editor cannot resolve.
-semantic-tokens must-contain 5:30:8:unknown:dependentName
-semantic-tokens never-contain 5:30:8:enumMember
+# An invocation with an error still gets the roles it set before the error: its
+# key is an enum member, not a name the editor cannot resolve.
+semantic-tokens must-contain 5:30:8:enumMember
+semantic-tokens never-contain 5:30:8:unknown
 # The missing argument is reported at the whole key, with its fix; the valid
 # lines (plain, and inside a preprocessor macro argument) are silent.
 diagnostics must-contain 1:5:30-44:Missing argument 'name' for 'greeting.hello' (fix available)

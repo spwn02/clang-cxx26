@@ -1383,9 +1383,13 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
                             Entry.first});
       continue;
     }
+    // A token the AST left Unknown (a dependent name of a broken expansion)
+    // has no modifiers worth keeping: the role's modifiers replace them.
+    const uint32_t Merged = Existing->Kind == HighlightingKind::Unknown
+                                ? RoleModifiers
+                                : Existing->Modifiers | RoleModifiers;
     Existing->Kind = *Kind;
-    Existing->Modifiers =
-        Filter.maskModifiers(Existing->Modifiers | RoleModifiers);
+    Existing->Modifiers = Filter.maskModifiers(Merged);
   }
   llvm::sort(Result);
   return Result;

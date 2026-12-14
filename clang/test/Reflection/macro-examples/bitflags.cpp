@@ -4,8 +4,8 @@
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=permissions %s 2>&1 | FileCheck %s --check-prefix=AST
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=permissions::read %s 2>&1 | FileCheck %s --check-prefix=CONST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL_MACRO -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILMACRO
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL_MACRO -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILMACRO --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE -Rmacro-role -Xclang -code-completion-at=%s:58:75 %s -o - 2>&1 | FileCheck %s --check-prefix=COMPLETE
 // RUN: %python %S/Inputs/gen_large.py bitflags 64 > %t.cpp
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wall -Wextra -Werror %t.cpp
@@ -111,17 +111,15 @@ bitflags!(partial : std::uint8_t { read = 1 << 0, write = 1 << 1, all = re });
 // CONST: VarDecl {{.*}}bitflags.cpp:40:40 {{.*}}read 'const permissions' inline constexpr
 
 // A static_assert that fails in the expansion does not take the roles away:
-// the macro itself succeeded. (Today a role survives only an expansion that
-// is accepted or whose failure is a later diagnostic, not the macro's own.)
+// the macro itself succeeded.
 // FAILROLE: bitflags.cpp:49:36: remark: macro role kind=11 modifiers=17
 // FAILROLE: bitflags.cpp:49:47: remark: macro role kind=11 modifiers=17
 // FAILROLE: bitflags.cpp:49:53: error: static assertion failed{{.*}}flag value does not fit
 
-// A macro that reports an error drops the roles it set before: no flag
-// highlighting, though the names before the error were fine.
-// FAILMACRO-NOT: remark: macro role
+// A macro that reports an error still delivers the roles it set before it,
+// after the error: the names before it keep their highlighting.
 // FAILMACRO: bitflags.cpp:54:47: error: duplicate flag 'read'
-// FAILMACRO-NOT: remark: macro role
+// FAILMACRO: bitflags.cpp:54:37: remark: macro role kind=11 modifiers=17 expansion=
 
 // Completing 'all = re': the C++ completion of the value runs (it finds the
 // earlier flag 'read'), no macro candidate appears, and the macro reports no

@@ -3,8 +3,8 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=gravity %s 2>&1 | FileCheck %s --check-prefix=AST
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL_AFTER_ROLES -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE2
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL_AFTER_ROLES -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE2 --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_AFTER -Rmacro-role -Xclang -code-completion-at=%s:60:28 %s -o - 2>&1 | FileCheck %s --check-prefix=AFTER --implicit-check-not=kind=6 --implicit-check-not=COMPLETION:
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_COMPLETE_PREFIX -Rmacro-role -Xclang -code-completion-at=%s:64:29 %s -o - 2>&1 | FileCheck %s --check-prefix=PREFIX --implicit-check-not=kind=6 --implicit-check-not=COMPLETION:
 // RUN: %python %S/Inputs/gen_large.py qty 200 > %t.cpp
@@ -124,15 +124,14 @@ auto after_prefix = qty!(3 k);
 // AST: InitListExpr {{.*}}:'units::quantity<units::dim<1, 0, -2>>'
 // AST: value: Float 9.810000e+00
 
-// The macro reports an error: no roles come out of it (today the roles it set
-// are dropped with the expansion, which is what a failed unit lookup looks
-// like in an editor: the invocation loses its colours).
-// FAILROLE-NOT: remark: macro role
+// The macro reports an error: a failed unit lookup sets no role before it, so
+// none is reported; a mixed-dimension sum sets its roles first and they are
+// reported, after the error.
 // FAILROLE: qty.cpp:51:22: error: unknown unit 'mtr'; did you mean 'm'?
-// FAILROLE-NOT: remark: macro role
-// FAILROLE2-NOT: remark: macro role
 // FAILROLE2: qty.cpp:56:25: error: cannot add length and time
-// FAILROLE2-NOT: remark: macro role
+// FAILROLE2: qty.cpp:56:22: remark: macro role kind=13 modifiers=0 expansion=
+// FAILROLE2: qty.cpp:56:25: remark: macro role kind=20 modifiers=0 expansion=
+// FAILROLE2: qty.cpp:56:29: remark: macro role kind=13 modifiers=0 expansion=
 
 // Completing after 'qty!(3 ' offers every unit, as a value (7) with the name
 // as detail and the doc as documentation, and nothing else: no keyword (6)

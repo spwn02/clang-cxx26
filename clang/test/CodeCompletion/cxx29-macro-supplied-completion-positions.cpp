@@ -64,12 +64,13 @@ struct FailedHolder {
 // DECL-FAIL-NOT: did not produce a token sequence
 // DECL-FAIL: declaration located failure
 // DECL-FAIL-NOT: did not produce a token sequence
-// DECL-FAIL-NOT: macro role kind=0
+// DECL-FAIL: remark: macro role kind=0
 // DECL-FAIL-NOT: macro completion kind=0 label=hx_decl_leak
-// MEM-FAIL-NOT: macro role kind=0
 // MEM-FAIL-NOT: macro completion kind=0 label=hx_mem_leak
 // MEM-FAIL-NOT: did not produce a token sequence
+// MEM-FAIL: declaration located failure
+// MEM-FAIL: remark: macro role kind=0
 // MEM-FAIL: initializer located failure
 // MEM-FAIL-NOT: did not produce a token sequence
-// MEM-FAIL-NOT: macro role kind=0
+// MEM-FAIL: remark: macro role kind=0
 // MEM-FAIL-NOT: macro completion kind=0 label=hx_mem_leak
