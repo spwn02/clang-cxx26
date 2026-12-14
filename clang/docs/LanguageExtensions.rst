@@ -1930,19 +1930,25 @@ the body reported a located error with ``__error`` and still returned a token se
 or that only calls ``std::constexpr_error_str``, uses no recovery, and neither does a body that reported no located
 error. Expression, declaration and statement invocations (``name!(...)``) then parse the recovery in place of the
 failed expansion; member, operator and mem-initializer invocations, and declaration or statement invocations expanded
-at template instantiation, ignore it. Diagnostics from parsing the recovery are reported as usual, with an "in
-expansion of" note for an expression invocation. The located errors have already been reported, so the program stays
-ill-formed. In expression position the result is a recovery expression around the parsed recovery, whose names are
-resolved and can be highlighted and hovered. A recovery of a type gives it that type and value category: the
-enclosing expression is checked against the type (not the recovered value), so a macro should recover with the type
-its expansion would have; a mismatch is reported. A recovery of no fixed type (a ``void`` expression, an overload set
-or a bound member function) gives an untyped recovery expression: nothing that uses it is checked, including a
-requirement of a concept. A typed recovery is checked there as in any expression: a ``std::string`` recovery in
-``requires name!(...)`` reports that an atomic constraint must be of type ``bool``. A variable declared ``auto`` from
-either is invalid. A statement that clang drops from the AST when its expression contains errors takes the recovery's
-names with it, so they are not highlighted: a range-based ``for`` whose range expression is an untyped recovery, and a
-``return`` of one in a lambda whose return type is deduced. In an expression statement, a variable initializer or a
-``for`` body the names are kept.
+at template instantiation, ignore it. Diagnostics from parsing the recovery are reported as usual; for an expression
+invocation, an "in expansion of" note follows them when the parsed recovery expression itself contains an error (an
+error inside a statement of a do-expression does not count). The located errors have already been reported, so the
+program stays ill-formed. In expression position the result is a recovery expression around the parsed recovery, whose
+names are resolved and can be highlighted and hovered. A recovery that does not parse as a whole is dropped, as if there
+were none (its own diagnostics are still reported). Keep each hole a separate statement, for example in a do-expression
+(``do { (void)(hole1); (void)(hole2); do_return T(); }``), because a comma expression with one invalid operand keeps
+none of them. A recovery of a type gives it that type and value category: the enclosing expression is checked against
+the type (not the recovered value), so a macro should recover with the type its expansion would have; a mismatch is
+reported. A recovery of no fixed type (a ``void`` expression, an overload set or a bound member function) gives an
+untyped recovery expression: it is not type-checked, so nothing that uses it reports an error. A constraint that
+contains one is still unsatisfied, as is any constraint that contains an error: a concept defined by it, or by a
+``requires`` expression whose requirement uses it, is not satisfied, and a ``static_assert`` of that concept fails with
+the note that the constraint depends on a previously diagnosed expression. A typed recovery is checked in a constraint
+as in any expression: a ``std::string`` recovery in ``requires name!(...)`` reports that an atomic constraint must be of
+type ``bool``. A variable declared ``auto`` from either is invalid. A statement that clang drops from the AST when its
+expression contains errors takes the recovery's names with it, so they are not highlighted: a range-based ``for`` whose
+range expression is an untyped recovery, and a ``return`` of one in a lambda whose return type is deduced. In an
+expression statement, a variable initializer or a ``for`` body the names are kept.
 
 The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``

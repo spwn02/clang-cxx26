@@ -12,3 +12,4 @@ auto in_hole = html!(<p>{ na }</p>);
 #define ID(x) (x)
 auto wrapped = ID(html!(<p class="w">"x"</p>));
 auto broken_hole = html!(<ul>{ name }</ol>);
+auto good_and_bad = html!(<ul>{ name }{ zz_missing }</ol>);

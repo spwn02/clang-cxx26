@@ -362,9 +362,10 @@ public:
   // The recovery of a failed invocation, after read() reported an error: the
   // expansion of the rules defined in the input (a duplicate's first
   // definition). read() stops at the first stage that reports an error; the
-  // stages the code needs run here, reporting nothing. A use of an undefined
-  // rule is a std::monostate that matches nothing; a rule whose expression does
-  // not parse has a std::monostate value and matches nothing.
+  // stages the code needs run here and report no diagnostic. The rule bodies
+  // still set their roles: each is read once, in read() or here. A use of an
+  // undefined rule is a std::monostate that matches nothing; a rule whose
+  // expression does not parse has a std::monostate value and matches nothing.
   consteval token_sequence recovery() {
     quiet_ = true;
     if (!bodies_read_)
@@ -578,8 +579,7 @@ private:
         return none;
       }
       ++pos_;
-      if (!quiet_)
-        (void)mx::__role(t_[i], mx::__semantic_token_kind::string);
+      (void)mx::__role(t_[i], mx::__semantic_token_kind::string);
       node n{kind::literal};
       n.at = i;
       return add(std::move(n));
@@ -621,8 +621,7 @@ private:
       error(open, "expected ']'");
       return none;
     }
-    if (!quiet_)
-      (void)mx::__role(t_[open], t_[pos_], mx::__semantic_token_kind::regexp);
+    (void)mx::__role(t_[open], t_[pos_], mx::__semantic_token_kind::regexp);
     ++pos_;
     if (n.items.empty()) {
       error(open, "a character class needs at least one character");

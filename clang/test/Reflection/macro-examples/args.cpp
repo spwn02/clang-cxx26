@@ -26,7 +26,7 @@
 // A flag given twice, short or long (the same flag in one entry too), with a
 // note at the first use; a dashed flag's note is at its first word.
 args!(dup_short { -v --verbose "a"; -v --version "b"; }); // expected-error {{duplicate flag '-v'}} expected-note {{first used here}}
-args!(dup_long { --count <N: int> "a"; --count <M: int> "b"; }); // expected-error {{duplicate flag '--count'}} expected-note {{first used here}}
+args!(dup_long { --count <N: int> "a"; --count <M: long> "b"; }); // expected-error {{duplicate flag '--count'}} expected-note {{first used here}}
 args!(dup_dashed { --dry-run "a"; --dry-run "b"; }); // expected-error {{duplicate flag '--dry-run'}} expected-note {{first used here}}
 args!(dup_same_entry { --all -a --all "a"; }); // expected-error {{duplicate flag '--all'}} expected-note {{first used here}}
 

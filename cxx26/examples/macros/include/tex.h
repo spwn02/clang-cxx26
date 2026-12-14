@@ -204,20 +204,21 @@ public:
 
   consteval bool failed() const { return failed_; }
 
-  // The recovery of a failed invocation: every variable the user wrote as a
-  // token of its own (a letter, or a Greek command), each once and in order,
-  // then the type the expansion has. (The parse stops at its first error, so
-  // the lexemes are read, not the parse.)
+  // The recovery of a failed invocation: a do expression with every variable
+  // the user wrote as a token of its own (a letter, or a Greek command), each
+  // once and in order and each a statement of its own (an undeclared one drops
+  // only its own statement), that yields the type the expansion has. (The
+  // parse stops at its first error, so the lexemes are read, not the parse.)
   consteval token_sequence recovery() const {
     token_sequence variables;
     for (std::size_t i = 0; i < count_; ++i) {
       const lexeme& l = lex_[i];
       if (l.k == lex::letter && sp_[l.first].size() == 1)
-        variables += ^^{ (void)(\(l.tok)), };
+        variables += ^^{ (void)(\(l.tok)); };
       else if (l.k == lex::command && is_greek(l.text))
-        variables += ^^{ (void)(\(l.tok)), };
+        variables += ^^{ (void)(\(l.tok)); };
     }
-    return ^^{ (\(variables) 0.0) };
+    return ^^{ do { \(variables) do_return 0.0; } };
   }
 
 private:

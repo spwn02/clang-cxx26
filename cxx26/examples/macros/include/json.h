@@ -263,14 +263,14 @@ public:
   consteval const token_sequence& aliases() const { return aliases_; }
   consteval const token_sequence& structs() const { return structs_; }
 
-  // The recovery of a failed invocation: every value expression, nested ones
-  // included, each once and in order, with no type of its own (the result
-  // type of json! is not fixed, and a guess would be checked against).
+  // The recovery of a failed invocation: a void do expression with every
+  // value expression, nested ones included, each once and in order and each a
+  // statement of its own (a value with an error drops only its own
+  // statement). It has no type of its own: the result type of json! is not
+  // fixed, and a guess would be checked against.
   consteval token_sequence recovery() const {
     const token_sequence values = values_;
-    if (values.empty())
-      return ^^{ ((void)0) };
-    return ^^{ (\(values)) };
+    return ^^{ do { \(values) } };
   }
 
 private:
@@ -282,7 +282,7 @@ private:
   std::string punct_; // the character of a one-character token, else 0
   token_sequence aliases_; // the type of each expression value
   token_sequence structs_; // the struct declarations, nested ones first
-  token_sequence values_;  // (void)(<value>) for each expression value, in order, comma-separated
+  token_sequence values_;  // (void)(<value>); for each expression value, in order
   std::size_t expressions_ = 0;
   std::size_t objects_ = 0;
   bool failed_ = false;
@@ -399,9 +399,7 @@ private:
     const token_sequence expression = ts_.subseq(i, end - i);
     const token alias = std::meta::id("json_type_", expressions_++);
     aliases_ += ^^{ using \(alias) = ::std::decay_t<decltype((\(expression)))>; };
-    if (!values_.empty())
-      values_ += ^^{ , };
-    values_ += ^^{ (void)(\(expression)) };
+    values_ += ^^{ (void)(\(expression)); };
     return {^^{ \(alias) }, ^^{ (\(expression)) }};
   }
 

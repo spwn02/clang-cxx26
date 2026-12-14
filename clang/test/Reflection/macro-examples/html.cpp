@@ -100,12 +100,22 @@ auto paren = html!(<a );
 
 #elif defined(CASE_RECOVER)
 
-std::string recovered = html!(<ul class="a">{ item_count }</ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'item_count'}} expected-note {{in expansion of expression macro 'html'}}
-// Each hole once, in source order; the recovery is a std::string, so a use of it is checked and fine.
-std::string two_holes = html!(<p>{ first }<a href={ second }>"x"</b>); // expected-error {{end tag </b> does not match <a>}} expected-note {{element opened here}} expected-error {{element <p> is not closed}} expected-error {{use of undeclared identifier 'first'}} expected-error {{use of undeclared identifier 'second'}} expected-note {{in expansion of expression macro 'html'}}
-// An error with no hole recovers std::string(): nothing else is reported.
+// The recovery is do { (void)(h1); ... (void)(hn); do_return ::std::string(); }:
+// it parses, so the invocation reports no "in expansion of" note.
+std::string recovered = html!(<ul class="a">{ item_count }</ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'item_count'}}
+// Each hole once, in source order.
+std::string two_holes = html!(<p>{ first }<a href={ second }>"x"</b>); // expected-error {{end tag </b> does not match <a>}} expected-note {{element opened here}} expected-error {{element <p> is not closed}} expected-error {{use of undeclared identifier 'first'}} expected-error {{use of undeclared identifier 'second'}}
+// An error with no hole recovers do { do_return ::std::string(); }: nothing else is reported.
 std::string no_hole = html!(<ul></ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}}
-unsigned size_of_recovery() { return no_hole.size(); }
+// The recovery is a std::string, so a use of it is checked against that type.
+auto recovered_member = html!(<ul></ol>).no_such_member; // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{no member named 'no_such_member' in 'std::string'}}
+// A hole with an error drops only its own statement: the good holes beside it,
+// one with a comma inside, are still parsed (the RECAST lines below).
+std::string good_and_bad = html!(<ul>{ name }{ zz_missing }{ name.substr(0, 1) }</ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'zz_missing'}}
+// In a function template the recovery parses at the definition, and the
+// instantiation reports nothing more (no consteval-only value).
+template <class T> std::string in_template(T t) { return html!(<ul>{ t }{ zz_missing_in_template }</ol>); } // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'zz_missing_in_template'}}
+std::string instantiated = in_template(1);
 
 #endif
 
@@ -290,3 +300,18 @@ unsigned size_of_recovery() { return no_hole.size(); }
 // PAREN: remark: macro completion kind=2 label=class insert=class detail=global attribute
 // PAREN: remark: macro completion kind=2 label=href insert=href detail=attribute
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -ast-dump -Xclang -ast-dump-filter=good_and_bad %s 2>/dev/null | FileCheck %s --check-prefix=RECAST
+
+// A hole with an error drops only its own statement of the recovery: the
+// recovery keeps the type std::string, and the good holes beside the bad one
+// (name, and name.substr(0, 1) with its comma) are parsed under it.
+// RECAST: VarDecl {{.*}} good_and_bad 'std::string'
+// RECAST: RecoveryExpr {{.*}}'std::string' contains-errors
+// RECAST-NEXT: CXXBindTemporaryExpr
+// RECAST-NEXT: DoExpr {{.*}}'std::string'
+// RECAST: DeclRefExpr {{.*}}html.cpp:114:40> 'std::string' lvalue Var {{.*}} 'name'
+// RECAST: CXXBindTemporaryExpr {{.*}}html.cpp:114:62, col:78> 'std::string'
+// RECAST-NEXT: CXXMemberCallExpr {{.*}} 'std::string'
+// RECAST-NEXT: MemberExpr {{.*}} .substr
+// RECAST: DeclRefExpr {{.*}}<col:62> 'std::string' lvalue Var {{.*}} 'name'
+// RECAST: DoReturnStmt

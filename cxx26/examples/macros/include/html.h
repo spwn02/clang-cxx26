@@ -335,14 +335,14 @@ public:
 
   consteval bool failed() const { return failed_; }
 
-  // The recovery of a failed invocation: the holes, each once and in order,
-  // then the type the expansion has. (Clang parses it, so the holes are
-  // highlighted and their own errors reported.)
+  // The recovery of a failed invocation: a do expression with the holes,
+  // each once and in order and each a statement of its own, that yields the
+  // type the expansion has. (Clang parses it, so the holes are highlighted and
+  // their own errors reported. A hole with an error drops only its own
+  // statement; in one comma expression it would drop every hole.)
   consteval token_sequence recovery() const {
     const token_sequence holes = holes_;
-    if (holes.empty())
-      return ^^{ (::std::string()) };
-    return ^^{ (\(holes), ::std::string()) };
+    return ^^{ do { \(holes) do_return ::std::string(); } };
   }
 
   consteval bool completing() const { return cursor_ < n_; }
@@ -373,7 +373,7 @@ private:
   std::size_t seen_count_ = 0;          // (a start tag with more has the duplicates of the first 16 reported)
   token_sequence run_;               // string literals of the markup not yet appended
   token_sequence body_;              // the appends, in order
-  token_sequence holes_;             // (void)(<hole>) for each hole, in order, comma-separated
+  token_sequence holes_;             // (void)(<hole>); for each hole, in order
   token_sequence anchors_;           // (void)html_lib::tag::<name>; for each start tag
   bool closed_by_joined_ = false; // the start tag ended in the '>' of a '=>'
   bool failed_ = false;
@@ -499,9 +499,7 @@ private:
       flush();
       const token out = out_;
       body_ += ^^{ ::html_lib::append_escaped(\(out), (\(expression))); };
-      if (!holes_.empty())
-        holes_ += ^^{ , };
-      holes_ += ^^{ (void)(\(expression)) };
+      holes_ += ^^{ (void)(\(expression)); };
     }
     return close + 1;
   }

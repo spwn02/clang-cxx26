@@ -42,8 +42,10 @@ unixODBC `<sql.h>`. With `-I cxx26/examples/macros/include`, `#include <regex.h>
 `mx::__error` and never while completing. Clang then parses the recovery in place of the failed expansion, so the code
 after the invocation keeps its names and the real errors inside it are reported.
 
-- `html!` recovers `((void)(holes)..., std::string())`, `tex!` `((void)(vars)..., 0.0)` and `json!`
-  `((void)(values)...)`, which has no fixed type.
+- `html!` recovers `do { (void)(hole); ... do_return ::std::string(); }`, `tex!`
+  `do { (void)(var); ... do_return 0.0; }` and `json!` `do { (void)(value); ... }`, which is `void` and has no fixed
+  type. Each hole, variable or value is a statement of its own, so one with an error drops only itself: in a comma
+  expression, an operand with an error would drop the whole recovery.
 - `bitflags!`, `grammar!` and `args!` recover the declarations of the entries without an error. A duplicate keeps its
   first definition. An entry that names a dropped entry in its value, type or default is dropped too, transitively.
   A grammar rule that did not parse becomes a stub, and a reference to an undefined rule becomes a `std::monostate`

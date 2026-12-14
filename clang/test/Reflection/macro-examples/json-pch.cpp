@@ -17,7 +17,7 @@ inline auto config() { return json!({"port": 8080}); }
 #include <json.h>
 #endif
 
-auto dup = json!({"a": 1, "a": prot}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'prot'}} expected-note {{in expansion of expression macro 'json'}}
+auto dup = json!({"a": 1, "a": prot}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'prot'}}
 
 #ifndef NOPCH
 int port() { return config().port; }

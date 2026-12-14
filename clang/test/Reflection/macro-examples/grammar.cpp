@@ -56,10 +56,10 @@ calc::term sum;
 auto parsed = calc::parse_expr("1+2");
 
 #elif defined(CASE_FAIL)
-
-// The macro reports an error.
+// The macro reports an error: after it read the rule bodies (an undefined
+// rule), and before (a duplicate rule, found while the rules are sliced).
 grammar!(undefined { expr = trem; term = "x"; });
-
+grammar!(dup { expr = "x" ['a'-'z']; expr = "y"; });
 #elif defined(CASE_COMPLETE_LEADING)
 
 grammar!(calc {
@@ -172,12 +172,22 @@ static_assert(std::is_same_v<decltype(ring::c::value), std::tuple<std::unique_pt
 // AST: CXXMethodDecl {{.*}} parse_at 'bool (std::string_view, std::size_t &)'
 // AST: FriendDecl
 
-// The macro reports an error: the roles set before it are still reported, after
-// the error. (The declarations come from its recovery, which sets no role.)
+// The macro reports an error: the roles it set are still reported, after the
+// error. The declarations come from its recovery, which reads the rule bodies
+// read() did not reach (after a duplicate rule), and these set their roles:
+// the literal is a string (23) and the class a regexp (26), each token of it.
 // FAILROLE: grammar.cpp:61:29: error: undefined rule 'trem'; did you mean 'term'?
 // FAILROLE: grammar.cpp:61:22: remark: macro role kind=8 modifiers=1 expansion=
 // FAILROLE: grammar.cpp:61:35: remark: macro role kind=8 modifiers=1 expansion=
 // FAILROLE: grammar.cpp:61:42: remark: macro role kind=23 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:38: error: duplicate rule 'expr'
+// FAILROLE: grammar.cpp:62:16: remark: macro role kind=8 modifiers=1 expansion=
+// FAILROLE: grammar.cpp:62:23: remark: macro role kind=23 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:27: remark: macro role kind=26 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:28: remark: macro role kind=26 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:31: remark: macro role kind=26 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:32: remark: macro role kind=26 modifiers=0 expansion=
+// FAILROLE: grammar.cpp:62:35: remark: macro role kind=26 modifiers=0 expansion=
 
 // Completing 'expr = te': the rules that would not make this use left
 // recursive. 'expr' itself is not offered, and the macro reports no error: 'te'

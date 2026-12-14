@@ -77,13 +77,24 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 
 #elif defined(CASE_RECOVER)
 
-auto cfg = json!({"a": 1, "a": prot}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'prot'}} expected-note {{in expansion of expression macro 'json'}}
+// The recovery is do { (void)(v1); ... (void)(vn); }: it parses, so the
+// invocation reports no "in expansion of" note.
+auto cfg = json!({"a": 1, "a": prot}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'prot'}}
 // Every value expression, nested ones included, each once and in source order.
-auto nested = json!({"k": one, "k": [two, {"d": three}], "e": four}); // expected-error {{duplicate key "k"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'one'}} expected-error {{use of undeclared identifier 'two'}} expected-error {{use of undeclared identifier 'three'}} expected-error {{use of undeclared identifier 'four'}} expected-note {{in expansion of expression macro 'json'}}
-// With no value expression the recovery is ((void)0): nothing else is reported.
+auto nested = json!({"k": one, "k": [two, {"d": three}], "e": four}); // expected-error {{duplicate key "k"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'one'}} expected-error {{use of undeclared identifier 'two'}} expected-error {{use of undeclared identifier 'three'}} expected-error {{use of undeclared identifier 'four'}}
+// With no value expression the recovery is do { }: nothing else is reported.
 auto bare = json!({"a": 1, "a": 2}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}}
 // The result type is not fixed: the recovery is untyped, so nothing that uses it is checked.
 int not_a_guess = json!({"a": 1, "a": 2}).member; // expected-error {{duplicate key "a"}} expected-note {{first defined here}}
+int known = 1;
+int add(int a, int b) { return a + b; }
+// In a function template the recovery parses at the definition, and the
+// instantiation reports nothing more (no consteval-only value).
+template <class T> int in_template() { return json!({"a": known, "a": zz_missing_in_template}); } // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'zz_missing_in_template'}}
+int instantiated = in_template<int>();
+// A value with an error drops only its own statement: the good values beside
+// it, one with a comma inside, are still parsed (the RECAST lines below).
+auto good_and_bad = json!({"a": known, "a": zz_missing, "b": [add(known, 2)]}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'zz_missing'}}
 
 #endif
 
@@ -184,3 +195,16 @@ int not_a_guess = json!({"a": 1, "a": 2}).member; // expected-error {{duplicate 
 // NESTED-NOT: error:
 // NESTED: COMPLETION: cert_path : [#std::string#]cert_path
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -ast-dump -Xclang -ast-dump-filter=good_and_bad %s 2>/dev/null | FileCheck %s --check-prefix=RECAST
+
+// A value with an error drops only its own statement of the recovery: the
+// recovery is an untyped void do expression, and the good values beside the
+// bad one (known, and add(known, 2) with its comma, nested in an array) are
+// parsed under it.
+// RECAST: VarDecl {{.*}} good_and_bad 'auto'
+// RECAST: RecoveryExpr {{.*}} '<dependent type>' contains-errors
+// RECAST-NEXT: DoExpr {{.*}} 'void'
+// RECAST: DeclRefExpr {{.*}}json.cpp:97:33> 'int' lvalue Var {{.*}} 'known'
+// RECAST: CallExpr {{.*}}json.cpp:97:63, col:75> 'int'
+// RECAST: DeclRefExpr {{.*}} 'add'
+// RECAST: DeclRefExpr {{.*}}col:67> 'int' lvalue Var {{.*}} 'known'

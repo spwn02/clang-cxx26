@@ -29,7 +29,7 @@ auto root_argument = tex!(\sqrt 4); // expected-error {{\sqrt expects 1 argument
 auto dangling = tex!(1 +); // expected-error {{expected an operand after '+'}}
 auto dangling_cdot = tex!(2 \cdot); // expected-error {{expected an operand after '\cdot'}}
 auto operator_after_operator = tex!(1 + \times 2); // expected-error {{expected an operand after '+'}}
-auto exponent = tex!(x^y); // expected-error {{exponent must be an integer}} expected-error {{use of undeclared identifier 'x'}} expected-error {{use of undeclared identifier 'y'}} expected-note {{in expansion of expression macro 'tex'}}
+auto exponent = tex!(x^y); // expected-error {{exponent must be an integer}} expected-error {{use of undeclared identifier 'x'}} expected-error {{use of undeclared identifier 'y'}}
 auto exponent_fraction = tex!(2^{1.5}); // expected-error {{exponent must be an integer}}
 auto exponent_sign = tex!(2^-1); // expected-error {{exponent must be an integer}}
 auto exponent_missing = tex!(2^); // expected-error {{exponent must be an integer}}
@@ -91,12 +91,24 @@ double variable(double alpha) { return tex!(2 + a ); }
 
 #elif defined(CASE_RECOVER)
 
-double recovered = tex!(q + \fr{1}{2}); // expected-error {{unknown command '\fr'}} expected-error {{use of undeclared identifier 'q'}} expected-note {{in expansion of expression macro 'tex'}}
+// The recovery is do { (void)(v1); ... (void)(vn); do_return 0.0; }: it
+// parses, so the invocation reports no "in expansion of" note.
+double recovered = tex!(q + \fr{1}{2}); // expected-error {{unknown command '\fr'}} expected-error {{use of undeclared identifier 'q'}}
 // Each variable once, in source order, Greek commands included; the recovery is a double.
-double variables = tex!(u \alpha \foo v); // expected-error {{unknown command '\foo'}} expected-error {{use of undeclared identifier 'u'}} expected-error {{use of undeclared identifier 'alpha'}} expected-error {{use of undeclared identifier 'v'}} expected-note {{in expansion of expression macro 'tex'}}
-// A formula with no variable recovers 0.0: nothing else is reported.
+double variables = tex!(u \alpha \foo v); // expected-error {{unknown command '\foo'}} expected-error {{use of undeclared identifier 'u'}} expected-error {{use of undeclared identifier 'alpha'}} expected-error {{use of undeclared identifier 'v'}}
+// A formula with no variable recovers do { do_return 0.0; }: nothing else is reported.
 double none = tex!(\frac{1}{0}); // expected-error {{division by zero}}
 static_assert(tex!(\frac{1}{0}) == 1.0); // expected-error {{division by zero}}
+// The recovery is a double, so a use of it is checked against that type.
+auto recovered_member = tex!(\frac{1}{0}).no_such_member; // expected-error {{division by zero}} expected-error {{member reference base type 'double' is not a structure or union}}
+// An undeclared variable drops only its own statement: the declared ones
+// beside it are still parsed (the RECAST lines below).
+double k = 2, beta = 3;
+double good_and_bad = tex!(k + z \beta \foo); // expected-error {{unknown command '\foo'}} expected-error {{use of undeclared identifier 'z'}}
+// In a function template the recovery parses at the definition, and the
+// instantiation reports nothing more (no consteval-only value).
+template <class T> double in_template() { return tex!(k + w \foo); } // expected-error {{unknown command '\foo'}} expected-error {{use of undeclared identifier 'w'}}
+double instantiated = in_template<int>();
 
 #endif
 
@@ -231,3 +243,14 @@ static_assert(tex!(\frac{1}{0}) == 1.0); // expected-error {{division by zero}}
 // offers no command.
 // VARIABLE: COMPLETION: alpha : [#double#]alpha
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -ast-dump -Xclang -ast-dump-filter=good_and_bad %s 2>/dev/null | FileCheck %s --check-prefix=RECAST
+
+// An undeclared variable drops only its own statement of the recovery: the
+// recovery keeps the type double, and the declared variables beside the
+// undeclared one (k, and the Greek beta) are parsed under it.
+// RECAST: VarDecl {{.*}} good_and_bad 'double'
+// RECAST: RecoveryExpr {{.*}} 'double' contains-errors
+// RECAST-NEXT: DoExpr {{.*}} 'double'
+// RECAST: DeclRefExpr {{.*}}tex.cpp:107:28> 'double' lvalue Var {{.*}} 'k'
+// RECAST: DeclRefExpr {{.*}}tex.cpp:107:35> 'double' lvalue Var {{.*}} 'beta'
+// RECAST: DoReturnStmt
