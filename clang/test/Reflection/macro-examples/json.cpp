@@ -75,6 +75,16 @@ auto in_value = json!({"n": cert_pa});
 
 auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 
+#elif defined(CASE_RECOVER)
+
+auto cfg = json!({"a": 1, "a": prot}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'prot'}} expected-note {{in expansion of expression macro 'json'}}
+// Every value expression, nested ones included, each once and in source order.
+auto nested = json!({"k": one, "k": [two, {"d": three}], "e": four}); // expected-error {{duplicate key "k"}} expected-note {{first defined here}} expected-error {{use of undeclared identifier 'one'}} expected-error {{use of undeclared identifier 'two'}} expected-error {{use of undeclared identifier 'three'}} expected-error {{use of undeclared identifier 'four'}} expected-note {{in expansion of expression macro 'json'}}
+// With no value expression the recovery is ((void)0): nothing else is reported.
+auto bare = json!({"a": 1, "a": 2}); // expected-error {{duplicate key "a"}} expected-note {{first defined here}}
+// The result type is not fixed: the recovery is untyped, so nothing that uses it is checked.
+int not_a_guess = json!({"a": 1, "a": 2}).member; // expected-error {{duplicate key "a"}} expected-note {{first defined here}}
+
 #endif
 
 // Where the diagnostics are: the duplicate at the second key with its note on
@@ -173,3 +183,4 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 // NESTED-NOT: reported an error
 // NESTED-NOT: error:
 // NESTED: COMPLETION: cert_path : [#std::string#]cert_path
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s

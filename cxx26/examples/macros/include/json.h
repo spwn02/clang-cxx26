@@ -259,8 +259,19 @@ public:
   }
 
   consteval bool failed() const { return failed_; }
+  consteval bool completing() const { return completing_; }
   consteval const token_sequence& aliases() const { return aliases_; }
   consteval const token_sequence& structs() const { return structs_; }
+
+  // The recovery of a failed invocation: every value expression, nested ones
+  // included, each once and in order, with no type of its own (the result
+  // type of json! is not fixed, and a guess would be checked against).
+  consteval token_sequence recovery() const {
+    const token_sequence values = values_;
+    if (values.empty())
+      return ^^{ ((void)0) };
+    return ^^{ (\(values)) };
+  }
 
 private:
   token_sequence ts_;
@@ -271,6 +282,7 @@ private:
   std::string punct_; // the character of a one-character token, else 0
   token_sequence aliases_; // the type of each expression value
   token_sequence structs_; // the struct declarations, nested ones first
+  token_sequence values_;  // (void)(<value>) for each expression value, in order, comma-separated
   std::size_t expressions_ = 0;
   std::size_t objects_ = 0;
   bool failed_ = false;
@@ -387,6 +399,9 @@ private:
     const token_sequence expression = ts_.subseq(i, end - i);
     const token alias = std::meta::id("json_type_", expressions_++);
     aliases_ += ^^{ using \(alias) = ::std::decay_t<decltype((\(expression)))>; };
+    if (!values_.empty())
+      values_ += ^^{ , };
+    values_ += ^^{ (void)(\(expression)) };
     return {^^{ \(alias) }, ^^{ (\(expression)) }};
   }
 
@@ -542,14 +557,18 @@ private:
 // (A default argument: without one, json!() is refused before the macro runs,
 // as "no matching function".)
 __macro json(std::meta::token_sequence ts = ^^{}) {
+  namespace mx = std::meta::__x;
   if (ts.empty()) {
     std::constexpr_error_str("json", "json! expects an object or an array");
     return ^^{ 0 };
   }
   json_lib::detail::parser parse(ts);
   const json_lib::detail::value result = parse.parse();
-  if (parse.failed())
+  if (parse.failed()) {
+    if (!parse.completing())
+      (void)mx::__recover(parse.recovery());
     return ^^{ 0 };
+  }
   const std::meta::token_sequence aliases = parse.aliases();
   const std::meta::token_sequence structs = parse.structs();
   const std::meta::token_sequence init = result.init;

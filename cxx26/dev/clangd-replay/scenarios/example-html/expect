@@ -21,6 +21,10 @@ semantic-tokens never-contain 13:28:5:keyword
 # tags are classes, not names the editor cannot resolve.
 semantic-tokens must-contain 5:24:2:class
 semantic-tokens never-contain 5:24:2:unknown
+# A failed invocation recovers its holes: a hole naming a declared variable is
+# parsed as C++ and highlighted as that variable, not left unknown (line 14).
+semantic-tokens must-contain 14:32:4:variable
+semantic-tokens never-contain 14:32:4:unknown
 # Hover on a start tag shows the documentation of its anchor, though another
 # invocation in the file is wrong.
 hover-ul must-contain variable `ul`

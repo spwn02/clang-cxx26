@@ -98,6 +98,15 @@ auto half = html!(<ul><li );
 
 auto paren = html!(<a );
 
+#elif defined(CASE_RECOVER)
+
+std::string recovered = html!(<ul class="a">{ item_count }</ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'item_count'}} expected-note {{in expansion of expression macro 'html'}}
+// Each hole once, in source order; the recovery is a std::string, so a use of it is checked and fine.
+std::string two_holes = html!(<p>{ first }<a href={ second }>"x"</b>); // expected-error {{end tag </b> does not match <a>}} expected-note {{element opened here}} expected-error {{element <p> is not closed}} expected-error {{use of undeclared identifier 'first'}} expected-error {{use of undeclared identifier 'second'}} expected-note {{in expansion of expression macro 'html'}}
+// An error with no hole recovers std::string(): nothing else is reported.
+std::string no_hole = html!(<ul></ol>); // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}}
+unsigned size_of_recovery() { return no_hole.size(); }
+
 #endif
 
 // Where the diagnostics are (the text error covers a range).
@@ -280,3 +289,4 @@ auto paren = html!(<a );
 // The cursor right before an auto-paired ')': '<a |)' offers the same.
 // PAREN: remark: macro completion kind=2 label=class insert=class detail=global attribute
 // PAREN: remark: macro completion kind=2 label=href insert=href detail=attribute
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s

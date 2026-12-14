@@ -29,7 +29,7 @@ auto root_argument = tex!(\sqrt 4); // expected-error {{\sqrt expects 1 argument
 auto dangling = tex!(1 +); // expected-error {{expected an operand after '+'}}
 auto dangling_cdot = tex!(2 \cdot); // expected-error {{expected an operand after '\cdot'}}
 auto operator_after_operator = tex!(1 + \times 2); // expected-error {{expected an operand after '+'}}
-auto exponent = tex!(x^y); // expected-error {{exponent must be an integer}}
+auto exponent = tex!(x^y); // expected-error {{exponent must be an integer}} expected-error {{use of undeclared identifier 'x'}} expected-error {{use of undeclared identifier 'y'}} expected-note {{in expansion of expression macro 'tex'}}
 auto exponent_fraction = tex!(2^{1.5}); // expected-error {{exponent must be an integer}}
 auto exponent_sign = tex!(2^-1); // expected-error {{exponent must be an integer}}
 auto exponent_missing = tex!(2^); // expected-error {{exponent must be an integer}}
@@ -88,6 +88,15 @@ double nested(double d) { return tex!(\frac{1}{\ } + 2); }
 #elif defined(CASE_COMPLETE_VARIABLE)
 
 double variable(double alpha) { return tex!(2 + a ); }
+
+#elif defined(CASE_RECOVER)
+
+double recovered = tex!(q + \fr{1}{2}); // expected-error {{unknown command '\fr'}} expected-error {{use of undeclared identifier 'q'}} expected-note {{in expansion of expression macro 'tex'}}
+// Each variable once, in source order, Greek commands included; the recovery is a double.
+double variables = tex!(u \alpha \foo v); // expected-error {{unknown command '\foo'}} expected-error {{use of undeclared identifier 'u'}} expected-error {{use of undeclared identifier 'alpha'}} expected-error {{use of undeclared identifier 'v'}} expected-note {{in expansion of expression macro 'tex'}}
+// A formula with no variable recovers 0.0: nothing else is reported.
+double none = tex!(\frac{1}{0}); // expected-error {{division by zero}}
+static_assert(tex!(\frac{1}{0}) == 1.0); // expected-error {{division by zero}}
 
 #endif
 
@@ -221,3 +230,4 @@ double variable(double alpha) { return tex!(2 + a ); }
 // completion lists the variables (alpha is a parameter), and the macro
 // offers no command.
 // VARIABLE: COMPLETION: alpha : [#double#]alpha
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_RECOVER -Xclang -verify %s

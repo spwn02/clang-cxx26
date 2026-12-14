@@ -334,6 +334,17 @@ public:
   }
 
   consteval bool failed() const { return failed_; }
+
+  // The recovery of a failed invocation: the holes, each once and in order,
+  // then the type the expansion has. (Clang parses it, so the holes are
+  // highlighted and their own errors reported.)
+  consteval token_sequence recovery() const {
+    const token_sequence holes = holes_;
+    if (holes.empty())
+      return ^^{ (::std::string()) };
+    return ^^{ (\(holes), ::std::string()) };
+  }
+
   consteval bool completing() const { return cursor_ < n_; }
 
   // The expansion: the string, built by appending the fixed markup and the
@@ -362,6 +373,7 @@ private:
   std::size_t seen_count_ = 0;          // (a start tag with more has the duplicates of the first 16 reported)
   token_sequence run_;               // string literals of the markup not yet appended
   token_sequence body_;              // the appends, in order
+  token_sequence holes_;             // (void)(<hole>) for each hole, in order, comma-separated
   token_sequence anchors_;           // (void)html_lib::tag::<name>; for each start tag
   bool closed_by_joined_ = false; // the start tag ended in the '>' of a '=>'
   bool failed_ = false;
@@ -487,6 +499,9 @@ private:
       flush();
       const token out = out_;
       body_ += ^^{ ::html_lib::append_escaped(\(out), (\(expression))); };
+      if (!holes_.empty())
+        holes_ += ^^{ , };
+      holes_ += ^^{ (void)(\(expression)) };
     }
     return close + 1;
   }
@@ -851,12 +866,15 @@ private:
 // (A default argument: without one, html!() is refused before the macro runs,
 // as "no matching function"; html!() is the empty string.)
 __macro html(std::meta::token_sequence ts = ^^{}) {
+  namespace mx = std::meta::__x;
   if (ts.empty())
     return ^^{ ::std::string{} };
   html_lib::detail::parser parse(ts);
   parse.parse();
-  if (parse.failed() && !parse.completing())
+  if (parse.failed() && !parse.completing()) {
+    (void)mx::__recover(parse.recovery());
     return ^^{ ::std::string{} };
+  }
   return parse.expansion();
 }
 
