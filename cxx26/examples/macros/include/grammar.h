@@ -55,7 +55,9 @@
 // the nearest rule name as a fix-it), a rule defined twice, a missing '=',
 // and left recursion (a rule that reaches itself without consuming input,
 // with a note for each rule it goes through); a rule that cannot be reached
-// from the start rule is a warning. While the editor is completing, nothing is
+// from the start rule is a warning. After an error the namespace is still
+// defined, from the rules defined in the input, so the code that uses it
+// reports nothing more. While the editor is completing, nothing is
 // reported and the rule names that would not make the use at the cursor left
 // recursive are offered. With the cursor on a rule name being used, the
 // expansion is empty: the cursor is inside the grammar, where no C++ piece
@@ -283,6 +285,8 @@ public:
   consteval bool failed() const { return failed_; }
   // The input has a name being typed at the cursor, so there is nothing to expand.
   consteval bool incomplete() const { return incomplete_; }
+  // The input starts with a name and a '{' (so there is a namespace to declare).
+  consteval bool named() const { return named_; }
 
   // Reads the rules from the input; reports what is malformed.
   consteval void read() {
@@ -290,6 +294,7 @@ public:
       error(0, "grammar! expects a name and a braced list of rules");
       return;
     }
+    named_ = true;
     std::size_t close = 1;
     for (int depth = 0; close < n_; ++close) {
       if (opens(close))
@@ -322,6 +327,7 @@ public:
       return;
     for (std::size_t r = 0; r < rules_.size(); ++r)
       body(r);
+    bodies_read_ = true;
     if (failed_)
       return;
     resolve();
@@ -353,6 +359,27 @@ public:
     };
   }
 
+  // The recovery of a failed invocation, after read() reported an error: the
+  // expansion of the rules defined in the input (a duplicate's first
+  // definition). read() stops at the first stage that reports an error; the
+  // stages the code needs run here, reporting nothing. A use of an undefined
+  // rule is a std::monostate that matches nothing; a rule whose expression does
+  // not parse has a std::monostate value and matches nothing.
+  consteval token_sequence recovery() {
+    quiet_ = true;
+    if (!bodies_read_)
+      for (std::size_t r = 0; r < rules_.size(); ++r)
+        body(r);
+    for (rule_def& r : rules_)
+      if (r.root == none)
+        r.nodes = buf<node>();
+    resolve();
+    reachability();
+    order_ = buf<std::size_t>();
+    order();
+    return expansion();
+  }
+
 private:
   // ---------------------------------------------------------- the tokens ----
 
@@ -380,14 +407,15 @@ private:
 
   // ---------------------------------------------------------- diagnostics ----
 
-  // Nothing is reported while completing: the input is not finished.
+  // Nothing is reported while completing: the input is not finished. (Nor
+  // while the recovery runs the stages read() did not reach.)
   consteval void error(std::size_t at, std::string_view message, mx::__diagnostic_fixit fix = {}) {
     failed_ = true;
-    if (!completing())
+    if (!completing() && !quiet_)
       (void)mx::__error(t_[at], message, fix);
   }
   consteval void note(std::size_t at, std::string_view message) const {
-    if (!completing())
+    if (!completing() && !quiet_)
       (void)mx::__note(t_[at], message);
   }
 
@@ -550,7 +578,8 @@ private:
         return none;
       }
       ++pos_;
-      (void)mx::__role(t_[i], mx::__semantic_token_kind::string);
+      if (!quiet_)
+        (void)mx::__role(t_[i], mx::__semantic_token_kind::string);
       node n{kind::literal};
       n.at = i;
       return add(std::move(n));
@@ -592,7 +621,8 @@ private:
       error(open, "expected ']'");
       return none;
     }
-    (void)mx::__role(t_[open], t_[pos_], mx::__semantic_token_kind::regexp);
+    if (!quiet_)
+      (void)mx::__role(t_[open], t_[pos_], mx::__semantic_token_kind::regexp);
     ++pos_;
     if (n.items.empty()) {
       error(open, "a character class needs at least one character");
@@ -621,7 +651,7 @@ private:
 
   consteval void undefined(std::size_t at) {
     failed_ = true;
-    if (completing())
+    if (completing() || quiet_)
       return;
     std::vector<std::string_view> candidates;
     candidates.reserve(rules_.size());
@@ -925,6 +955,8 @@ private:
     case kind::set:
       return ^^{ std::string_view };
     case kind::ref: {
+      if (n.unresolved) // (only in a recovery)
+        return ^^{ std::monostate };
       const token use = t_[n.at];
       if (n.by_pointer)
         return ^^{ std::unique_ptr<\(use)> };
@@ -961,7 +993,7 @@ private:
     return parts;
   }
 
-  consteval token node_name(std::size_t k) const { return std::meta::id("parse_node_", k); }
+  consteval token node_name(std::size_t k) const { return std::meta::id("parse_node_", macro_kit::digits(k)); }
 
   // The member function that parses node k of rule r into `out` and advances
   // `pos`, leaving it where it was on failure.
@@ -1009,6 +1041,10 @@ private:
       };
     }
     case kind::ref: {
+      if (n.unresolved) // (only in a recovery)
+        return ^^{
+          template <class Out> static bool \(fn)(std::string_view, std::size_t&, Out&) { return false; }
+        };
       if (n.by_pointer)
         return ^^{
           template <class Out> static bool \(fn)(std::string_view in, std::size_t& pos, Out& out) {
@@ -1113,6 +1149,19 @@ private:
     const rule_def& r = rules_[index];
     const token def = r.name;
     const token fn = std::meta::id("parse_", r.spelling);
+    if (r.root == none) // (only in a recovery: the expression did not parse)
+      return ^^{
+        struct \(def) {
+          using parse_self = [: std::meta::current_class() :];
+          std::monostate value;
+          std::string_view text;
+          bool parse_at(std::string_view, std::size_t&) { return false; }
+          template <class Dependent> friend auto \(fn)(std::string_view) {
+            using self = std::conditional_t<std::is_void_v<Dependent>, void, parse_self>;
+            return std::optional<self>{};
+          }
+        };
+      };
     const token root = node_name(r.root);
     const token_sequence value_type = type_of(r, r.root);
     token_sequence functions;
@@ -1156,6 +1205,9 @@ private:
   std::meta::token_kind* kd_;
   bool failed_ = false;
   bool incomplete_ = false;
+  bool named_ = false;
+  bool bodies_read_ = false; // read() parsed every rule's expression
+  bool quiet_ = false;       // the recovery runs the stages read() did not reach
 
   buf<rule_def> rules_;
   buf<body_range> bodies_; // the tokens of each rule's expression
@@ -1179,8 +1231,16 @@ __macro grammar(std::meta::token_sequence ts = ^^{}) {
     std::constexpr_error_str("grammar", "grammar! expects a name and a braced list of rules");
     return ^^{};
   }
+  namespace mx = std::meta::__x;
   grammar_lib::model g(ts);
   g.read();
+  if (g.failed() && !g.completing()) {
+    // What the macro defines is recovered from the rules defined in the
+    // input, so the code after the invocation sees it.
+    if (g.named())
+      (void)mx::__recover(g.recovery());
+    return ^^{};
+  }
   if (g.failed() || g.incomplete())
     return ^^{};
   return g.expansion();

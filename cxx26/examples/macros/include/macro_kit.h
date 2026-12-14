@@ -318,6 +318,27 @@ consteval std::string quote(std::string_view text) {
   return out;
 }
 
+// The decimal digits of n, for a name made by std::meta::id: id("node_",
+// digits(k)). (A string-like argument, data() and size(). An integer argument
+// makes the compiler check the evaluation for heap allocations still live;
+// the note it records about the macro's own containers is then reported with
+// a located error.)
+class digits {
+public:
+  consteval explicit digits(std::size_t n) {
+    do {
+      d_[--first_] = static_cast<char>('0' + n % 10);
+      n /= 10;
+    } while (n != 0);
+  }
+  consteval const char* data() const { return d_ + first_; }
+  consteval std::size_t size() const { return sizeof d_ - first_; }
+
+private:
+  char d_[20] = {};
+  std::size_t first_ = sizeof d_;
+};
+
 } // namespace macro_kit
 
 #endif // MACRO_KIT_H

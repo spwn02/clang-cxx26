@@ -59,6 +59,21 @@ bitflags!(partial : std::uint8_t { read = 1 << 0, write = 1 << 1, all = re });
 
 #endif
 
+#if defined(CASE_DIAG)
+
+// An invocation that reports an error recovers the type it would define from
+// the flags without an error: the code after it sees the type, its constants,
+// operators and formatter, and nothing more is reported. A duplicate flag
+// keeps its first value; a flag with another error is left out.
+bitflags!(t : std::uint8_t { read = 1, read = 2 }); // expected-error {{duplicate flag 'read'}} expected-note {{first declared here}}
+static_assert(t::read.bits() == 1);
+static_assert((~t::read).empty());
+static_assert(std::formattable<t, char>);
+bitflags!(u : std::uint8_t { a = 1, b = , c = 4 }); // expected-error {{expected a value after '='}}
+static_assert((u::a | u::c).bits() == 5);
+
+#endif
+
 // WHERE: bitflags.cpp:21:53: error: static assertion failed{{.*}}flag value does not fit in the underlying type
 // WHERE: bitflags.cpp:22:50: error: static assertion failed{{.*}}flag 'b' has the same value as another single-bit flag
 // WHERE: bitflags.cpp:23:47: error: duplicate flag 'read'

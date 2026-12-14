@@ -41,9 +41,10 @@
 //
 // Errors are reported at the user's tokens: a flag given twice (with a note at
 // the first), a flag with no long name to name its member, a missing help
-// string (with the fix that inserts one), a missing ':' or '>'. While the
-// editor is completing nothing is reported, and the types being typed are
-// offered by the compiler.
+// string (with the fix that inserts one), a missing ':' or '>'. After an error
+// the namespace is still defined, from the entries that could be read, so the
+// code that uses it reports nothing more. While the editor is completing
+// nothing is reported, and the types being typed are offered by the compiler.
 //
 // This header does not include Lyra: the user includes <lyra/lyra.hpp> first.
 
@@ -79,6 +80,7 @@ struct flag_spec {
   std::string spelling; // "-v", "--dry-run"
   bool is_long = false;
   bool single_word = false;   // a long flag of one word: its token is the member's
+  bool duplicate = false;     // given before (in this entry or an earlier one)
 };
 
 // One entry of the block.
@@ -141,12 +143,15 @@ public:
 
   consteval bool failed() const { return failed_; }
   consteval bool completing() const { return completing_; }
+  // The input starts with a name and a '{' (so there is a namespace to declare).
+  consteval bool named() const { return named_; }
 
   consteval void read() {
     if (n_ < 2 || kd_[0] != std::meta::token_kind::identifier || ch_[1] != '{') {
       error(t_[0], "args! expects a name and a braced list of options");
       return;
     }
+    named_ = true;
     std::size_t close = 1;
     for (int depth = 0; close < n_; ++close) {
       if (opens(close))
@@ -181,11 +186,37 @@ public:
 
   // What the macro expands to, after read() found the block valid (or, while
   // completing, for the entries it could read).
-  consteval token_sequence expansion() const {
+  consteval token_sequence expansion() const { return expand(entries_); }
+
+  // The recovery of a failed invocation, after read() reported an error: the
+  // expansion of the entries it could read. A flag given twice is kept where it
+  // was first given: an entry that repeats it keeps its other flags, or is
+  // left out when no long flag is left to name its member. (An entry with no
+  // help string was read with an empty one; a malformed entry was not read.)
+  consteval token_sequence recovery() const {
+    std::vector<entry_spec> entries;
+    for (const entry_spec& e : entries_) {
+      entry_spec kept = e;
+      if (!e.flags.empty()) {
+        kept.flags.clear();
+        for (const flag_spec& f : e.flags)
+          if (!f.duplicate)
+            kept.flags.push_back(f);
+        if (!name_member(kept))
+          continue;
+      }
+      kept.usable = true;
+      entries.push_back(std::move(kept));
+    }
+    return expand(entries);
+  }
+
+private:
+  consteval token_sequence expand(const std::vector<entry_spec>& entries) const {
     const token ns = t_[0];
     token_sequence members;
     token_sequence adds;
-    for (const entry_spec& e : entries_) {
+    for (const entry_spec& e : entries) {
       if (!e.usable)
         continue;
       const token use = std::meta::id(e.member_spelling);
@@ -246,7 +277,23 @@ public:
     };
   }
 
-private:
+  // Names the member of an entry with flags for its first long flag; false
+  // when it has none.
+  static consteval bool name_member(entry_spec& e) {
+    for (const flag_spec& f : e.flags) {
+      if (!f.is_long)
+        continue;
+      e.member_spelling = f.spelling.substr(2);
+      for (char& c : e.member_spelling)
+        if (c == '-')
+          c = '_';
+      e.own_member = f.single_word;
+      e.member = f.word;
+      return true;
+    }
+    return false;
+  }
+
   consteval bool opens(std::size_t i) const { return ch_[i] == '{' || ch_[i] == '(' || ch_[i] == '['; }
   consteval bool closes(std::size_t i) const { return ch_[i] == '}' || ch_[i] == ')' || ch_[i] == ']'; }
   consteval bool is_string(std::size_t i) const {
@@ -301,6 +348,7 @@ private:
         error(f.word, "duplicate flag '" + f.spelling + "'");
         note(seen->second, "first used here");
         dup_ = true;
+        f.duplicate = true;
       } else {
         declared_.emplace(f.spelling, f.word);
       }
@@ -434,23 +482,9 @@ private:
       e.member = e.hint;
       e.member_spelling = e.hint_spelling;
       e.own_member = true;
-    } else {
-      const flag_spec* name = nullptr;
-      for (const flag_spec& f : e.flags)
-        if (f.is_long) {
-          name = &f;
-          break;
-        }
-      if (name == nullptr) {
-        error(e.flags[0].word, "flag '" + e.flags[0].spelling + "' needs a long name to name its member");
-        return;
-      }
-      e.member_spelling = name->spelling.substr(2);
-      for (char& c : e.member_spelling)
-        if (c == '-')
-          c = '_';
-      e.own_member = name->single_word;
-      e.member = name->word;
+    } else if (!name_member(e)) {
+      error(e.flags[0].word, "flag '" + e.flags[0].spelling + "' needs a long name to name its member");
+      return;
     }
     e.usable = !dup_;
     dup_ = false;
@@ -468,6 +502,7 @@ private:
   unsigned char* gt_ = nullptr; // the '>' a token closes (>, >>, >=, >>=), else 0
   bool* gteq_ = nullptr;        // and it ends with '='.
   bool failed_ = false;
+  bool named_ = false;
   bool dup_ = false;
   std::vector<entry_spec> entries_;
   std::map<std::string, token> declared_; // flag spelling -> its name token
@@ -482,10 +517,16 @@ __macro args(std::meta::token_sequence ts = ^^{}) {
     std::constexpr_error_str("args", "args! expects a name and a braced list of options");
     return ^^{};
   }
+  namespace mx = std::meta::__x;
   args_lib::parser p(ts);
   p.read();
-  if (p.failed() && !p.completing())
+  if (p.failed() && !p.completing()) {
+    // What the macro defines is recovered from the entries it could read, so
+    // the code after the invocation sees it.
+    if (p.named())
+      (void)mx::__recover(p.recovery());
     return ^^{};
+  }
   return p.expansion();
 }
 

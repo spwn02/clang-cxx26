@@ -56,6 +56,10 @@ definition-in-invocation never-contain 6:8
 # valid block has none.
 diagnostics must-contain 1:11:32-33:Duplicate flag '-v' [related: First used here]
 diagnostics must-contain 1:12:27-28:Unknown type name 'i'
+# The invocation with the duplicate still defines its options (its recovery):
+# user code naming dup:: reports nothing more.
+diagnostics must-contain 2 diagnostics
+diagnostics never-contain Use of undeclared identifier 'dup'
 diagnostics never-contain Duplicate flag '--verbose'
 diagnostics never-contain Expected a help string
 # A member of the valid block that is missing or misnamed (the dashed --dry-run

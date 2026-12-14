@@ -35,6 +35,10 @@
 // underlying_type, values_, mask, table, bitflags_mask_<n>_). A comma inside
 // a template argument list of a value (not in parentheses) splits the flag;
 // wrap it in parentheses.
+//
+// After an error the macro reports (a duplicate flag, a missing '=' or value),
+// the type is still defined, from the flags without one, so the code that uses
+// it reports nothing more.
 
 #ifndef BITFLAGS_H
 #define BITFLAGS_H
@@ -334,7 +338,7 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     declared.emplace(sp[first], flag_name);
     flags.push_back({flag_name, sp[first], ts.subseq(first + 2, i - first - 2), is_loose});
   }
-  if (failed)
+  if (failed && completing)
     return ^^{};
 
   // The generated declarations, as quotes with the user's tokens spliced in
@@ -348,8 +352,8 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     const flag& f = flags[i];
     const token_sequence V = f.value;
     const token flag_name = f.name;
-    const token before = std::meta::id("bitflags_mask_", i, "_");
-    const token after = std::meta::id("bitflags_mask_", i + 1, "_");
+    const token before = std::meta::id("bitflags_mask_", macro_kit::digits(i), "_");
+    const token after = std::meta::id("bitflags_mask_", macro_kit::digits(i + 1), "_");
     const token taken = std::meta::str_lit(
         "flag '" + std::string(f.spelling) + "' has the same value as another single-bit flag");
     // The user's value tokens come first in each condition, so the compiler
@@ -379,9 +383,9 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     defs += ^^{ inline constexpr \(type_name) \(type_name)::\(flag_name){\(type_name)::values_::\(flag_name)}; };
     entries += ^^{ { \(std::meta::str_lit(f.spelling)), \(flag_name) }, };
   }
-  const token last_mask = std::meta::id("bitflags_mask_", flags.size(), "_");
+  const token last_mask = std::meta::id("bitflags_mask_", macro_kit::digits(flags.size()), "_");
 
-  return ^^{
+  const token_sequence expansion = ^^{
     struct \(name) {
       using underlying_type = \(utype);
       constexpr \(name)() = default;
@@ -414,6 +418,13 @@ __macro bitflags(std::meta::token_sequence ts = ^^{}) {
     // constexpr member of its own incomplete type.
     \(defs)
   };
+  // After an error, the type is recovered from the flags without one (a
+  // duplicate kept its first value), so the code after the invocation sees it.
+  if (failed) {
+    (void)mx::__recover(expansion);
+    return ^^{};
+  }
+  return expansion;
 }
 
 #endif // BITFLAGS_H

@@ -48,7 +48,7 @@ args!(no_colon { --n <N int> "a"; }); // expected-error {{expected ':' after the
 args!(unclosed { --n <N: int "a"; }); // expected-error {{expected '>' to close the type}}
 args!(extra { --n <N: int> "a" "b"; }); // expected-error {{unexpected tokens after the help string}}
 args!(not_help { --n <N: int> 7; }); // expected-error {{expected a help string}}
-args!(no_value { --n <N: int> = "a"; }); // expected-error {{expected a help string}}
+args!(no_value { --n <N: int> = "a"; }); // expected-error {{expected a help string}} expected-error {{cannot initialize a member subobject of type 'int' with an lvalue of type 'const char[2]'}}
 args!(switch_default { --n = 3 "a"; }); // expected-error {{a switch has no value to give a default}}
 args!(bare { "a"; }); // expected-error {{expected a flag or '<name: type>'}}
 args!(no_type { --n <N: > "a"; }); // expected-error {{expected a type after ':'}}
@@ -118,6 +118,28 @@ args!(nohelp {
 
 #endif
 
+#if defined(CASE_DIAG)
+
+// An invocation that reports an error recovers what it would define from its
+// entries: the code after it sees options, parse and help, and nothing more is
+// reported. A duplicate flag keeps its first occurrence (the entry it is
+// repeated in keeps its other flags, or is left out with no long flag left);
+// an entry with no help string has an empty one; a malformed entry is left out.
+void use_recovered() {
+  dup_short::options o = dup_short::parse(0, nullptr);
+  (void)o.verbose;
+  (void)o.version;
+  std::string usage = dup_short::help();
+  (void)dup_same_entry::options{}.all;
+  static_assert(std::is_same_v<decltype(dup_long::options{}.count), int>);
+  static_assert(sizeof(dup_dashed::options) == sizeof(bool));
+  (void)no_help::options{}.x;
+  static_assert(std::is_empty_v<bare::options>);
+  (void)trailing::options{}.verbose;
+}
+
+#endif
+
 // Where each is reported: at the token at fault. (The C++ errors of the type
 // and the default are at the user's own tokens in the injected code.)
 // WHERE: args.cpp:28:38: error: duplicate flag '-v'
@@ -139,6 +161,9 @@ args!(nohelp {
 // WHERE: args.cpp:49:32: error: unexpected tokens after the help string
 // WHERE: args.cpp:50:31: error: expected a help string
 // WHERE: args.cpp:51:36: error: expected a help string
+// (The recovery declares the member with the default the entry gives, "a":
+// the error the entry has once its help string is inserted.)
+// WHERE: args.cpp:51:33: error: cannot initialize a member subobject of type 'int' with an lvalue of type 'const char[2]'
 // WHERE: args.cpp:52:28: error: a switch has no value to give a default
 // WHERE: args.cpp:53:14: error: expected a flag or '<name: type>'
 // WHERE: args.cpp:54:25: error: expected a type after ':'
@@ -212,7 +237,7 @@ args!(nohelp {
 // AST: FieldDecl {{.*}}args.cpp:70:4 referenced input 'std::string'
 
 // The macro reports an error: the roles set before it are still reported, after
-// the error. No declaration comes out of it.
+// the error. (The declarations come from its recovery, which sets no role.)
 // FAILROLE: args.cpp:103:32: error: duplicate flag '-v'
 // FAILROLE: args.cpp:103:13: remark: macro role kind=6 modifiers=0 expansion=
 // FAILROLE: args.cpp:103:14: remark: macro role kind=6 modifiers=0 expansion=

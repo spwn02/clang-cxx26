@@ -10,3 +10,4 @@ args!(cli {
 int use(cli::options& o) { return o.count + o.dry_run + o.verbose + o.input.size(); }
 args!(dup { -v --verbose "a"; -v --version "b"; });
 args!(typing { --size <S: i> "x"; });
+bool dup_verbose(dup::options& o) { return o.verbose; }

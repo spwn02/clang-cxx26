@@ -79,6 +79,29 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 
 #endif
 
+#if defined(CASE_DIAG)
+
+// An invocation that reports an error recovers what it would define from the
+// rules defined in it: a struct and a parse function for each, a use of an
+// undefined rule a std::monostate member. The code after it sees them, and
+// nothing more is reported.
+grammar!(calc { expr = trem; term = "x"; }); // expected-error {{undefined rule 'trem'; did you mean 'term'?}}
+calc::term t;
+auto r = calc::parse_term("x");
+static_assert(std::is_same_v<decltype(r), std::optional<calc::term>>);
+static_assert(std::is_same_v<decltype(calc::expr::value), std::monostate>);
+grammar!(seq { s = "a" missing "b"; }); // expected-error {{undefined rule 'missing'}}
+static_assert(std::is_same_v<decltype(seq::s::value), std::tuple<std::string_view, std::monostate, std::string_view>>);
+// A duplicate rule keeps its first definition (its expression is still read).
+grammar!(kept { a = "x" "y"; a = "z"; }); // expected-error {{duplicate rule 'a'}} expected-note {{first defined here}}
+static_assert(std::is_same_v<decltype(kept::a::value), std::tuple<std::string_view, std::string_view>>);
+// A rule whose expression does not parse has a std::monostate value. Left
+// recursion is no error of the C++ code: the rules are as for a valid grammar.
+static_assert(std::is_same_v<decltype(bad_class::a::value), std::monostate>);
+static_assert(std::is_same_v<decltype(ring::c::value), std::tuple<std::unique_ptr<ring::a>, std::string_view>>);
+
+#endif
+
 // Where each is reported: at the token at fault.
 // WHERE: grammar.cpp:22:29: error: undefined rule 'trem'; did you mean 'term'?
 // WHERE: grammar.cpp:23:23: error: undefined rule 'qqqqqq'
@@ -101,12 +124,14 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 // WHERE: grammar.cpp:42:27: error: expected a character literal
 // WHERE: grammar.cpp:43:30: error: expected a rule name, a string, a character class or '('
 
-// The two fix-its, and no other (--implicit-check-not): replace the undefined
-// rule with the nearest one; insert " =" after the rule name.
+// The fix-its, and no other (--implicit-check-not): replace the undefined rule
+// with the nearest one; insert " =" after the rule name.
 // FIXIT: grammar.cpp:22:29: error: undefined rule 'trem'; did you mean 'term'?
 // FIXIT: fix-it:"{{.*}}grammar.cpp":{22:29-22:33}:"term"
 // FIXIT: grammar.cpp:27:22: error: expected '=' after rule name
 // FIXIT: fix-it:"{{.*}}grammar.cpp":{27:23-27:23}:" ="
+// FIXIT: grammar.cpp:88:24: error: undefined rule 'trem'; did you mean 'term'?
+// FIXIT: fix-it:"{{.*}}grammar.cpp":{88:24-88:28}:"term"
 
 // Each rule name is a class (8) at its definition, a declaration (1); each
 // "literal" is a string (23), and each character class a regexp (26), one role
@@ -148,7 +173,7 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 // AST: FriendDecl
 
 // The macro reports an error: the roles set before it are still reported, after
-// the error. No declaration comes out of it.
+// the error. (The declarations come from its recovery, which sets no role.)
 // FAILROLE: grammar.cpp:61:29: error: undefined rule 'trem'; did you mean 'term'?
 // FAILROLE: grammar.cpp:61:22: remark: macro role kind=8 modifiers=1 expansion=
 // FAILROLE: grammar.cpp:61:35: remark: macro role kind=8 modifiers=1 expansion=
