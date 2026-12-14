@@ -24,8 +24,14 @@ semantic-tokens never-contain 10:37:5:unknown
 # The dashed name's role covers its words and the '-' between them, but is no
 # declaration (today: the field has no token of the user's to declare at).
 semantic-tokens never-contain 7:5:3:property:declaration
-# An invocation with an error gets no roles (today).
-semantic-tokens never-contain 11:12:1:property
+# An invocation with an error still gets the roles it set before the error: its
+# flags are properties, not names the editor cannot resolve.
+semantic-tokens must-contain 11:13:1:property
+semantic-tokens must-contain 11:14:1:property
+semantic-tokens must-contain 11:16:2:property
+semantic-tokens must-contain 11:18:7:property
+semantic-tokens never-contain 11:13:1:unknown
+semantic-tokens never-contain 11:18:7:unknown
 # Go-to-definition from user code reaches the flag's name in the block: a
 # one-word flag at its own token, a positional at its name.
 definition-count must-contain 1 results
