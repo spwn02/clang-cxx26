@@ -5,11 +5,12 @@
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include --precompile -Rmacro-role -fmodule-file=shopq:schema=%t/shopq-schema.pcm -o %t/bad.pcm -x c++-module %t/bad.cppm 2>&1 | FileCheck %s --check-prefix=BAD --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
 
 // BAD: bad.cppm:10:36: error: unknown column 'agee' in 'users'; did you mean 'age'?
-// BAD: bad.cppm:10:29: remark: macro role kind=18 modifiers=0 expansion=
-// BAD: bad.cppm:10:41: remark: macro role kind=18 modifiers=0 expansion=
+// BAD: bad.cppm:10:29: remark: macro role kind=24 modifiers=0 expansion=
+// BAD: bad.cppm:10:41: remark: macro role kind=24 modifiers=0 expansion=
 // BAD: bad.cppm:10:46: remark: macro role kind=8 modifiers=0 expansion=
-// BAD: bad.cppm:10:52: remark: macro role kind=18 modifiers=0 expansion=
+// BAD: bad.cppm:10:52: remark: macro role kind=24 modifiers=0 expansion=
 // BAD: bad.cppm:10:58: remark: macro role kind=6 modifiers=0 expansion=
+// BAD: bad.cppm:10:64: remark: macro role kind=25 modifiers=0 expansion=
 
 // sql! inside a named module (a query with an unknown column still delivers
 // the roles set before the error): the schema is an exported partition, the module
