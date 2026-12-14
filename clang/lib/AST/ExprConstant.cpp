@@ -1116,6 +1116,10 @@ namespace {
     SmallVector<PartialDiagnosticAt, 4> MacroRoleDiagnostics;
     SmallVector<PartialDiagnosticAt, 4> MacroCompletionDiagnostics;
 
+    /// The recovery expansion (a token sequence) the macro body being
+    /// evaluated last recorded with std::meta::__x::__recover.
+    std::optional<APValue> MacroRecoveryExpansion;
+
     /// Whether a parameter of the macro whose body is being evaluated holds a
     /// reflection of a value-dependent expression (an argument in a template
     /// that does not depend on it for its type). Asking what such an
@@ -12175,6 +12179,39 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
         return false;
       }
     }
+  }
+
+  // std::meta::__x::__recover(ts): record ts as the recovery expansion of the
+  // macro body being evaluated, replacing an earlier one. Only the final
+  // evaluation of a macro body records; anywhere else (outside a macro body,
+  // in a speculative evaluation) this records nothing and gives false, with no
+  // diagnostic: a note committed here would stay in the status for the rest
+  // of the evaluation. (The potential-constant check returned above.)
+  if (Metafn && Metafn->isMacroRecover()) {
+    const Expr *Arg = Args[0];
+    APValue TS;
+    if (!::Evaluate(TS, Info, Arg))
+      return false;
+    if (Arg->isGLValue()) {
+      LValue LV;
+      LV.setFrom(Info.Ctx, TS);
+      if (!handleLValueToRValueConversion(Info, Arg, Arg->getType(), LV, TS))
+        return false;
+    }
+    // A std::meta::token_sequence: the token array it holds.
+    if (TS.isStruct() && TS.getStructNumFields() == 1 &&
+        TS.getStructField(0).isTokenSequence()) {
+      APValue Tokens = TS.getStructField(0);
+      TS = std::move(Tokens);
+    }
+    if (!TS.isTokenSequence())
+      return Error(E);
+    const bool Recorded =
+        Info.EvaluatingMacroBody && Info.SpeculativeEvaluationDepth == 0;
+    if (Recorded)
+      Info.MacroRecoveryExpansion = std::move(TS);
+    return DerivedSuccess(
+        APValue(Info.Ctx.MakeIntValue(Recorded, E->getType())), E);
   }
 
   // EXPERIMENTAL: the token-array metafunctions, done natively on the array,
@@ -28104,10 +28141,16 @@ bool Expr::EvaluateMacroBody(const FunctionDecl *Macro,
                              const ASTContext &Ctx,
                              SmallVectorImpl<PartialDiagnosticAt> &Diags,
                              Decl *InvocationContext,
-                             ArrayRef<const Expr *> ParamInits) {
+                             ArrayRef<const Expr *> ParamInits,
+                             APValue *Recovery) {
   Expr::EvalStatus Status;
   Status.Diag = &Diags;
   EvalInfo Info(Ctx, Status, EvaluationMode::ConstantExpression);
+  // The recovery expansion the body recorded, however the evaluation ends.
+  llvm::scope_exit CopyRecovery([&] {
+    if (Recovery && Info.MacroRecoveryExpansion)
+      *Recovery = std::move(*Info.MacroRecoveryExpansion);
+  });
   auto FlushMacroReportedMessages = llvm::make_scope_exit([&] {
     Diags.append(std::make_move_iterator(Info.MacroReportedMessages.begin()),
                  std::make_move_iterator(Info.MacroReportedMessages.end()));

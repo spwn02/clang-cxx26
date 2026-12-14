@@ -787,12 +787,16 @@ public:
   /// \p ParamInits, where non-null, initializes the parameter (an object of
   /// its declared type, e.g. a raw parameter's std::meta::token_sequence)
   /// within the body's evaluation, instead of ParamValues[I].
+  /// \p Recovery, if given, is set to the recovery expansion the body last
+  /// recorded with std::meta::__x::__recover (a token sequence), whether or
+  /// not the evaluation succeeds; it is left alone when none was recorded.
   static bool EvaluateMacroBody(const FunctionDecl *Macro,
                                 ArrayRef<APValue> ParamValues, APValue &Result,
                                 const ASTContext &Ctx,
                                 SmallVectorImpl<PartialDiagnosticAt> &Diags,
                                 Decl *InvocationContext = nullptr,
-                                ArrayRef<const Expr *> ParamInits = {});
+                                ArrayRef<const Expr *> ParamInits = {},
+                                APValue *Recovery = nullptr);
 
   /// EvaluateWithSubstitution - Evaluate an expression as if from the context
   /// of a call to the given function with the given arguments, inside an

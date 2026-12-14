@@ -1004,6 +1004,11 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
                            bool AllowInjection, QualType ResultTy,
                            SourceRange Range, ArrayRef<Expr *> Args,
                            Decl *ContainingDecl);
+static bool macro_recover(APValue &Result, ASTContext &C, MetaActions &Meta,
+                          EvalFn Evaluator, DiagFn Diagnoser,
+                          bool AllowInjection, QualType ResultTy,
+                          SourceRange Range, ArrayRef<Expr *> Args,
+                          Decl *ContainingDecl);
 static bool readStringArguments(ASTContext &C, EvalFn Evaluator,
                                 SourceRange Range, Expr *LenArg, Expr *DataArg,
                                 std::string &Out,
@@ -1186,6 +1191,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 3, 4, macro_token_role },
   { Metafunction::MFRK_bool, 1, 1, is_completion },
   { Metafunction::MFRK_bool, 10, 10, macro_complete },
+  { Metafunction::MFRK_bool, 1, 1, macro_recover },
 };
 constexpr const unsigned NumMetafunctions = sizeof(Metafunctions) /
                                             sizeof(Metafunction);
@@ -1231,6 +1237,8 @@ Metafunction::TokenArrayOp Metafunction::getTokenArrayOp() const {
 }
 
 bool Metafunction::isMemberGather() const { return ImplFn == members_gather; }
+
+bool Metafunction::isMacroRecover() const { return ImplFn == macro_recover; }
 
 bool Metafunction::Lookup(unsigned ID, const Metafunction *&result) {
   if (ID >= NumMetafunctions)
@@ -3102,6 +3110,16 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
   if (Truncated)
     diagnoseMacroCompletionLimit(Diagnoser, Tok->getLocation());
   return SetAndSucceed(Result, makeBool(C, true));
+}
+
+// Implemented natively by the constant evaluator, which records the recovery
+// expansion in its own state (see Metafunction::isMacroRecover); never reached.
+static bool macro_recover(APValue &Result, ASTContext &C, MetaActions &Meta,
+                          EvalFn Evaluator, DiagFn Diagnoser,
+                          bool AllowInjection, QualType ResultTy,
+                          SourceRange Range, ArrayRef<Expr *> Args,
+                          Decl *ContainingDecl) {
+  return true;
 }
 
 /// identifier_of(token_sequence): the spelling of a single identifier token,

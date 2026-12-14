@@ -1713,6 +1713,39 @@ int use = new_kinds!($string[[s1]] $keyword[[s2]] $number[[s3]] $regexp[[s4]] $d
   }
 }
 
+TEST(SemanticHighlighting, MacroRecoveryHole) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro hole_macro(token_sequence ts) {
+  (void)mx::__error(ts[0], "recovered failure");
+  (void)mx::__recover(@@{ ((void)(\(ts[1])), 0) });
+  return @@{ 1 + };
+}
+int target = 0;
+int bad = hole_macro!(oops $h[[target]]); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Tokens = getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  Range R = Test.range("h");
+  const HighlightingToken *T = nullptr;
+  for (const auto &Token : Tokens)
+    if (Token.R == R)
+      T = &Token;
+  // The hole is parsed from the recovery expansion, so it has its AST kind.
+  ASSERT_NE(T, nullptr);
+  EXPECT_EQ(T->Kind, HighlightingKind::Variable);
+  // The recovery adds no diagnostic of its own: only the located error.
+  EXPECT_THAT(AST.getDiagnostics(),
+              ::testing::ElementsAre(::testing::Field(&Diag::Message,
+                                                     "recovered failure")));
+}
+
 TEST(SemanticHighlighting, LegendIndicesStable) {
   const char *Expected[] = {
       "variable", "variable", "parameter", "function", "method", "function",

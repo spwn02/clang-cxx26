@@ -118,6 +118,16 @@ consteval bool __complete(
       __documentation.data());
 }
 
+// Records __expansion as the invocation's recovery expansion; a later call
+// replaces an earlier one. When the body returns after reporting a located
+// error, an expression, declaration or statement invocation parses the
+// recovery in place of the failed expansion; the program stays ill-formed.
+// Returns true when recorded, which happens only in the final evaluation of a
+// macro body; elsewhere it records nothing and returns false.
+consteval bool __recover(token_sequence __expansion) {
+  return __metafunction(__detail::__metafn_macro_recover, __expansion);
+}
+
 // Roles are transported as private diagnostics and intercepted by clangd.
 // Consequently clangd can report roles only for evaluations it observes while
 // parsing the current translation unit; after a fatal error, diagnostic

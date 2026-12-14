@@ -7622,7 +7622,8 @@ ExprResult Sema::BuildMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
         Deferred = true;
         return CXXMacroInvocationExpr::Create(Context, Callee, Args,
                                               ExclaimLoc, LParenLoc, RParenLoc);
-      });
+      },
+      /*AllowRecovery=*/true);
   if (Deferred || Expansion.isInvalid())
     return Expansion;
   // Keep the invocation around its expansion: the macro that was invoked and
@@ -7740,7 +7741,10 @@ bool Sema::ActOnDeclMacroInvocation(
     return DeferInClass(CXXMacroInvocationExpr::Create(
         Context, ULE, Args, ExclaimLoc, LParenLoc, RParenLoc));
 
-  if (EvaluateMacroInvocation(S, ULE, LParenLoc, Args, RParenLoc, Expansion))
+  // (A recovery expansion is parsed in place as the expansion would be.)
+  bool Recovered = false;
+  if (EvaluateMacroInvocation(S, ULE, LParenLoc, Args, RParenLoc, Expansion,
+                              &Recovered))
     return true;
   // Record the invocation ahead of the declarations it expands to, as a block
   // that does nothing.
@@ -7756,7 +7760,8 @@ bool Sema::ActOnDeclMacroInvocation(
 bool Sema::EvaluateMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
                                    SourceLocation LParenLoc, MultiExprArg Args,
                                    SourceLocation RParenLoc,
-                                   TokenSequenceData &Expansion) {
+                                   TokenSequenceData &Expansion,
+                                   bool *Recovered) {
   FunctionDecl *Macro = nullptr;
   ExprResult Fn;
   CallExpr::ADLCallKind UsesADL;
@@ -7765,7 +7770,8 @@ bool Sema::EvaluateMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
     return true;
 
   return EvaluateMacroExpansion(Fn.get(), Macro, LParenLoc, Args, RParenLoc,
-                                UsesADL, Expansion);
+                                UsesADL, Expansion, /*Deferred=*/nullptr,
+                                Recovered);
 }
 
 /// A statement-position macro invocation, 'name!(args);'. The arguments are
@@ -7854,9 +7860,10 @@ bool Sema::ActOnStmtMacroInvocation(
     if (ResolveMacroCallee(S, ULE, Args, LParenLoc, RParenLoc, Fn, Macro,
                            UsesADL))
       return true;
-    bool Deferred = false;
+    // (A recovery expansion is parsed in place as the expansion would be.)
+    bool Deferred = false, Recovered = false;
     if (!EvaluateMacroExpansion(Fn.get(), Macro, LParenLoc, Args, RParenLoc,
-                                UsesADL, Expansion, &Deferred)) {
+                                UsesADL, Expansion, &Deferred, &Recovered)) {
       // The invocation is recorded ahead of the statements it expands to.
       Marker = BuildMacroInvocationMarker(ULE, Args, ExclaimLoc, LParenLoc,
                                           RParenLoc);
@@ -8356,12 +8363,14 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
                                   SourceLocation RParenLoc,
                                   CallExpr::ADLCallKind UsesADL,
                                   TokenSequenceData &Expansion,
-                                  bool *Deferred) {
+                                  bool *Deferred, bool *Recovered) {
   static std::atomic<uint64_t> NextMacroRoleExpansionID{1};
   const uint64_t MacroRoleExpansionID =
       NextMacroRoleExpansionID.fetch_add(1, std::memory_order_relaxed);
   if (Deferred)
     *Deferred = false;
+  if (Recovered)
+    *Recovered = false;
   // Every kind of macro invocation (expression, member, operator,
   // declaration, mem-initializer) comes through here before its body runs,
   // and its expansion is parsed inside a MacroExpansionDepthRAII. Checking
@@ -8471,7 +8480,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     ParamValues.push_back(APValue(ReflectionKind::Expression, Arg));
   }
 
-  APValue Result;
+  APValue Result, Recovery;
   SmallVector<PartialDiagnosticAt, 8> Notes;
   // The macro conceptually expands at the invocation, so
   // macro_expansion_context() in its body must describe where the expansion
@@ -8486,7 +8495,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       break;
     }
   if (!Expr::EvaluateMacroBody(Macro, ParamValues, Result, Context, Notes,
-                               InvocationContext, ParamInits) ||
+                               InvocationContext, ParamInits, &Recovery) ||
       !Result.isTokenSequence()) {
     // std::meta::expand_at_instantiation() in a templated context: the
     // expansion waits for instantiation, where the macro is evaluated again.
@@ -8529,6 +8538,15 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
         for (const PartialDiagnosticAt &PD : Notes)
           if (PD.second.getDiagID() == diag::remark_macro_role)
             Diag(PD.first, PD.second) << MacroRoleExpansionID;
+      // A recovery expansion the body recorded stands in for the failed one,
+      // for a caller that can use it. The program stays ill-formed: the
+      // located errors were reported.
+      if (Recovered && Result.isTokenSequence() &&
+          Recovery.isTokenSequence()) {
+        Expansion = Recovery.getTokenSequence();
+        *Recovered = true;
+        return false;
+      }
       return true;
     }
     // A std::constexpr_error_str in the body is the macro explicitly
@@ -8583,11 +8601,13 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
 ExprResult Sema::BuildExpressionMacroExpansion(
     Expr *Fn, FunctionDecl *Macro, SourceLocation LParenLoc,
     ArrayRef<Expr *> Args, SourceLocation RParenLoc,
-    CallExpr::ADLCallKind UsesADL, llvm::function_ref<ExprResult()> Defer) {
+    CallExpr::ADLCallKind UsesADL, llvm::function_ref<ExprResult()> Defer,
+    bool AllowRecovery) {
   TokenSequenceData Expansion;
-  bool Deferred = false;
+  bool Deferred = false, Recovered = false;
   if (EvaluateMacroExpansion(Fn, Macro, LParenLoc, Args, RParenLoc, UsesADL,
-                             Expansion, Defer ? &Deferred : nullptr))
+                             Expansion, Defer ? &Deferred : nullptr,
+                             AllowRecovery ? &Recovered : nullptr))
     return Deferred ? Defer() : ExprError();
 
   // Interpolated argument expressions were materialized as bare opaque
@@ -8616,6 +8636,19 @@ ExprResult Sema::BuildExpressionMacroExpansion(
     return ExprError();
   if (::CheckMacroArgumentEvaluation(*this, {Parsed.get()}, ArgOVEs))
     return ExprError();
+  // A recovery expansion is parsed (its names are resolved and its errors
+  // reported) but stands for no value: the enclosing expression is not
+  // checked against it. It keeps the parsed expression's type and value
+  // category, so that using it as an lvalue reports nothing more either.
+  if (Recovered) {
+    Expr *E = Parsed.get();
+    QualType T = E->getType();
+    if (E->isLValue())
+      T = Context.getLValueReferenceType(T);
+    else if (E->isXValue())
+      T = Context.getRValueReferenceType(T);
+    return CreateRecoveryExpr(Fn->getBeginLoc(), RParenLoc, {E}, T);
+  }
   return Parsed;
 }
 

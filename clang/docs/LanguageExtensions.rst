@@ -1915,6 +1915,19 @@ successful expansion. If expansions assign different kinds or modifiers to the s
 Roles are not delivered after a fatal error, and roles attached to tokens stored in PCH files or named modules are not
 shown by clangd. A role remark at a token in another file is ignored for main-file highlighting.
 
+``__recover(token_sequence)`` records a recovery expansion for the invocation being expanded; a later call replaces an
+earlier one. It returns ``true`` when it records, which happens only in the final evaluation of a macro body; outside a
+macro body, or in a speculative evaluation, it records nothing and returns ``false``. The recovery is used only when
+the body reported a located error with ``__error`` and still returned a token sequence. A body that fails otherwise,
+or that only calls ``std::constexpr_error_str``, uses no recovery, and neither does a body that reported no located
+error. Expression, declaration and statement invocations (``name!(...)``) then parse the recovery in place of the
+failed expansion; member, operator and mem-initializer invocations, and declaration or statement invocations expanded
+at template instantiation, ignore it. Diagnostics from parsing the recovery are reported as usual, with an "in
+expansion of" note for an expression invocation. The located errors have already been reported, so the program stays
+ill-formed. In expression position the result is a recovery expression with the recovery's type and value category:
+names in the recovery are resolved and can be highlighted and hovered, but the enclosing expression is not checked
+against the recovered value, and a variable declared ``auto`` from it is invalid.
+
 The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``
 that contains the completion token. ``kind`` is one of ``text``, ``method``, ``property``, ``class_``, ``field``,

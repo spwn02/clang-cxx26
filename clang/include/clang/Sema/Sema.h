@@ -17198,11 +17198,17 @@ public:
   /// Evaluate an expression-position macro and parse its expansion. If the
   /// macro asks to wait for instantiation, returns what \p Defer builds (the
   /// deferred invocation); without \p Defer, that is an error.
+  ///
+  /// With \p AllowRecovery (a 'name!(...)' invocation, not a member or
+  /// operator one), a macro that reported located errors parses its recovery
+  /// expansion (see EvaluateMacroExpansion) instead, and the result is a
+  /// RecoveryExpr of the recovery's type around it.
   ExprResult BuildExpressionMacroExpansion(
       Expr *Fn, FunctionDecl *Macro, SourceLocation LParenLoc,
       ArrayRef<Expr *> Args, SourceLocation RParenLoc,
       CallExpr::ADLCallKind UsesADL,
-      llvm::function_ref<ExprResult()> Defer = nullptr);
+      llvm::function_ref<ExprResult()> Defer = nullptr,
+      bool AllowRecovery = false);
   /// Overload resolution for a macro invocation. Returns true on (diagnosed)
   /// error.
   bool ResolveMacroCallee(Scope *S, UnresolvedLookupExpr *Callee,
@@ -17241,12 +17247,19 @@ public:
   /// context, returns true without a diagnostic and sets \p *Deferred; the
   /// caller then defers the invocation to instantiation. A caller that cannot
   /// defer passes null, and that case is diagnosed.
+  ///
+  /// If the body returned after reporting located errors (which are
+  /// diagnosed) and recorded a recovery expansion (std::meta::__x::__recover),
+  /// a caller that passes \p Recovered gets the recovery as \p Expansion:
+  /// this returns false and sets \p *Recovered. Otherwise the recovery is
+  /// ignored.
   bool EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
                               SourceLocation LParenLoc, ArrayRef<Expr *> Args,
                               SourceLocation RParenLoc,
                               CallExpr::ADLCallKind UsesADL,
                               TokenSequenceData &Expansion,
-                              bool *Deferred = nullptr);
+                              bool *Deferred = nullptr,
+                              bool *Recovered = nullptr);
   /// Class templates (patterns) whose specializations receive members the
   /// pattern does not have: a class-scope macro invocation or a consteval
   /// block is expanded or evaluated per specialization. See
@@ -17329,10 +17342,12 @@ public:
 
   /// Resolve and evaluate a macro invocation that was deferred from a
   /// template, with already-substituted callee and arguments.
+  /// (\p Recovered as for EvaluateMacroExpansion.)
   bool EvaluateMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
                                SourceLocation LParenLoc, MultiExprArg Args,
                                SourceLocation RParenLoc,
-                               TokenSequenceData &Expansion);
+                               TokenSequenceData &Expansion,
+                               bool *Recovered = nullptr);
 
   /// While the parser builds a mem-initializer: its position among the
   /// written ones (see DeferredMemInit). ~0u otherwise, e.g. when

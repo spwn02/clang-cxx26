@@ -203,6 +203,7 @@ enum : unsigned {
   __metafn_macro_token_role,
   __metafn_is_completion,
   __metafn_macro_complete,
+  __metafn_macro_recover,
 };
 } // namespace __detail
 

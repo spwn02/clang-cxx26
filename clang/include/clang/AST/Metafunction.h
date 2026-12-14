@@ -105,6 +105,10 @@ public:
   // buffer (or, given a null one, returns their count).
   bool isMemberGather() const;
 
+  // std::meta::__x::__recover, done natively: it records the recovery
+  // expansion of the macro body being evaluated in the evaluator's state.
+  bool isMacroRecover() const;
+
   unsigned getMinArgs() const {
     return MinArgs;
   }
