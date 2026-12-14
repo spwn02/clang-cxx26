@@ -2939,7 +2939,7 @@ static bool macro_token_role(APValue &Result, ASTContext &C, MetaActions &Meta,
   const uint64_t Kind = KindValue.getInt().getZExtValue();
   const uint64_t Modifiers = ModifiersValue.getInt().getZExtValue();
   constexpr uint64_t ValidModifiers = (1u << 18) - 1;
-  if (Kind > 22 || (Modifiers & ~ValidModifiers))
+  if (Kind > 28 || (Modifiers & ~ValidModifiers))
     return true;
 
   const SourceManager &SM = C.getSourceManager();

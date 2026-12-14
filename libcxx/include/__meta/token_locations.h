@@ -52,6 +52,12 @@ enum class __semantic_token_kind : unsigned char {
   operator_ = 20,
   bracket = 21,
   label = 22,
+  string = 23,
+  keyword = 24,
+  number = 25,
+  regexp = 26,
+  decorator = 27,
+  event = 28,
 };
 
 enum class __semantic_token_modifier : unsigned {

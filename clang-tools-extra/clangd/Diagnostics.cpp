@@ -691,7 +691,7 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
         Info.getArgKind(2) == DiagnosticsEngine::ak_uint) {
       uint64_t Kind = Info.getArgUInt(0);
       uint64_t Modifiers = Info.getArgUInt(1);
-      if (Kind <= 22 && Modifiers < (1u << 18))
+      if (Kind <= 28 && Modifiers < (1u << 18))
         MacroRoleCollector->push_back(
             {Info.getLocation(), static_cast<unsigned>(Kind),
              static_cast<uint32_t>(Modifiers), Info.getArgUInt(2),

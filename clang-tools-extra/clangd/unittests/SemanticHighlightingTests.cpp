@@ -1434,7 +1434,7 @@ std::vector<HighlightingToken> tokens(llvm::StringRef MarkedText) {
   std::vector<HighlightingToken> Results;
   for (const Range& R : A.ranges())
     Results.push_back({HighlightingKind::Variable, 0, R});
-  for (unsigned I = 0; I < static_cast<unsigned>(HighlightingKind::LastKind); ++I) {
+  for (unsigned I = 0; I <= static_cast<unsigned>(HighlightingKind::LastKind); ++I) {
     HighlightingKind Kind = static_cast<HighlightingKind>(I);
     for (const Range& R : A.ranges(llvm::to_string(Kind)))
       Results.push_back({Kind, 0, R});
@@ -1630,6 +1630,70 @@ int bad = failed!($failed[[failed_token]]); // error-ok
   EXPECT_THAT(AST.getDiagnostics(),
               Not(Contains(::testing::Field(&Diag::Message,
                                             ::testing::HasSubstr("macro role")))));
+}
+
+TEST(SemanticHighlighting, MacroRoleKinds) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro new_kinds(token_sequence ts) {
+  (void)mx::__role(ts[0], mx::__semantic_token_kind::string);
+  (void)mx::__role(ts[1], mx::__semantic_token_kind::keyword);
+  (void)mx::__role(ts[2], mx::__semantic_token_kind::number);
+  (void)mx::__role(ts[3], mx::__semantic_token_kind::regexp);
+  (void)mx::__role(ts[4], mx::__semantic_token_kind::decorator);
+  (void)mx::__role(ts[5], mx::__semantic_token_kind::event);
+  return @@{ 0 };
+}
+int use = new_kinds!($string[[s1]] $keyword[[s2]] $number[[s3]] $regexp[[s4]] $decorator[[s5]] $event[[s6]]);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Tokens = getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  const std::pair<const char *, HighlightingKind> Expected[] = {
+      {"string", HighlightingKind::String},
+      {"keyword", HighlightingKind::Keyword},
+      {"number", HighlightingKind::Number},
+      {"regexp", HighlightingKind::Regexp},
+      {"decorator", HighlightingKind::Decorator},
+      {"event", HighlightingKind::Event}};
+  for (const auto &E : Expected) {
+    Range R = Test.range(E.first);
+    const HighlightingToken *Found = nullptr;
+    for (const auto &T : Tokens)
+      if (T.R == R)
+        Found = &T;
+    ASSERT_NE(Found, nullptr) << E.first;
+    EXPECT_EQ(Found->Kind, E.second) << E.first;
+  }
+}
+
+TEST(SemanticHighlighting, LegendIndicesStable) {
+  const char *Expected[] = {
+      "variable", "variable", "parameter", "function", "method", "function",
+      "property", "variable", "class", "interface", "enum", "enumMember",
+      "type", "type", "unknown", "namespace", "typeParameter", "concept",
+      "type", "macro", "modifier", "operator", "bracket", "label", "comment",
+      "string", "keyword", "number", "regexp", "decorator", "event"};
+  ASSERT_EQ(unsigned(HighlightingKind::LastKind) + 1, std::size(Expected));
+  for (unsigned I = 0; I <= unsigned(HighlightingKind::LastKind); ++I)
+    EXPECT_EQ(toSemanticTokenType(HighlightingKind(I)), Expected[I])
+        << "index " << I;
+}
+
+TEST(SemanticHighlighting, KindsFromString) {
+  for (auto [Name, Kind] :
+       {std::pair<const char *, HighlightingKind>{"String", HighlightingKind::String},
+        {"Keyword", HighlightingKind::Keyword},
+        {"Number", HighlightingKind::Number},
+        {"Regexp", HighlightingKind::Regexp},
+        {"Decorator", HighlightingKind::Decorator},
+        {"Event", HighlightingKind::Event}})
+    EXPECT_EQ(highlightingKindFromString(Name), Kind) << Name;
 }
 
 } // namespace

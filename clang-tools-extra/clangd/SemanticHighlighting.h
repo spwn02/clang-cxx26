@@ -58,7 +58,16 @@ enum class HighlightingKind {
   // rather than a token style.
   InactiveCode,
 
-  LastKind = InactiveCode
+  // Kinds sent by expression macros (role kinds 23-28). They follow
+  // InactiveCode so that the legend indices of the older kinds stay stable.
+  String,
+  Keyword,
+  Number,
+  Regexp,
+  Decorator,
+  Event,
+
+  LastKind = Event
 };
 
 llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, HighlightingKind K);

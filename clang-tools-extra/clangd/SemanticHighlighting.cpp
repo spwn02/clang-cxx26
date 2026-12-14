@@ -68,6 +68,12 @@ std::optional<HighlightingKind> macroRoleKind(unsigned Kind) {
   case 20: return HighlightingKind::Operator;
   case 21: return HighlightingKind::Bracket;
   case 22: return HighlightingKind::Label;
+  case 23: return HighlightingKind::String;
+  case 24: return HighlightingKind::Keyword;
+  case 25: return HighlightingKind::Number;
+  case 26: return HighlightingKind::Regexp;
+  case 27: return HighlightingKind::Decorator;
+  case 28: return HighlightingKind::Event;
   }
   return std::nullopt;
 }
@@ -1437,6 +1443,18 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, HighlightingKind K) {
     return OS << "Label";
   case HighlightingKind::InactiveCode:
     return OS << "InactiveCode";
+  case HighlightingKind::String:
+    return OS << "String";
+  case HighlightingKind::Keyword:
+    return OS << "Keyword";
+  case HighlightingKind::Number:
+    return OS << "Number";
+  case HighlightingKind::Regexp:
+    return OS << "Regexp";
+  case HighlightingKind::Decorator:
+    return OS << "Decorator";
+  case HighlightingKind::Event:
+    return OS << "Event";
   }
   llvm_unreachable("invalid HighlightingKind");
 }
@@ -1467,6 +1485,12 @@ highlightingKindFromString(llvm::StringRef Name) {
       {"Operator", HighlightingKind::Operator},
       {"Bracket", HighlightingKind::Bracket},
       {"InactiveCode", HighlightingKind::InactiveCode},
+      {"String", HighlightingKind::String},
+      {"Keyword", HighlightingKind::Keyword},
+      {"Number", HighlightingKind::Number},
+      {"Regexp", HighlightingKind::Regexp},
+      {"Decorator", HighlightingKind::Decorator},
+      {"Event", HighlightingKind::Event},
   };
 
   auto It = Lookup.find(Name);
@@ -1638,6 +1662,18 @@ llvm::StringRef toSemanticTokenType(HighlightingKind Kind) {
     return "label";
   case HighlightingKind::InactiveCode:
     return "comment";
+  case HighlightingKind::String:
+    return "string";
+  case HighlightingKind::Keyword:
+    return "keyword";
+  case HighlightingKind::Number:
+    return "number";
+  case HighlightingKind::Regexp:
+    return "regexp";
+  case HighlightingKind::Decorator:
+    return "decorator";
+  case HighlightingKind::Event:
+    return "event";
   }
   llvm_unreachable("unhandled HighlightingKind");
 }
