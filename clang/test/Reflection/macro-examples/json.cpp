@@ -61,7 +61,7 @@ auto settings() {
 }
 #define ID(x) (x)
 auto wrapped() { return ID(json!({"key": 1})); }
-
+auto negative() { return json!({"t": -2.5}); }
 #elif defined(CASE_FAIL)
 
 // The macro reports an error.
@@ -99,18 +99,33 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 // FIXIT: json.cpp:28:24: error: object key must be a string literal
 // FIXIT: fix-it:"{{.*}}json.cpp":{28:24-28:25}:"\"a\""
 
-// Each key is a field (6), as the declaration of its member (modifier 1); in
+// Each key is a field (6), as the declaration of its member (modifier 1); a
+// string value is a string (23), true, false and null keywords (24), a number a
+// number (25); in
 // the second function, the four keys of the object, and in the third, the key
 // of an invocation inside a preprocessor macro argument.
 // ROLE: json.cpp:57:17: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:57:25: remark: macro role kind=25 modifiers=0
 // ROLE: json.cpp:57:31: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:57:37: remark: macro role kind=24 modifiers=0
 // ROLE: json.cpp:60:18: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:60:26: remark: macro role kind=25 modifiers=0
 // ROLE: json.cpp:60:32: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:60:42: remark: macro role kind=23 modifiers=0
+// ROLE: json.cpp:60:51: remark: macro role kind=23 modifiers=0
 // ROLE: json.cpp:60:60: remark: macro role kind=6 modifiers=1
 // ROLE: json.cpp:60:69: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:60:80: remark: macro role kind=24 modifiers=0
 // ROLE: json.cpp:60:86: remark: macro role kind=6 modifiers=1
 // ROLE: json.cpp:60:107: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:60:123: remark: macro role kind=23 modifiers=0
 // ROLE: json.cpp:63:35: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:63:42: remark: macro role kind=25 modifiers=0
+// A '-' that touches its number is part of it: the range is two tokens, a role
+// on each (line 64).
+// ROLE: json.cpp:64:33: remark: macro role kind=6 modifiers=1
+// ROLE: json.cpp:64:38: remark: macro role kind=25 modifiers=0
+// ROLE: json.cpp:64:39: remark: macro role kind=25 modifiers=0
 
 // The expansion of json!({"port": 8080, "ok": true}): a do expression that
 // declares the struct (a member for each key, annotated with the key, whose
@@ -135,7 +150,9 @@ auto in_array = json!({"list": [1, {"deep": cert_pa}]});
 // roles are reported after the error.
 // FAILROLE: json.cpp:68:30: error: duplicate key "a"
 // FAILROLE: json.cpp:68:22: remark: macro role kind=6 modifiers=1 expansion=
+// FAILROLE: json.cpp:68:27: remark: macro role kind=25 modifiers=0 expansion=
 // FAILROLE: json.cpp:68:30: remark: macro role kind=6 modifiers=1 expansion=
+// FAILROLE: json.cpp:68:35: remark: macro role kind=25 modifiers=0 expansion=
 
 // Completing in a value: the user's tokens are injected, so ordinary C++
 // completion offers the variable; the macro offers no candidate of its own,

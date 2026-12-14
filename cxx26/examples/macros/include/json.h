@@ -327,6 +327,14 @@ private:
 
   // ------------------------------------------------------ type inference ----
 
+  // A number is one role, with its '-' when it has one.
+  consteval void number_role(bool negative, std::size_t i, token t) const {
+    if (negative)
+      (void)mx::__role(t_[i], t, mx::__semantic_token_kind::number);
+    else
+      (void)mx::__role(t, mx::__semantic_token_kind::number);
+  }
+
   // A literal (a string, a number with an optional '-', true, false, null)
   // that fills [i, end) by itself.
   consteval std::optional<value> literal_value(std::size_t i, std::size_t end) const {
@@ -337,23 +345,33 @@ private:
     // (Only the first character is looked at before the costly checks of a
     // literal's text: a large input has many values.)
     const char first = spelling(negative ? i + 1 : i)[0];
-    if (!negative && first == 't' && spelling(i) == "true")
+    if (!negative && first == 't' && spelling(i) == "true") {
+      (void)mx::__role(t, mx::__semantic_token_kind::keyword);
       return value{^^{ bool }, ^^{ bool{\(t)} }};
-    if (!negative && first == 'f' && spelling(i) == "false")
+    }
+    if (!negative && first == 'f' && spelling(i) == "false") {
+      (void)mx::__role(t, mx::__semantic_token_kind::keyword);
       return value{^^{ bool }, ^^{ bool{\(t)} }};
-    if (!negative && first == 'n' && spelling(i) == "null")
+    }
+    if (!negative && first == 'n' && spelling(i) == "null") {
+      (void)mx::__role(t, mx::__semantic_token_kind::keyword);
       return value{^^{ ::std::nullptr_t }, ^^{ ::std::nullptr_t{} }};
+    }
     if (!negative && (first == '"' || first == 'R' || first == 'u' || first == 'U' || first == 'L') &&
-        macro_kit::string_value(t))
+        macro_kit::string_value(t)) {
+      (void)mx::__role(t, mx::__semantic_token_kind::string);
       return value{^^{ ::std::string_view }, ^^{ ::std::string_view{\(t)} }};
+    }
     if (first < '0' || first > '9')
       return std::nullopt;
     if (macro_kit::integer_value(t)) {
+      number_role(negative, i, t);
       if (negative)
         return value{^^{ ::std::int64_t }, ^^{ ::std::int64_t{-\(t)} }};
       return value{^^{ ::std::int64_t }, ^^{ ::std::int64_t{\(t)} }};
     }
     if (macro_kit::number_value(t)) {
+      number_role(negative, i, t);
       if (negative)
         return value{^^{ double }, ^^{ double{-\(t)} }};
       return value{^^{ double }, ^^{ double{\(t)} }};

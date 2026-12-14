@@ -324,6 +324,8 @@ private:
     for (std::size_t k = begin; k < end; ++k)
       if (s[k] == '.')
         l.integer = false;
+    if (begin == 0 && end == s.size()) // (a word such as 2x or x_1 is no number)
+      (void)mx::__role(t_[i], mx::__semantic_token_kind::number);
     if (l.integer && end - begin <= 15) {
       for (std::size_t k = begin; k < end; ++k)
         l.value = l.value * 10 + (s[k] - '0');

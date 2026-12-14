@@ -550,6 +550,7 @@ private:
         return none;
       }
       ++pos_;
+      (void)mx::__role(t_[i], mx::__semantic_token_kind::string);
       node n{kind::literal};
       n.at = i;
       return add(std::move(n));
@@ -591,6 +592,7 @@ private:
       error(open, "expected ']'");
       return none;
     }
+    (void)mx::__role(t_[open], t_[pos_], mx::__semantic_token_kind::regexp);
     ++pos_;
     if (n.items.empty()) {
       error(open, "a character class needs at least one character");

@@ -30,6 +30,18 @@ semantic-tokens never-contain 7:40:4:unknown
 # spelled token.
 semantic-tokens must-contain 13:43:1:macro
 semantic-tokens must-contain 13:44:4:macro
+# A number is a number, in a valid invocation, in one with an error and inside a
+# preprocessor macro argument.
+semantic-tokens must-contain 3:38:1:number
+semantic-tokens never-contain 3:38:1:unknown
+semantic-tokens must-contain 3:48:1:number
+semantic-tokens never-contain 3:48:1:unknown
+semantic-tokens must-contain 4:63:1:number
+semantic-tokens never-contain 4:63:1:unknown
+semantic-tokens must-contain 7:48:1:number
+semantic-tokens never-contain 7:48:1:unknown
+semantic-tokens must-contain 13:59:1:number
+semantic-tokens never-contain 13:59:1:unknown
 # Hover on a standalone variable of a valid invocation shows the C++ variable
 # (the formula's b, then d), though others in the file are wrong.
 hover-b must-contain param `b`

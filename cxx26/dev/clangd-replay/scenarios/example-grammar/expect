@@ -13,6 +13,24 @@ semantic-tokens must-contain 8:7:4:class:globalScope
 semantic-tokens never-contain 3:12:4:class:declaration
 semantic-tokens never-contain 3:3:4:unknown
 semantic-tokens never-contain 8:7:4:unknown
+# A "literal" is a string and a character class a regexp, each of its tokens
+# from '[' through ']'; the same in an invocation with an error.
+semantic-tokens must-contain 3:19:3:string
+semantic-tokens never-contain 3:19:3:unknown
+semantic-tokens must-contain 3:25:3:string
+semantic-tokens never-contain 3:25:3:unknown
+semantic-tokens must-contain 6:12:1:regexp
+semantic-tokens never-contain 6:12:1:unknown
+semantic-tokens must-contain 6:13:3:regexp
+semantic-tokens never-contain 6:13:3:unknown
+semantic-tokens must-contain 6:16:1:regexp
+semantic-tokens never-contain 6:16:1:unknown
+semantic-tokens must-contain 6:17:3:regexp
+semantic-tokens never-contain 6:17:3:unknown
+semantic-tokens must-contain 6:20:1:regexp
+semantic-tokens never-contain 6:20:1:unknown
+semantic-tokens must-contain 10:37:3:string
+semantic-tokens never-contain 10:37:3:unknown
 # Go-to-definition from user code reaches the rule's definition in the grammar.
 definition-user-code must-contain 1 results
 definition-user-code must-contain 4:3

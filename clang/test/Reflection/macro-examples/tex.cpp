@@ -126,19 +126,27 @@ double variable(double alpha) { return tex!(2 + a ); }
 // FIXIT: tex.cpp:56:21: error: unknown command '\upsilon'; did you mean '\epsilon'?
 // FIXIT: fix-it:"{{.*}}tex.cpp":{56:21-56:29}:"\\epsilon"
 
-// Each command is a macro (18) on the backslash and on the name: two tokens.
+// Each command is a macro (18) on the backslash and on the name: two tokens;
+// each number is a number (25).
 // Nothing else has a role: not the operators, not the variables (a Greek
 // letter is the C++ variable it names, and it is highlighted as one).
+// ROLE: tex.cpp:66:35: remark: macro role kind=25 modifiers=0
+// ROLE: tex.cpp:66:45: remark: macro role kind=25 modifiers=0
+// ROLE: tex.cpp:66:49: remark: macro role kind=25 modifiers=0
 // ROLE: tex.cpp:66:29: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:66:30: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:66:39: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:66:40: remark: macro role kind=18 modifiers=0
+// ROLE: tex.cpp:67:48: remark: macro role kind=25 modifiers=0
+// ROLE: tex.cpp:67:53: remark: macro role kind=25 modifiers=0
 // ROLE: tex.cpp:67:37: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:67:38: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:67:43: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:67:44: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:68:64: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:68:65: remark: macro role kind=18 modifiers=0
+// ROLE: tex.cpp:69:52: remark: macro role kind=25 modifiers=0
+// ROLE: tex.cpp:69:68: remark: macro role kind=25 modifiers=0
 // ROLE: tex.cpp:69:42: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:69:43: remark: macro role kind=18 modifiers=0
 // ROLE: tex.cpp:69:53: remark: macro role kind=18 modifiers=0
@@ -177,6 +185,9 @@ double variable(double alpha) { return tex!(2 + a ); }
 // The macro reports an error: the roles it set for the commands before it
 // are still reported, after the error, so a wrong formula keeps its colours.
 // FAILROLE: tex.cpp:{{[0-9]+}}:41: error: division by zero
+// FAILROLE: tex.cpp:74:28: remark: macro role kind=25 modifiers=0 expansion=
+// FAILROLE: tex.cpp:74:38: remark: macro role kind=25 modifiers=0 expansion=
+// FAILROLE: tex.cpp:74:42: remark: macro role kind=25 modifiers=0 expansion=
 // FAILROLE: tex.cpp:74:22: remark: macro role kind=18 modifiers=0 expansion=
 // FAILROLE: tex.cpp:74:23: remark: macro role kind=18 modifiers=0 expansion=
 // FAILROLE: tex.cpp:74:32: remark: macro role kind=18 modifiers=0 expansion=

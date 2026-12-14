@@ -150,50 +150,55 @@ auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 // FIXIT: fix-it:"{{.*}}sql.cpp":{47:40-47:40}:" FROM"
 // FIXIT: sql.cpp:48:26: error: expression macro 'sql<^^(namespace)>' reported an error
 
-// Roles of the first query (line 84): keywords are macro (18), the table is
+// Roles of the first query (line 84): keywords are keyword (24), strings string
+// (23), numbers number (25), the table is
 // a class (8), the alias a variable (0, declared where `AS u` names it), each
 // column a field (6). The order they are set in is the order of the parse,
 // not of the text (the select list is resolved once its table is known), and
 // the lines below follow it; no other token of the run has a role.
-// ROLE: sql.cpp:84:23: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:84:44: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:84:23: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:84:44: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:84:49: remark: macro role kind=8 modifiers=0
-// ROLE: sql.cpp:84:55: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:84:55: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:84:58: remark: macro role kind=0 modifiers=1
 // ROLE: sql.cpp:84:30: remark: macro role kind=0 modifiers=0
 // ROLE: sql.cpp:84:32: remark: macro role kind=6 modifiers=0
 // ROLE: sql.cpp:84:38: remark: macro role kind=0 modifiers=0
 // ROLE: sql.cpp:84:40: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:84:60: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:84:60: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:84:66: remark: macro role kind=0 modifiers=0
 // ROLE: sql.cpp:84:68: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:84:84: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:84:84: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:84:88: remark: macro role kind=0 modifiers=0
 // ROLE: sql.cpp:84:90: remark: macro role kind=6 modifiers=0
+// ROLE: sql.cpp:84:98: remark: macro role kind=23 modifiers=0
 // The lower-case query (line 87): `or`, `and` and `not` are C++ alternative
 // tokens, and are keywords all the same; `*` and the operators get no role.
-// ROLE: sql.cpp:87:23: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:87:32: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:87:23: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:87:32: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:87:37: remark: macro role kind=8 modifiers=0
-// ROLE: sql.cpp:87:44: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:87:50: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:87:44: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:87:50: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:87:54: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:87:61: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:87:59: remark: macro role kind=25 modifiers=0
+// ROLE: sql.cpp:87:61: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:87:64: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:87:77: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:87:73: remark: macro role kind=25 modifiers=0
+// ROLE: sql.cpp:87:77: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:87:81: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:87:93: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:87:99: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:87:108: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:87:89: remark: macro role kind=23 modifiers=0
+// ROLE: sql.cpp:87:93: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:87:99: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:87:108: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:87:102: remark: macro role kind=6 modifiers=0
 // An invocation inside a preprocessor macro argument still gets its roles
 // (line 90: SELECT, FROM, the table, the column, ORDER, BY).
-// ROLE: sql.cpp:90:41: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:90:51: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:90:41: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:90:51: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:90:56: remark: macro role kind=8 modifiers=0
 // ROLE: sql.cpp:90:48: remark: macro role kind=6 modifiers=0
-// ROLE: sql.cpp:90:63: remark: macro role kind=18 modifiers=0
-// ROLE: sql.cpp:90:69: remark: macro role kind=18 modifiers=0
+// ROLE: sql.cpp:90:63: remark: macro role kind=24 modifiers=0
+// ROLE: sql.cpp:90:69: remark: macro role kind=24 modifiers=0
 // ROLE: sql.cpp:90:72: remark: macro role kind=6 modifiers=0
 
 // The expansion of the first query: a do expression that declares a variable
@@ -227,8 +232,8 @@ auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 // The macro reports an error: the roles it set (SELECT and FROM) are still
 // reported, after the error; the table named by the error has none.
 // FAILROLE: sql.cpp:95:45: error: unknown table 'user'; did you mean 'users'?
-// FAILROLE: sql.cpp:95:28: remark: macro role kind=18 modifiers=0 expansion=
-// FAILROLE: sql.cpp:95:40: remark: macro role kind=18 modifiers=0 expansion=
+// FAILROLE: sql.cpp:95:28: remark: macro role kind=24 modifiers=0 expansion=
+// FAILROLE: sql.cpp:95:40: remark: macro role kind=24 modifiers=0 expansion=
 
 // Completing at the column of the select list or after `u.`: the columns of
 // the table named after the cursor (field, with the type), and no column of

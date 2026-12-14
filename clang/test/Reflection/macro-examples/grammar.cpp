@@ -108,12 +108,25 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 // FIXIT: grammar.cpp:27:22: error: expected '=' after rule name
 // FIXIT: fix-it:"{{.*}}grammar.cpp":{27:23-27:23}:" ="
 
-// Each rule name is a class (8) at its definition, a declaration (1); nothing
-// else is given a role (--implicit-check-not).
+// Each rule name is a class (8) at its definition, a declaration (1); each
+// "literal" is a string (23), and each character class a regexp (26), one role
+// on each of its tokens from '[' through ']'; nothing else is given a role
+// (--implicit-check-not).
 // ROLE: grammar.cpp:48:3: remark: macro role kind=8 modifiers=1
 // ROLE: grammar.cpp:49:3: remark: macro role kind=8 modifiers=1
 // ROLE: grammar.cpp:50:3: remark: macro role kind=8 modifiers=1
 // ROLE: grammar.cpp:51:3: remark: macro role kind=8 modifiers=1
+// ROLE: grammar.cpp:48:19: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:48:25: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:49:21: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:49:27: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:50:21: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:50:30: remark: macro role kind=23 modifiers=0
+// ROLE: grammar.cpp:51:12: remark: macro role kind=26 modifiers=0
+// ROLE: grammar.cpp:51:13: remark: macro role kind=26 modifiers=0
+// ROLE: grammar.cpp:51:16: remark: macro role kind=26 modifiers=0
+// ROLE: grammar.cpp:51:17: remark: macro role kind=26 modifiers=0
+// ROLE: grammar.cpp:51:20: remark: macro role kind=26 modifiers=0
 
 // The expansion (a declaration macro's invocation is a ConstevalBlockDecl; its
 // expansion is the declarations that follow): the rule struct, declared
@@ -139,6 +152,7 @@ grammar!(nullable { start = mid te; mid = "x"?; other = "y"; });
 // FAILROLE: grammar.cpp:61:29: error: undefined rule 'trem'; did you mean 'term'?
 // FAILROLE: grammar.cpp:61:22: remark: macro role kind=8 modifiers=1 expansion=
 // FAILROLE: grammar.cpp:61:35: remark: macro role kind=8 modifiers=1 expansion=
+// FAILROLE: grammar.cpp:61:42: remark: macro role kind=23 modifiers=0 expansion=
 
 // Completing 'expr = te': the rules that would not make this use left
 // recursive. 'expr' itself is not offered, and the macro reports no error: 'te'

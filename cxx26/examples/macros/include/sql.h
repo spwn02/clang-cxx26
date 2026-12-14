@@ -598,7 +598,7 @@ public:
       error(t_[0], "expected SELECT");
       return;
     }
-    role(0, mx::__semantic_token_kind::macro);
+    role(0, mx::__semantic_token_kind::keyword);
     pos_ = 1;
     std::vector<reference> selected;
     if (!select_list(selected))
@@ -607,7 +607,7 @@ public:
       return;
     resolve_selected(selected);
     if (pos_ < n_ && is_keyword(pos_, keyword::where)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
       const predicate p = parse_or();
       if (!p.ok)
         return;
@@ -809,7 +809,7 @@ private:
       offer_keywords({"FROM"});
       ++pos_;
     } else if (is_keyword(pos_, keyword::from)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
     } else if (pos_ < n_) {
       if (!is_plain_name(pos_)) {
         error(t_[pos_], "expected FROM clause");
@@ -833,7 +833,7 @@ private:
     table_at_ = pos_++;
     find_table();
     if (is_keyword(pos_, keyword::as)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
       if (at_cursor()) {
         ++pos_; // the user is naming it
         return true;
@@ -956,12 +956,12 @@ private:
 
   // `ORDER BY reference [ASC | DESC]`.
   consteval bool order_clause() {
-    role(pos_++, mx::__semantic_token_kind::macro);
+    role(pos_++, mx::__semantic_token_kind::keyword);
     if (at_cursor()) {
       offer_keywords({"BY"});
       ++pos_;
     } else if (is_keyword(pos_, keyword::by)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
     } else {
       error(here(), "expected BY");
       return false;
@@ -988,7 +988,7 @@ private:
       ++pos_;
     } else if (is_keyword(pos_, keyword::asc) || is_keyword(pos_, keyword::desc)) {
       descending = keyword_[pos_] == keyword::desc;
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
     }
     if (table_known_)
       if (std::size_t c = resolve(ref); c != none) {
@@ -1004,7 +1004,7 @@ private:
   consteval predicate parse_or() {
     predicate left = parse_and();
     while (left.ok && is_keyword(pos_, keyword::or_)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
       const predicate right = parse_and();
       if (!right.ok)
         return {};
@@ -1017,7 +1017,7 @@ private:
   consteval predicate parse_and() {
     predicate left = parse_not();
     while (left.ok && is_keyword(pos_, keyword::and_)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
       const predicate right = parse_not();
       if (!right.ok)
         return {};
@@ -1029,7 +1029,7 @@ private:
 
   consteval predicate parse_not() {
     if (is_keyword(pos_, keyword::not_)) {
-      role(pos_++, mx::__semantic_token_kind::macro);
+      role(pos_++, mx::__semantic_token_kind::keyword);
       const predicate inner = parse_not();
       if (!inner.ok)
         return {};
@@ -1182,6 +1182,7 @@ private:
     }
     if (is_digit_or_dot(text_[at][0])) {
       out.kind = operand_kind::number;
+      role(at, mx::__semantic_token_kind::number);
       if (macro_kit::integer_value(t))
         out.init = negative ? ^^{ ::sql_lib::lit<long long>{-\(t)} } : ^^{ ::sql_lib::lit<long long>{\(t)} };
       else if (macro_kit::number_value(t))
@@ -1194,6 +1195,7 @@ private:
     }
     if (macro_kit::string_value(t)) {
       out.kind = operand_kind::string;
+      role(at, mx::__semantic_token_kind::string);
       out.init = ^^{ ::sql_lib::lit<::std::string_view>{\(t)} };
       return true;
     }

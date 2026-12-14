@@ -47,3 +47,15 @@ completion-before-paren never-contain macro_kit
 # spelled token.
 semantic-tokens must-contain 10:36:2:type
 semantic-tokens never-contain 10:36:2:variable
+# The number of a quantity is a number, in a valid invocation, in one with an
+# error and inside a preprocessor macro argument.
+semantic-tokens must-contain 3:28:1:number
+semantic-tokens never-contain 3:28:1:unknown
+semantic-tokens must-contain 3:35:3:number
+semantic-tokens never-contain 3:35:3:unknown
+semantic-tokens must-contain 4:29:4:number
+semantic-tokens never-contain 4:29:4:unknown
+semantic-tokens must-contain 8:29:1:number
+semantic-tokens never-contain 8:29:1:unknown
+semantic-tokens must-contain 10:34:1:number
+semantic-tokens never-contain 10:34:1:unknown

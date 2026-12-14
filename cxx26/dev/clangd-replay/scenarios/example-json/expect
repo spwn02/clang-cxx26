@@ -18,6 +18,18 @@ semantic-tokens never-contain 8:27:3:unknown
 # A key inside a preprocessor macro argument still gets its role, at the
 # spelled token.
 semantic-tokens must-contain 11:26:3:property:declaration
+# A value is a number, a string or a keyword (true, false, null); the same in an
+# invocation with an error and inside a preprocessor macro argument.
+semantic-tokens must-contain 6:28:4:number
+semantic-tokens never-contain 6:28:4:unknown
+semantic-tokens must-contain 6:44:7:string
+semantic-tokens never-contain 6:44:7:unknown
+semantic-tokens must-contain 6:82:4:keyword
+semantic-tokens never-contain 6:82:4:unknown
+semantic-tokens must-contain 8:24:1:number
+semantic-tokens never-contain 8:24:1:unknown
+semantic-tokens must-contain 11:31:1:number
+semantic-tokens never-contain 11:31:1:unknown
 # The duplicate key is reported at the second one, with the first as a note;
 # the unfinished name is an ordinary C++ error at the user's token.
 diagnostics must-contain Duplicate key "a" [related: First defined here]

@@ -336,6 +336,7 @@ private:
         return fail(i, "expected a number before unit '" + std::string(sp_[i]) + "'");
       return fail(i, "expected a number");
     }
+    role(i, mx::__semantic_token_kind::number);
     if (magnitude(*number) > std::numeric_limits<double>::max())
       return fail(i, "quantity is out of range");
     out.q = {*number, {}};

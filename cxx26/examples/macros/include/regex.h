@@ -1137,6 +1137,7 @@ consteval token_sequence compile(token_sequence ts) {
       (void)mx::__error(at, "regex! expects a pattern string");
     return ^^{ ::regex_lib::never{} };
   }
+  (void)mx::__role(at, mx::__semantic_token_kind::regexp);
   parser parse(*value, at, completing);
   program prog = parse.parse();
   if (ts.size() > 1 && !completing)

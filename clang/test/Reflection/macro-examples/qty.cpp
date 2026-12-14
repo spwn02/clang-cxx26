@@ -95,11 +95,15 @@ auto after_prefix = qty!(3 k);
 // FIXIT: qty.cpp:32:35: error: unknown unit 'sec'; did you mean 's'?
 // FIXIT: fix-it:"{{.*}}qty.cpp":{32:35-32:38}:"s"
 
-// Each unit is a type (13), each operator (the '^' too) an operator_ (20).
+// The number of each quantity is a number (25), each unit a type (13), each
+// operator (the '^' too) an operator_ (20).
+// ROLE: qty.cpp:44:32: remark: macro role kind=25 modifiers=0
 // ROLE: qty.cpp:44:37: remark: macro role kind=13 modifiers=0
 // ROLE: qty.cpp:44:38: remark: macro role kind=20 modifiers=0
 // ROLE: qty.cpp:44:39: remark: macro role kind=13 modifiers=0
 // ROLE: qty.cpp:44:40: remark: macro role kind=20 modifiers=0
+// ROLE: qty.cpp:45:38: remark: macro role kind=25 modifiers=0
+// ROLE: qty.cpp:46:30: remark: macro role kind=25 modifiers=0
 // A longer one: kg * m / s ^ 2 + N.
 // ROLE: qty.cpp:46:32: remark: macro role kind=13 modifiers=0
 // ROLE: qty.cpp:46:34: remark: macro role kind=20 modifiers=0
@@ -108,6 +112,7 @@ auto after_prefix = qty!(3 k);
 // ROLE: qty.cpp:46:37: remark: macro role kind=13 modifiers=0
 // ROLE: qty.cpp:46:38: remark: macro role kind=20 modifiers=0
 // ROLE: qty.cpp:46:41: remark: macro role kind=20 modifiers=0
+// ROLE: qty.cpp:46:43: remark: macro role kind=25 modifiers=0
 // ROLE: qty.cpp:46:45: remark: macro role kind=13 modifiers=0
 
 // The expansion of qty!(9.81 m/s^2): a do expression holding one anchor per
@@ -124,13 +129,16 @@ auto after_prefix = qty!(3 k);
 // AST: InitListExpr {{.*}}:'units::quantity<units::dim<1, 0, -2>>'
 // AST: value: Float 9.810000e+00
 
-// The macro reports an error: a failed unit lookup sets no role before it, so
-// none is reported; a mixed-dimension sum sets its roles first and they are
-// reported, after the error.
+// The macro reports an error: the roles it set are still reported, after the
+// error (for a failed unit lookup, only the number before it; the unit named
+// by the error has none).
 // FAILROLE: qty.cpp:51:22: error: unknown unit 'mtr'; did you mean 'm'?
+// FAILROLE: qty.cpp:51:20: remark: macro role kind=25 modifiers=0 expansion=
 // FAILROLE2: qty.cpp:56:25: error: cannot add length and time
+// FAILROLE2: qty.cpp:56:20: remark: macro role kind=25 modifiers=0 expansion=
 // FAILROLE2: qty.cpp:56:22: remark: macro role kind=13 modifiers=0 expansion=
 // FAILROLE2: qty.cpp:56:25: remark: macro role kind=20 modifiers=0 expansion=
+// FAILROLE2: qty.cpp:56:27: remark: macro role kind=25 modifiers=0 expansion=
 // FAILROLE2: qty.cpp:56:29: remark: macro role kind=13 modifiers=0 expansion=
 
 // Completing after 'qty!(3 ' offers every unit, as a value (7) with the name

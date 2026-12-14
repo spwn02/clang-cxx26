@@ -4,6 +4,14 @@
 # matcher.
 semantic-tokens must-contain 6:15:4:property:classScope
 semantic-tokens must-contain 5:70:5:method:readonly,classScope
+# The pattern string is a regexp, in a valid invocation, in one with an error
+# and inside a preprocessor macro argument.
+semantic-tokens must-contain 5:19:49:regexp
+semantic-tokens never-contain 5:19:49:unknown
+semantic-tokens must-contain 10:19:19:regexp
+semantic-tokens never-contain 10:19:19:unknown
+semantic-tokens must-contain 12:26:14:regexp
+semantic-tokens never-contain 12:26:14:unknown
 # Every error is at the string, with the macro's message; the fix is offered for
 # the misspelt name only. The valid invocation inside a preprocessor macro
 # argument adds none, and nothing cascades into the user's own code.
