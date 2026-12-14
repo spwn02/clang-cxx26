@@ -1903,17 +1903,25 @@ errors.
 ``__role`` marks a token or inclusive token range with one of these kinds: ``variable``, ``local_variable``,
 ``parameter``, ``function``, ``method``, ``static_method``, ``field``, ``static_field``, ``class_``, ``interface``,
 ``enum_``, ``enum_constant``, ``typedef_``, ``type``, ``namespace_``, ``template_parameter``, ``concept_``,
-``primitive``, ``macro``, ``modifier``, ``operator_``, ``bracket`` or ``label``. Supported modifiers are
+``primitive``, ``macro``, ``modifier``, ``operator_``, ``bracket``, ``label``, ``string``, ``keyword``, ``number``,
+``regexp``, ``decorator`` or ``event``. Supported modifiers are
 ``declaration``, ``definition``, ``deprecated``, ``deduced``, ``readonly``, ``static_``, ``abstract``, ``virtual_``,
 ``dependent_name``, ``default_library``, ``used_as_mutable_reference``, ``used_as_mutable_pointer``,
 ``constructor_or_destructor``, ``user_defined``, ``function_scope``, ``class_scope``, ``file_scope`` and
 ``global_scope``. ``__role`` returns whether the role was recorded: a token written inside a preprocessor macro
 argument maps to its spelled location, and a token from a macro body, or with no usable position, records nothing.
 
-Roles travel through private ``-Rmacro-role`` remarks, which clangd intercepts and hides. clangd uses a role only for a
-successful expansion. If expansions assign different kinds or modifiers to the same token, clangd drops that role.
-Roles are not delivered after a fatal error, and roles attached to tokens stored in PCH files or named modules are not
-shown by clangd. A role remark at a token in another file is ignored for main-file highlighting.
+Roles travel through private ``-Rmacro-role`` remarks (``remark: macro role kind=K modifiers=M expansion=E``), which
+clangd intercepts and hides. ``K`` is the kind's number: ``label`` is 22, and ``string``, ``keyword``, ``number``,
+``regexp``, ``decorator`` and ``event`` are 23 to 28. In clangd these six kinds are the semantic-token types of the
+same names, appended after the existing ones. The roles of an expansion are delivered when the macro body returned a
+token sequence, including when it reported located errors with ``__error``; they follow the located diagnostics. An
+expansion whose evaluation failed without returning delivers none, and completion candidates are never delivered from an
+expansion that reported an error. A role on a token that clangd would otherwise highlight as unknown replaces that
+token's modifiers. If expansions assign different kinds or modifiers to the same token, including when one of them
+failed, clangd drops that role. Roles are not delivered after a fatal error, and roles attached to tokens stored in PCH
+files or named modules are not shown by clangd. A role remark at a token in another file is ignored for main-file
+highlighting.
 
 ``__recover(token_sequence)`` records a recovery expansion for the invocation being expanded; a later call replaces an
 earlier one. It returns ``true`` when it records, which happens only in the final evaluation of a macro body; outside a
@@ -1928,8 +1936,13 @@ ill-formed. In expression position the result is a recovery expression around th
 resolved and can be highlighted and hovered. A recovery of a type gives it that type and value category: the
 enclosing expression is checked against the type (not the recovered value), so a macro should recover with the type
 its expansion would have; a mismatch is reported. A recovery of no fixed type (a ``void`` expression, an overload set
-or a bound member function) gives an untyped recovery expression: nothing that uses it is checked. A variable declared
-``auto`` from either is invalid.
+or a bound member function) gives an untyped recovery expression: nothing that uses it is checked, including a
+requirement of a concept. A typed recovery is checked there as in any expression: a ``std::string`` recovery in
+``requires name!(...)`` reports that an atomic constraint must be of type ``bool``. A variable declared ``auto`` from
+either is invalid. A statement that clang drops from the AST when its expression contains errors takes the recovery's
+names with it, so they are not highlighted: a range-based ``for`` whose range expression is an untyped recovery, and a
+``return`` of one in a lambda whose return type is deduced. In an expression statement, a variable initializer or a
+``for`` body the names are kept.
 
 The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``

@@ -20,23 +20,37 @@ unixODBC `<sql.h>`. With `-I cxx26/examples/macros/include`, `#include <regex.h>
 
 ## Examples
 
-| Macro | Modelled on | Produces | Demo command | Slice-0 limits |
+| Macro | Modelled on | Produces | Demo command | Limits |
 | --- | --- | --- | --- | --- |
-| `bitflags!` | Rust `bitflags!` | a flag-set struct with `\| & ^ ~`, `contains`, constants and a `std::formatter` (`bitflags.h`) | `demo_bitflags` | errors are `static_assert` text; one error removes the type (K11); namespace scope only |
-| `qty!` | `mp-units` / `std::chrono` literals | a `units::quantity<units::dim<L,M,T>>` whose value is computed in SI by the macro, with unit hover and completion (`qty.h`) | `demo_qty` | no unit note at the C++ declaration (K8); roles and hover stop on an error; `3km` needs a space; a leading sign is refused (`qty!(-9.81 m/s^2)`: expected a number) |
+| `bitflags!` | Rust `bitflags!` | a flag-set struct with `\| & ^ ~`, `contains`, constants and a `std::formatter` (`bitflags.h`) | `demo_bitflags` | errors are `static_assert` text; namespace scope only |
+| `qty!` | `mp-units` / `std::chrono` literals | a `units::quantity<units::dim<L,M,T>>` whose value is computed in SI by the macro, with unit hover and completion (`qty.h`) | `demo_qty` | no unit note at the C++ declaration (K8); hover stops on an error; `3km` needs a space; a leading sign is refused (`qty!(-9.81 m/s^2)`: expected a number) |
 | `json!` | Rust `serde_json::json!` | a typed value from JSON-like tokens: a struct per object, `std::array`/`std::tuple` per array, C++ expressions as values, and `json_lib::dump` back to text by reflection (`json.h`) | `demo_json` | no navigation to a key (K5/K6); about 330 keys exhaust the step limit (#580); commas in template arguments split a value (#568); a nested `json!` or a lambda in a value fails (the value is spliced twice) |
-| `html!` | Rust `maud!` / JSX | a `std::string` from HTML written as tokens: fixed markup escaped and folded while the macro runs, `{ expr }` holes escaped when they run, tag and attribute completion, located errors with fix-its (`html.h`) | `demo_html` | roles lost while the markup has an error (K2/K11); no attribute hover (K3); end tag not linked to its start tag (K4) |
-| `format!` / `println!` | Rust `format!` / `println!` | one `std::format` / `std::println` call from a format string whose braces name variables, member paths, positional or named arguments, each evaluated once; unmatched braces and unused arguments are located errors with fix-its (`format.h`) | `demo_format` | no navigation or completion inside the string (K5-K7); errors point at the whole string |
+| `html!` | Rust `maud!` / JSX | a `std::string` from HTML written as tokens: fixed markup escaped and folded while the macro runs, `{ expr }` holes escaped when they run, tag and attribute completion, located errors with fix-its (`html.h`) | `demo_html` | no attribute hover (K3); end tag not linked to its start tag (K4) |
+| `format!` / `println!` | Rust `format!` / `println!` | one `std::format` / `std::println` call from a format string whose braces name variables, member paths, positional or named arguments, each evaluated once; unmatched braces and unused arguments are located errors with fix-its (`format.h`) | `demo_format` | no navigation or completion inside the string (K5-K7); errors point at the whole string; arguments are not parsed after an error (no recovery) |
 | `tex!` | LaTeX math / Julia `Symbolics` | a `double` expression from a TeX formula (`\frac`, `\sqrt`, `^`, subscripts, Greek letters, implicit multiplication): a sub-tree without variables is folded into one exact literal, a variable is the user's own token, with command completion and located errors with fix-its (`tex.h`) | `demo_tex` | split letters not navigable (K5/K6); no command hover (K9); `\frac` inserts no snippet (K10); `\u`, `\U`, `\N` commands draw `-Wunicode` |
-| `sql!` | Rust `sqlx::query!` / C# LINQ | a typed query from a SELECT written as tokens, checked against the structs of a namespace: `row` is the tuple of the selected member types, `run` filters and sorts a span of rows, `to_string` prints the SQL; `{expr}` parameters, completion of columns, tables and keywords, hover and rename through each column token, located errors with fix-its (`sql.h`) | `demo_sql` | hover and rename stop on an error (K2/K3); no note at the C++ member (K8); alias not linked (K4); very slow in clangd for large queries |
+| `sql!` | Rust `sqlx::query!` / C# LINQ | a typed query from a SELECT written as tokens, checked against the structs of a namespace: `row` is the tuple of the selected member types, `run` filters and sorts a span of rows, `to_string` prints the SQL; `{expr}` parameters, completion of columns, tables and keywords, hover and rename through each column token, located errors with fix-its (`sql.h`) | `demo_sql` | hover and rename stop on an error (K3); arguments are not parsed after an error (no recovery); no note at the C++ member (K8); alias not linked (K4); very slow in clangd for large queries |
 | `regex!` | CTRE / Rust `lazy-regex` | a matcher written as C++ for a pattern string (ECMAScript subset with named groups and `\k<name>`): `match` and `search` return an optional struct made for the invocation, with `whole` and a `std::string_view` per named group; backtracking, constant-evaluable, nothing of the pattern read at run time; located errors with a fix-it for a misspelt group name (`regex.h`) | `demo_regex` | errors and fix-its cover the whole pattern (K5); `\k<name>` not linked (K4); no completion inside the pattern (K7) |
-| `grammar!` | PEG.js / Rust `pest` / Boost.Spirit | a parser written as C++ for a PEG (`/` choice, `* + ?`, `"literals"`, `['a'-'z']` classes, rule references): a struct per rule (`value` follows the expression: tuple, variant, vector, optional, `std::unique_ptr` for a cycle; `text` is what it matched) and a `parse_<rule>` function, the rule names the user's own tokens; located errors for an undefined rule (with a fix-it), a duplicate, a missing `=` and left recursion, a warning for an unused rule, completion of rule names (`grammar.h`) | `demo_grammar` | one error removes the grammar (K11); no navigation from inside the grammar; 60 rules cost +4.4 s of compile time (#577) |
-| `args!` | Rust `clap` derive / Lyra | a command line written as tokens (`-v --verbose "help"; -n --count <N: int> = 3 "help"; <input: std::string> "help"`): an `options` struct (members from the long flags, `-` as `_`, the types and defaults the user's own C++), `parse(argc, argv)` over a Lyra parser that throws `std::runtime_error` with Lyra's message, and `help()`; located errors for a duplicate flag, a flag with no long name, a missing help string (with a fix-it) and a malformed entry, completion of the type (`args.h`; links Lyra, run cases in `args_test`) | `demo_args` | one error removes the block (K11); no navigation at a flag name inside the invocation; dashed members have no source position |
-| `tr!` | Rust `fluent` / `gettext` macros | a message looked up by its key in a catalog while the program compiles, `tr!<messages>(cart.items, count = 3)` becomes one `std::format` call with the `{name}` placeholders numbered and each argument evaluated once; an unknown key (with a did-you-mean fix-it), a missing argument (with a fix-it), a duplicate argument and a malformed placeholder are located errors, an unused argument a warning with a fix-it; completion of key segments with the message text as documentation (`tr.h`) | `demo_tr` | no hover on a key (K9); roles lost on an error (K2); a key segment cannot start with a digit |
+| `grammar!` | PEG.js / Rust `pest` / Boost.Spirit | a parser written as C++ for a PEG (`/` choice, `* + ?`, `"literals"`, `['a'-'z']` classes, rule references): a struct per rule (`value` follows the expression: tuple, variant, vector, optional, `std::unique_ptr` for a cycle; `text` is what it matched) and a `parse_<rule>` function, the rule names the user's own tokens; located errors for an undefined rule (with a fix-it), a duplicate, a missing `=` and left recursion, a warning for an unused rule, completion of rule names (`grammar.h`) | `demo_grammar` | no navigation from inside the grammar; 60 rules cost +4.4 s of compile time (#577) |
+| `args!` | Rust `clap` derive / Lyra | a command line written as tokens (`-v --verbose "help"; -n --count <N: int> = 3 "help"; <input: std::string> "help"`): an `options` struct (members from the long flags, `-` as `_`, the types and defaults the user's own C++), `parse(argc, argv)` over a Lyra parser that throws `std::runtime_error` with Lyra's message, and `help()`; located errors for a duplicate flag, a flag with no long name, a missing help string (with a fix-it) and a malformed entry, completion of the type (`args.h`; links Lyra, run cases in `args_test`) | `demo_args` | no navigation at a flag name inside the invocation; dashed members have no source position |
+| `tr!` | Rust `fluent` / `gettext` macros | a message looked up by its key in a catalog while the program compiles, `tr!<messages>(cart.items, count = 3)` becomes one `std::format` call with the `{name}` placeholders numbered and each argument evaluated once; an unknown key (with a did-you-mean fix-it), a missing argument (with a fix-it), a duplicate argument and a malformed placeholder are located errors, an unused argument a warning with a fix-it; completion of key segments with the message text as documentation (`tr.h`) | `demo_tr` | no hover on a key (K9); arguments are not parsed after an error (no recovery); a key segment cannot start with a digit |
 
 `demo/hello_kit.cpp` is the smoke test of `macro_kit`.
 
-## Known limits (slice 0)
+## After an error
+
+`html!`, `json!`, `tex!`, `bitflags!`, `grammar!` and `args!` call `mx::__recover`, only on a path that reports
+`mx::__error` and never while completing. Clang then parses the recovery in place of the failed expansion, so the code
+after the invocation keeps its names and the real errors inside it are reported.
+
+- `html!` recovers `((void)(holes)..., std::string())`, `tex!` `((void)(vars)..., 0.0)` and `json!`
+  `((void)(values)...)`, which has no fixed type.
+- `bitflags!`, `grammar!` and `args!` recover the declarations of the entries without an error. A duplicate keeps its
+  first definition. An entry that names a dropped entry in its value, type or default is dropped too, transitively.
+  A grammar rule that did not parse becomes a stub, and a reference to an undefined rule becomes a `std::monostate`
+  member.
+- `sql!`, `format!`, `tr!`, `qty!` and `regex!` supply no recovery.
+
+## Known limits
 
 The examples are user code written against the API as it is today. Each limit
 below is one the examples ran into. K items are the planned API changes
@@ -44,13 +58,9 @@ below is one the examples ran into. K items are the planned API changes
 
 ### Limits of today's API
 
-K items and their tracking issues: K1, K2, K11 are #558; K3, K8, K9, K10 are #559; K4 is #560;
+K items and their tracking issues: K1, K2 and K11 were #558 (done in slice 1); K3, K8, K9, K10 are #559; K4 is #560;
 K5, K6 are #561; K7 is #562.
 
-- K1: `true`, `false`, `null` and numbers have no role (`json!`); slice 1 adds them.
-- K2: roles are lost while the macro reports an error. `html!(<ul class="a"></ol>)`
-  shows `unknown:dependentName` for `ul` and `ol`. Seen in `qty!`, `json!`, `html!`,
-  `tex!`, `tr!` (`sql!` loses hover and rename too).
 - K3: no hover or go-to-definition at a token of the macro's choosing. `html!(<label for="n">)`:
   hover on `for` shows nothing (keywords cannot be anchored).
 - K4: no link between two tokens of the invocation. `<ul></ul>`: the end tag is not linked
@@ -66,10 +76,16 @@ K5, K6 are #561; K7 is #562.
 - K9: no hover text chosen by the macro. `tex!` `\frac` shows only the invocation's type and value;
   `tr!` shows the message text as completion documentation instead.
 - K10: no completion snippet. `\frac` inserts `frac`, not `frac{}{}`.
-- K11: one error removes the whole expansion, so every later use fails too.
-  `bitflags!(t : std::uint8_t { read = 1, read = 2 });` leaves `t` undeclared;
-  `grammar!(calc { expr = trem; term = "x"; }); calc::term t;` also reports `calc` undeclared;
-  `args!` with a duplicate flag gives five errors on two lines.
+- No K item: an error stops the parse of the arguments of macros that supply no recovery. `sql!`, `format!` and
+  `tr!` do not parse their `{expr}` or argument expressions after an error, so those are not highlighted or hovered
+  until the error is fixed. `qty!` and `regex!` supply none either.
+- No K item: a recovery is used for expression, declaration and statement invocations only. A declaration or
+  statement invocation expanded at template instantiation (`std::meta::expand_at_instantiation()`), and a member,
+  operator or mem-initializer invocation, do not recover.
+- No K item: no example uses the role kinds `decorator` and `event`; they are tested generically.
+- No K item: `std::meta::id` with an integer argument, while the macro holds a container, records a stray
+  "allocation ... not deallocated" note. The note is shown after a located error and can replace the real reason a
+  macro failed. `bitflags!` and `grammar!` build names with `macro_kit::digits` instead (#588).
 - No K item: a macro cannot emit declarations outside its scope (`queue_injection` is refused),
   so `bitflags!` uses one constrained partial specialization of `std::formatter` (#578).
 - No K item: a splice does not group. `\(v) == x` mis-parses for `v` = `a | b`; `bitflags!` works around it (#583).
