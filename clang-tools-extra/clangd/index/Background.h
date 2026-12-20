@@ -10,6 +10,7 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANGD_INDEX_BACKGROUND_H
 
 #include "GlobalCompilationDatabase.h"
+#include "ModulesBuilder.h"
 #include "SourceCode.h"
 #include "index/BackgroundRebuild.h"
 #include "index/FileIndex.h"
@@ -148,6 +149,11 @@ public:
     // Whether the index needs to support the containedRefs() operation.
     // May use extra memory.
     bool SupportContainedRefs = true;
+    // Set when C++20 modules support is on. A file is then indexed only when
+    // the module files its compile command names are usable: a stale one (a
+    // build that stopped half way) would make the AST reader assert, so the
+    // file is skipped and keeps its previous index. No module is built.
+    ModulesBuilder *ModulesManager = nullptr;
   };
 
   /// Creates a new background index and starts its threads.
@@ -202,6 +208,7 @@ private:
   const GlobalCompilationDatabase &CDB;
   llvm::ThreadPriority IndexingPriority;
   std::function<Context(PathRef)> ContextProvider;
+  ModulesBuilder *ModulesManager;
 
   llvm::Error index(tooling::CompileCommand);
 

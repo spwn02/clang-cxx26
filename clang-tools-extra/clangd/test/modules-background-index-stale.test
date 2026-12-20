@@ -1,0 +1,134 @@
+# The background index reads the module files that the compile command of a file
+# names as they are, and a stale one made the AST reader assert (#543): here the
+# build system rebuilt A from other sources and stopped before it rebuilt B,
+# which imports A, so b.pcm refers to the declarations of the old a.pcm by
+# position. b.pcm is older than the a.pcm it imports: u.cpp is not indexed (it
+# keeps its previous index) and nothing is built. Once B is rebuilt, u.cpp is
+# indexed.
+#
+# Windows have different escaping modes.
+# UNSUPPORTED: system-windows
+#
+# RUN: rm -fr %t
+# RUN: mkdir -p %t
+# RUN: split-file %s %t
+#
+# RUN: cp %t/a1.cppm %t/a.cppm
+# RUN: clang -std=c++20 --precompile %t/a.cppm -o %t/a.pcm
+# RUN: clang -std=c++20 -fmodule-file=A=%t/a.pcm --precompile %t/b.cppm -o %t/b.pcm
+# RUN: cp %t/a2.cppm %t/a.cppm
+# RUN: clang -std=c++20 --precompile %t/a.cppm -o %t/a.pcm
+# RUN: touch -m -t 200001010000 %t/b.pcm
+#
+# RUN: sed -e "s|DIR|%/t|g" %t/compile_commands.json.tmpl > %t/compile_commands.json.tmp
+# RUN: sed -e "s|CLANG_CC|clang|g" %t/compile_commands.json.tmp > %t/compile_commands.json
+# RUN: sed -e "s|DIR|%/t|g" %t/index.jsonrpc.tmpl > %t/index.jsonrpc
+#
+# RUN: clangd -background-index -experimental-modules-support -lit-test \
+# RUN:     < %t/index.jsonrpc 2> %t/stale.log | FileCheck %t/index.jsonrpc
+# RUN: FileCheck --check-prefix=STALE --input-file=%t/stale.log %s
+#
+# STALE: module files of the compile command of {{.*}}u.cpp are missing or out of date; not indexed
+# STALE-NOT: Built module
+#
+# The build system rebuilds B: u.cpp is indexed.
+# RUN: clang -std=c++20 -fmodule-file=A=%t/a.pcm --precompile %t/b.cppm -o %t/b.pcm
+# RUN: rm -rf %t/.cache
+# RUN: clangd -background-index -experimental-modules-support -lit-test \
+# RUN:     < %t/index.jsonrpc 2> %t/fresh.log | FileCheck %t/index.jsonrpc
+# RUN: FileCheck --check-prefix=FRESH --input-file=%t/fresh.log %s
+#
+# (u.cpp declares nothing itself: how many symbols it adds depends on whether
+# a.cppm and b.cppm were indexed before it.)
+# FRESH-NOT: not indexed
+# FRESH: Indexed {{.*}}u.cpp (
+# FRESH-NOT: Failed to compile {{.*}}u.cpp
+
+#--- a1.cppm
+export module A;
+export namespace ns { namespace inner { template <class T> inline constexpr bool v = true; } }
+export template <class T> concept C = ns::inner::v<T>;
+
+#--- a2.cppm
+export module A;
+typedef int t1; typedef int t2; typedef int t3; typedef int t4; typedef int t5; using t6 = int;
+export namespace ns { namespace inner { template <class T> inline constexpr bool v = true; } }
+export template <class T> concept C = ns::inner::v<T>;
+export typedef int tt;
+
+#--- b.cppm
+export module B;
+import A;
+export template <class T> struct S { };
+template <class T> requires (!C<T>) struct S<T> { static constexpr int v = 1; };
+template <class T> requires C<T> struct S<T> { static constexpr int v = 2; };
+
+#--- u.cpp
+import B;
+static_assert(S<int>::v == 2);
+
+#--- open.cpp
+int x;
+
+#--- compile_commands.json.tmpl
+[
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 --precompile DIR/a.cppm -o DIR/a.pcm",
+    "file": "DIR/a.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -fmodule-file=A=DIR/a.pcm --precompile DIR/b.cppm -o DIR/b.pcm",
+    "file": "DIR/b.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -fmodule-file=A=DIR/a.pcm -fmodule-file=B=DIR/b.pcm -fsyntax-only DIR/u.cpp",
+    "file": "DIR/u.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -fsyntax-only DIR/open.cpp",
+    "file": "DIR/open.cpp"
+  }
+]
+
+#--- index.jsonrpc.tmpl
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "method": "initialize",
+  "params": {
+    "processId": 123,
+    "rootPath": "clangd",
+    "capabilities": {},
+    "trace": "off"
+  }
+}
+---
+{
+  "jsonrpc": "2.0",
+  "method": "textDocument/didOpen",
+  "params": {
+    "textDocument": {
+      "uri": "file://DIR/open.cpp",
+      "languageId": "cpp",
+      "version": 1,
+      "text": "int x;\n"
+    }
+  }
+}
+---
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "sync",
+  "params": null
+}
+# CHECK: "id": 1
+---
+{"jsonrpc":"2.0","id":2,"method":"shutdown"}
+# CHECK: "id": 2
+---
+{"jsonrpc":"2.0","method":"exit"}

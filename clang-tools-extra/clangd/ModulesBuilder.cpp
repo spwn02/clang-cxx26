@@ -15,11 +15,13 @@
 #include "clang/Serialization/ASTReader.h"
 #include "clang/Serialization/ModuleCache.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/xxhash.h"
 
+#include <mutex>
 #include <queue>
 #include <set>
 
@@ -390,9 +392,12 @@ private:
   std::vector<ModuleFileRef> ModuleFiles;
 };
 
+/// \param Read, when given, receives the files the check read: every module
+/// file of the graph and the non-system inputs of each.
 bool IsModuleFileUpToDate(PathRef ModuleFilePath,
                           const PrerequisiteModules &RequisiteModules,
-                          llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS) {
+                          llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS,
+                          std::vector<std::string> *Read = nullptr) {
   HeaderSearchOptions HSOpts;
   RequisiteModules.adjustHeaderSearchOptions(HSOpts);
   HSOpts.ForceCheckCXX20ModulesInputFiles = true;
@@ -449,9 +454,13 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
 
   bool UpToDate = true;
   Reader.getModuleManager().visit([&](serialization::ModuleFile &MF) -> bool {
+    if (Read)
+      Read->push_back(MF.FileName);
     Reader.visitInputFiles(
         MF, /*IncludeSystem=*/false, /*Complain=*/false,
         [&](const serialization::InputFile &IF, bool isSystem) {
+          if (Read && IF.getFile())
+            Read->push_back(IF.getFile()->getName().str());
           if (!IF.getFile() || IF.isOutOfDate()) {
             vlog("Module file {0} is out of date: input {1} of {2}",
                  ModuleFilePath,
@@ -460,6 +469,36 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
             UpToDate = false;
           }
         });
+    if (!UpToDate || !MF.StandardCXXModule)
+      return !UpToDate;
+    // A named module records nothing about the module files it imports (no
+    // signature, size or time) and refers to their declarations by position,
+    // so one that is older than a module file it imports may have been built
+    // against another build of it: the build system rebuilt the import and
+    // stopped before it rebuilt this one (#543). The reader would then read
+    // declarations of the wrong kind and assert. Such a module file is not
+    // used; clangd builds the module itself. A build system that leaves an
+    // importer alone because the rebuilt import did not change is also caught
+    // here, which costs a rebuild but never a wrong read.
+    auto Stamp = [&](const serialization::ModuleFile &File)
+        -> std::optional<llvm::sys::TimePoint<>> {
+      if (auto Status = VFS->status(File.FileName))
+        return Status->getLastModificationTime();
+      return std::nullopt;
+    };
+    auto Own = Stamp(MF);
+    for (const serialization::ModuleFile *Import : MF.Imports) {
+      if (!Import->StandardCXXModule)
+        continue;
+      auto Imported = Stamp(*Import);
+      if (!Own || !Imported || *Imported > *Own) {
+        vlog("Module file {0} is out of date: {1} is older than {2}, which "
+             "it imports",
+             ModuleFilePath, MF.FileName, Import->FileName);
+        UpToDate = false;
+        break;
+      }
+    }
     return !UpToDate;
   });
   return UpToDate;
@@ -1098,6 +1137,108 @@ ModulesBuilder::getKnownModules(PathRef File, const ThreadsafeFS &TFS) {
   }
   Result.Names.assign(Names.begin(), Names.end());
   return Result;
+}
+
+namespace {
+/// The module files found usable by commandModuleFilesAreUsable, with the size
+/// and modification time of every file their check read. The background index
+/// checks the same module files for every file of a project: without this, each
+/// file read every module file it names and hashed their sources again. Only
+/// usable verdicts are kept: a module file that was not usable is checked
+/// again, since what made it so may be a file the check did not get to read.
+class UsableModuleFileCache {
+public:
+  /// Whether \param Key was found usable and none of the files read since
+  /// changed.
+  bool lookup(llvm::StringRef Key, llvm::vfs::FileSystem &FS) {
+    std::vector<std::pair<std::string, std::string>> Stamps;
+    {
+      std::lock_guard<std::mutex> Lock(Mutex);
+      auto It = Entries.find(Key);
+      if (It == Entries.end())
+        return false;
+      Stamps = It->second;
+    }
+    return llvm::all_of(Stamps, [&](const auto &Stamp) {
+      return stamp(Stamp.first, FS) == Stamp.second;
+    });
+  }
+
+  void add(llvm::StringRef Key, llvm::ArrayRef<std::string> Read,
+           llvm::vfs::FileSystem &FS) {
+    std::vector<std::pair<std::string, std::string>> Stamps;
+    for (const std::string &Path : Read) {
+      std::string Stamp = stamp(Path, FS);
+      if (Stamp.empty())
+        return;
+      Stamps.emplace_back(Path, std::move(Stamp));
+    }
+    std::lock_guard<std::mutex> Lock(Mutex);
+    Entries[Key] = std::move(Stamps);
+  }
+
+private:
+  static std::string stamp(llvm::StringRef Path, llvm::vfs::FileSystem &FS) {
+    auto Status = FS.status(Path);
+    if (!Status)
+      return "";
+    return llvm::formatv(
+               "{0}:{1}", Status->getSize(),
+               Status->getLastModificationTime().time_since_epoch().count())
+        .str();
+  }
+
+  std::mutex Mutex;
+  llvm::StringMap<std::vector<std::pair<std::string, std::string>>> Entries;
+};
+} // namespace
+
+bool ModulesBuilder::commandModuleFilesAreUsable(
+    const tooling::CompileCommand &Cmd, const ThreadsafeFS &TFS) {
+  if (llvm::none_of(Cmd.CommandLine, [](llvm::StringRef Arg) {
+        return Arg.starts_with("-fmodule-file=");
+      }))
+    return true;
+  ParseInputs Inputs;
+  Inputs.TFS = &TFS;
+  Inputs.CompileCommand = Cmd;
+  IgnoreDiagnostics IgnoreDiags;
+  auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
+  if (!CI)
+    return false;
+  std::vector<BuildSystemPrerequisiteModules::ModuleFileRef> Refs;
+  auto Add = [&](llvm::StringRef Name, llvm::StringRef Path) {
+    llvm::SmallString<256> Abs(Path);
+    llvm::sys::path::make_absolute(Cmd.Directory, Abs);
+    llvm::sys::path::remove_dots(Abs, /*remove_dot_dot=*/true);
+    Refs.push_back({Name.str(), std::string(Abs)});
+  };
+  for (const auto &[Name, Path] : CI->getHeaderSearchOpts().PrebuiltModuleFiles)
+    Add(Name, Path);
+  for (const std::string &Path : CI->getFrontendOpts().ModuleFiles)
+    Add("", Path);
+
+  // A module file is read with the others as the imports it names, so its
+  // verdict holds for this set of module files only.
+  std::vector<std::string> Mapping;
+  for (const auto &Ref : Refs)
+    Mapping.push_back(Ref.Name + "=" + Ref.Path);
+  llvm::sort(Mapping);
+  std::string Set = llvm::join(Mapping, "\n");
+
+  static UsableModuleFileCache Cache;
+  BuildSystemPrerequisiteModules All(Refs);
+  auto VFS = TFS.view(Cmd.Directory);
+  for (const auto &Ref : Refs) {
+    std::string Key = Ref.Path + "\n" + Set;
+    if (Cache.lookup(Key, *VFS))
+      continue;
+    std::vector<std::string> Read{Ref.Path};
+    if (!IsModuleFileUpToDate(Ref.Path, All, VFS, &Read))
+      return false;
+    Cache.add(Key, Read, *VFS);
+  }
+  return true;
 }
 
 ModulesBuilder::ModulesBuilder(const GlobalCompilationDatabase &CDB,

@@ -25,10 +25,12 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/Chrono.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -1770,6 +1772,125 @@ TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileIsNotUsedWithAnotherBuildOfIt
   Info2->adjustHeaderSearchOptions(HS2);
   EXPECT_FALSE(HS2.PrebuiltModuleFiles["N"].empty());
   EXPECT_NE(HS2.PrebuiltModuleFiles["N"], NPath);
+}
+
+TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileOlderThanItsImportIsNotUsed) {
+  // The build system rebuilt M and stopped before it rebuilt N, which imports
+  // it (#543): N is up to date with its own sources, but it refers to the
+  // declarations of the previous build of M by position. A named module
+  // records nothing about the module files it imports, so N being older than
+  // M is all that tells it. clangd must build N itself, and may still use M.
+  MockDirectoryCompilationDatabase CDB1(TestDir, FS);
+  CDB1.addFile("M.cppm", "export module M;\nexport int m();\n");
+  CDB1.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB1.addFile("Use.cpp", "import N;\n");
+  ModulesBuilder Builder1(CDB1);
+  auto Info1 = Builder1.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(Info1);
+  HeaderSearchOptions HS1(TestDir);
+  Info1->adjustHeaderSearchOptions(HS1);
+  std::string MPath = HS1.PrebuiltModuleFiles["M"];
+  std::string NPath = HS1.PrebuiltModuleFiles["N"];
+  ASSERT_FALSE(MPath.empty());
+  ASSERT_FALSE(NPath.empty());
+
+  auto Touch = [](llvm::StringRef Path, std::chrono::seconds Ahead) {
+    int FD;
+    ASSERT_FALSE(llvm::sys::fs::openFileForReadWrite(
+        Path, FD, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None));
+    auto Close = llvm::make_scope_exit(
+        [&] { llvm::sys::Process::SafelyCloseFileDescriptor(FD); });
+    auto Time = std::chrono::system_clock::now() + Ahead;
+    ASSERT_FALSE(llvm::sys::fs::setLastAccessAndModificationTime(
+        FD, llvm::sys::toTimePoint(std::chrono::system_clock::to_time_t(Time))));
+  };
+
+  auto Provided = [&](llvm::StringRef Import) {
+    MockDirectoryCompilationDatabase CDB2(TestDir, FS);
+    CDB2.ExtraClangFlags.push_back("-fmodule-file=M=" + MPath);
+    CDB2.ExtraClangFlags.push_back("-fmodule-file=N=" + NPath);
+    CDB2.addFile("M.cppm", "export module M;\nexport int m();\n");
+    CDB2.addFile("N.cppm", "export module N;\nimport M;\n");
+    CDB2.addFile("Use.cpp", Import);
+    ModulesBuilder Builder2(CDB2);
+    auto Info2 =
+        Builder2.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+    HeaderSearchOptions HS2(TestDir);
+    if (Info2)
+      Info2->adjustHeaderSearchOptions(HS2);
+    return std::make_pair(HS2.PrebuiltModuleFiles["M"],
+                          HS2.PrebuiltModuleFiles["N"]);
+  };
+
+  // N written after M: both are used as the build system gave them.
+  Touch(MPath, std::chrono::seconds(0));
+  Touch(NPath, std::chrono::seconds(10));
+  auto [M1, N1] = Provided("import N;\n");
+  EXPECT_EQ(M1, MPath);
+  EXPECT_EQ(N1, NPath);
+
+  // M rewritten after N: N is not used.
+  Touch(MPath, std::chrono::seconds(20));
+  auto [M2, N2] = Provided("import N;\n");
+  EXPECT_EQ(M2, MPath);
+  EXPECT_FALSE(N2.empty());
+  EXPECT_NE(N2, NPath);
+}
+
+TEST_F(PrerequisiteModulesTests, CommandModuleFilesAreUsable) {
+  // What the background index asks before it reads the module files of a
+  // compile command as they are. Its verdicts are kept while none of the files
+  // read changes: a rewritten import must still be seen, and a command whose
+  // module files were stale must be usable again once they are rebuilt.
+  MockDirectoryCompilationDatabase CDB1(TestDir, FS);
+  CDB1.addFile("M.cppm", "export module M;\nexport int m();\n");
+  CDB1.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB1.addFile("Use.cpp", "import N;\n");
+  ModulesBuilder Builder1(CDB1);
+  auto Info1 = Builder1.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(Info1);
+  HeaderSearchOptions HS1(TestDir);
+  Info1->adjustHeaderSearchOptions(HS1);
+  std::string MPath = HS1.PrebuiltModuleFiles["M"];
+  std::string NPath = HS1.PrebuiltModuleFiles["N"];
+  ASSERT_FALSE(MPath.empty());
+  ASSERT_FALSE(NPath.empty());
+
+  auto Touch = [](llvm::StringRef Path, std::chrono::seconds Ahead) {
+    int FD;
+    ASSERT_FALSE(llvm::sys::fs::openFileForReadWrite(
+        Path, FD, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None));
+    auto Close = llvm::make_scope_exit(
+        [&] { llvm::sys::Process::SafelyCloseFileDescriptor(FD); });
+    auto Time = std::chrono::system_clock::now() + Ahead;
+    ASSERT_FALSE(llvm::sys::fs::setLastAccessAndModificationTime(
+        FD, llvm::sys::toTimePoint(std::chrono::system_clock::to_time_t(Time))));
+  };
+
+  MockDirectoryCompilationDatabase CDB2(TestDir, FS);
+  CDB2.ExtraClangFlags.push_back("-fmodule-file=M=" + MPath);
+  CDB2.ExtraClangFlags.push_back("-fmodule-file=N=" + NPath);
+  CDB2.addFile("Use.cpp", "import N;\n");
+  auto Cmd = CDB2.getCompileCommand(getFullPath("Use.cpp"));
+  ASSERT_TRUE(Cmd);
+
+  Touch(MPath, std::chrono::seconds(0));
+  Touch(NPath, std::chrono::seconds(10));
+  EXPECT_TRUE(ModulesBuilder::commandModuleFilesAreUsable(*Cmd, FS));
+  EXPECT_TRUE(ModulesBuilder::commandModuleFilesAreUsable(*Cmd, FS));
+
+  Touch(MPath, std::chrono::seconds(20));
+  EXPECT_FALSE(ModulesBuilder::commandModuleFilesAreUsable(*Cmd, FS));
+
+  Touch(NPath, std::chrono::seconds(30));
+  EXPECT_TRUE(ModulesBuilder::commandModuleFilesAreUsable(*Cmd, FS));
+
+  // A command that names no module file has nothing to check.
+  MockDirectoryCompilationDatabase CDB3(TestDir, FS);
+  CDB3.addFile("Plain.cpp", "int x;\n");
+  auto Plain = CDB3.getCompileCommand(getFullPath("Plain.cpp"));
+  ASSERT_TRUE(Plain);
+  EXPECT_TRUE(ModulesBuilder::commandModuleFilesAreUsable(*Plain, FS));
 }
 
 TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileTest) {

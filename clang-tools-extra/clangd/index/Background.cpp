@@ -96,6 +96,7 @@ BackgroundIndex::BackgroundIndex(
     : SwapIndex(std::make_unique<MemIndex>()), TFS(TFS), CDB(CDB),
       IndexingPriority(Opts.IndexingPriority),
       ContextProvider(std::move(Opts.ContextProvider)),
+      ModulesManager(Opts.ModulesManager),
       IndexedSymbols(IndexContents::All, Opts.SupportContainedRefs),
       Rebuilder(this, &IndexedSymbols, Opts.ThreadPoolSize),
       IndexStorageFactory(std::move(IndexStorageFactory)),
@@ -278,6 +279,17 @@ llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd) {
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
   if (!CI)
     return error("Couldn't build compiler invocation");
+
+  // The module files that the compile command names are read as they are, so
+  // a stale one (the build system rebuilt a module and stopped before the
+  // modules that import it) would make the AST reader assert (#543). Such a
+  // file is skipped and keeps its previous index: building its modules here
+  // would rebuild the whole import closure for every file of the project.
+  if (ModulesManager && !ModulesBuilder::commandModuleFilesAreUsable(
+                            Inputs.CompileCommand, TFS))
+    return error("The module files of the compile command of {0} are missing "
+                 "or out of date; not indexed",
+                 Inputs.CompileCommand.Filename);
 
   auto Clang =
       prepareCompilerInstance(std::move(CI), /*Preamble=*/nullptr,

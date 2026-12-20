@@ -101,6 +101,14 @@ public:
   std::unique_ptr<PrerequisiteModules>
   buildPrerequisiteModulesFor(PathRef File, const ThreadsafeFS &TFS);
 
+  /// Whether the module files that \param Cmd names (-fmodule-file=) can be
+  /// read as they are: each one exists, is up to date with its sources and is
+  /// not older than a module file it imports. True when it names none. Builds
+  /// nothing; the background index uses it to skip a file whose module files
+  /// the build system has not finished rebuilding (#543).
+  static bool commandModuleFilesAreUsable(const tooling::CompileCommand &Cmd,
+                                          const ThreadsafeFS &TFS);
+
   /// The modules that an import declaration in \param File can name: the ones
   /// the build system gives the compile command of the file, the ones found in
   /// the project so far (no global scan is started) and the ones of the
