@@ -693,8 +693,11 @@ ItaniumMangleContextImpl::getEffectiveDeclContext(const Decl *D) {
   }
 
   const DeclContext *DC = D->getDeclContext();
+  // An expansion statement (template for) is not a named entity: what it
+  // declares, such as the closure type of a lambda in its body, belongs to the
+  // enclosing function, as it would without the expansion statement.
   if (isa<CapturedDecl>(DC) || isa<OMPDeclareReductionDecl>(DC) ||
-      isa<OMPDeclareMapperDecl>(DC)) {
+      isa<OMPDeclareMapperDecl>(DC) || isa<ExpansionStmtDecl>(DC)) {
     return getEffectiveDeclContext(cast<Decl>(DC));
   }
 

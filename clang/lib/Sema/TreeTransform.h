@@ -17720,9 +17720,22 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // will be deemed as dependent even if there are no dependent template
   // arguments.
   // (A ClassTemplateSpecializationDecl is always a dependent context.)
-  while (DC->isRequiresExprBody() || isa<ExpansionStmtDecl>(DC))
+  //
+  // A lambda whose context is an expansion statement (template for) is in the
+  // body that is still to be expanded: its type depends on the expansion (the
+  // expansions are substituted in the enclosing function, see
+  // FinishCXXExpansionStmt), however non-dependent the enclosing function is.
+  // Deeming it non-dependent in a constant-evaluated context (a consteval
+  // function, a static_assert) made its closure type escape into templates
+  // instantiated from the unexpanded body: mangling it asserted, and the
+  // expansion then saw two closure types for one lambda.
+  bool InExpansionStmt = false;
+  while (DC->isRequiresExprBody() || isa<ExpansionStmtDecl>(DC)) {
+    InExpansionStmt |= isa<ExpansionStmtDecl>(DC);
     DC = DC->getParent();
-  if ((getSema().isUnevaluatedContext() ||
+  }
+  if (!InExpansionStmt &&
+      (getSema().isUnevaluatedContext() ||
        (getSema().isConstantEvaluatedContext() &&
         (!getSema().currentEvaluationContext().ManglingContextDecl ||
          !isa<VarDecl>(
