@@ -1874,6 +1874,9 @@ Sema::ActOnOrPattern(ArrayRef<MatchPattern *> Alternatives,
         Binding->getIdentifier(), InterfaceType, TInfo, SC_None);
     if (Binding->hasAttrs())
       Interface->setAttrs(Binding->getAttrs());
+    // The interface binding is declared by the pattern like the variables it
+    // stands for; it has no initializer of its own.
+    Interface->setPatternVariable();
     BindingStorage[I] = Interface;
   }
   return new (Context) OrPattern({AlternativeStorage, Alternatives.size()},
