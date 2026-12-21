@@ -1033,6 +1033,44 @@ TEST(DiagnosticTest, TheFixThatMovesAttributesInsertsThem) {
   }
 }
 
+// The assertion-control form of a function contract specifier is recognized
+// after a trailing return type as it is after an ordinary declarator, in a
+// class template member too: `-> T pre<...>(...)` used to end the declarator
+// at the return type and report "expected ';' at end of declaration list".
+TEST(DiagnosticTest, ContractAssertionControlAfterTrailingReturnType) {
+  llvm::StringRef Code = R"cpp(
+namespace std::contracts::controls {
+inline namespace __p4451 {
+struct __enforced_t {};
+inline constexpr __enforced_t enforced{};
+}
+}
+template <class T> class Option {
+public:
+  constexpr Option(T v) : value_(v), has_value_(true) {}
+  [[nodiscard]] constexpr auto unwrap() const -> T pre<std::contracts::controls::enforced>(has_value_) {
+    return value_;
+  }
+  constexpr auto checked() const -> T pre(has_value_) post<std::contracts::controls::enforced>(r : has_value_) {
+    return value_;
+  }
+private:
+  T value_;
+  bool has_value_;
+};
+constexpr auto free_function(int x) -> int post<std::contracts::controls::enforced>(r : r > 0) { return x; }
+auto lambda = [](int x) -> int pre<std::contracts::controls::enforced>(x > 0) { return x; };
+static_assert(Option<int>{3}.unwrap() == 3);
+static_assert(Option<int>{3}.checked() == 3);
+static_assert(free_function(1) == 1);
+)cpp";
+  for (const char *Std : {"-std=c++26", "-std=c++29"}) {
+    TestTU TU = TestTU::withCode(Code);
+    TU.ExtraArgs = {Std, "-fcontract-evaluation-semantic=enforce"};
+    EXPECT_THAT(TU.build().getDiagnostics(), IsEmpty()) << Std;
+  }
+}
+
 TEST(DiagnosticTest, IgnoreBEFilelistOptions) {
   auto TU = TestTU::withCode("");
   TU.ExtraArgs.push_back("-Xclang");

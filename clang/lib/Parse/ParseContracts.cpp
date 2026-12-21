@@ -51,6 +51,25 @@ Parser::getContractKeyword(const Token &Token) const {
   return std::nullopt;
 }
 
+bool Parser::isAssertionControlAfterTrailingReturnType(const Declarator &D) {
+  if (D.getContext() != DeclaratorContext::TrailingReturn &&
+      D.getContext() != DeclaratorContext::TrailingReturnVar)
+    return false;
+  // The control is only recognized where ParseFunctionContractSpecifierImpl
+  // and LateParseFunctionContractSpecifier accept it.
+  if (!getLangOpts().CPlusPlus26 || !isFunctionContractKeyword() ||
+      NextToken().isNot(tok::less))
+    return false;
+
+  // Only a template-id followed by '::' continues the type-id (the
+  // nested-name-specifier of a pointer to member, `int pre<T>::*`, when a
+  // template named 'pre' exists). Otherwise the type-id ended before the
+  // keyword, and annotating `pre<...>` as a template-id (which C++20
+  // [temp.names]p3 allows for an undeclared name or a function name) would
+  // swallow the keyword.
+  return !isTemplateIdBeforeScopeResolution();
+}
+
 void Parser::LateParseFunctionContractSpecifierSeq(CachedTokens &Toks) {
   while (isFunctionContractKeyword(Tok)) {
     if (!LateParseFunctionContractSpecifier(Toks)) {

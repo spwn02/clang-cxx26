@@ -9573,6 +9573,12 @@ public:
   }
 
 private:
+  /// Whether `Tok` is `pre` or `post` followed by `<` right after the type-id
+  /// of a trailing return type: the assertion-control form of a function
+  /// contract specifier (P4451), not the template-name of the
+  /// nested-name-specifier of a pointer to member.
+  bool isAssertionControlAfterTrailingReturnType(const Declarator &D);
+
   StmtResult ParseContractAssertStatement();
 
   void ParseContractSpecifierSequence(Declarator &DeclarationInfo,

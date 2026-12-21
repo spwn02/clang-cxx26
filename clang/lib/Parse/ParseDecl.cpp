@@ -6678,11 +6678,14 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
 
   // C++ member pointers start with a '::' or a nested-name.
   // Member pointers get special handling, since there's no place for the
-  // scope spec in the generic path below.
+  // scope spec in the generic path below. `pre<` and `post<` after a trailing
+  // return type start a contract specifier instead.
   if (getLangOpts().CPlusPlus &&
       (Tok.is(tok::coloncolon) || Tok.is(tok::kw_decltype) ||
        (Tok.is(tok::identifier) &&
-        (NextToken().is(tok::coloncolon) || NextToken().is(tok::less))) ||
+        (NextToken().is(tok::coloncolon) ||
+         (NextToken().is(tok::less) &&
+          !isAssertionControlAfterTrailingReturnType(D)))) ||
        Tok.is(tok::annot_cxxscope) || Tok.is(tok::l_splice) ||
        Tok.is(tok::annot_splice))) {
     TentativeParsingAction TPA(*this, /*Unannotated=*/true);
