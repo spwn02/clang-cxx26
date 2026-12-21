@@ -210,8 +210,13 @@ std::string printQualifiedName(const NamedDecl &ND) {
   // Note that inline namespaces are treated as transparent scopes. This
   // reflects the way they're most commonly used for lookup. Ideally we'd
   // include them, but at query time it's hard to find all the inline
-  // namespaces to query: the preamble doesn't have a dedicated list.
+  // namespaces to query: the preamble doesn't have a dedicated list. All of
+  // them are dropped, not only those the compiler proves redundant: a
+  // library's ABI namespace (std::__1) is not spelled by anyone, but a
+  // re-export of its names defeats the redundancy check.
   Policy.SuppressUnwrittenScope = true;
+  Policy.SuppressInlineNamespace =
+      llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::All);
   Policy.SuppressScope = true;
   // (unnamed struct), not (unnamed struct at /path/to/foo.cc:42:1).
   // In clangd, context is usually available and paths are mostly noise.

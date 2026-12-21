@@ -1808,6 +1808,26 @@ TEST(SignatureHelpTest, Overloads) {
   EXPECT_EQ(0, Results.activeParameter);
 }
 
+TEST(SignatureHelpTest, InlineNamespaceWithReExports) {
+  // The using-declarations give 'std' more declarations of these names than
+  // the inline namespace has, so the compiler cannot prove the inline
+  // qualifier redundant; it is still not shown (std::__1::Widget).
+  auto Results = signatures(R"cpp(
+    namespace std {
+    inline namespace __1 {
+    struct Widget {};
+    template <class T> T declval();
+    }
+    using __1::Widget;
+    using __1::declval;
+    }
+    auto get(int) { return std::declval<std::Widget>(); }
+    void f() { get(^); }
+  )cpp");
+  EXPECT_THAT(Results.signatures,
+              ElementsAre(sig("get([[int]]) -> std::Widget")));
+}
+
 TEST(SignatureHelpTest, FunctionPointers) {
   llvm::StringLiteral Tests[] = {
       // Variable of function pointer type
@@ -4119,6 +4139,29 @@ TEST(CompletionTest, UsingDecl) {
   EXPECT_THAT(R.Completions,
               ElementsAre(AllOf(scope("std::"), named("foo"),
                                 kind(CompletionItemKind::Reference))));
+}
+
+TEST(CompletionTest, InlineNamespaceWithReExports) {
+  // The namespace alias gives 'std' another declaration of 'meta', so the
+  // compiler cannot prove the inline qualifier redundant; the symbol is still
+  // in the scope the user writes, std::meta::.
+  const char *Header(R"cpp(
+    namespace std {
+      inline namespace __1 {
+        namespace meta { struct info {}; }
+      }
+      namespace meta = __1::meta;
+    })cpp");
+  auto Index = TestTU::withHeaderCode(Header).index();
+  clangd::CodeCompleteOptions Opts;
+  Opts.Index = Index.get();
+  Opts.AllScopes = true;
+  auto R = completions("void bar() { inf^ }", {}, Opts);
+  EXPECT_THAT(R.Completions,
+              Contains(AllOf(scope("std::meta::"), named("info"))));
+  Opts.AllScopes = false;
+  R = completions("void bar() { std::meta::^ }", {}, Opts);
+  EXPECT_THAT(R.Completions, Contains(AllOf(qualifier(""), named("info"))));
 }
 
 TEST(CompletionTest, Enums) {

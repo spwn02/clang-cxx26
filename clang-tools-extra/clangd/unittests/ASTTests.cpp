@@ -539,6 +539,35 @@ TEST(ClangdAST, PrintType) {
   }
 }
 
+TEST(ClangdAST, PrintQualifiedNameDropsInlineNamespaces) {
+  // The re-exports (using-declaration, namespace alias) give the parent
+  // namespace more declarations of these names than the inline namespace has,
+  // so the compiler cannot prove the inline qualifier redundant. It is not
+  // part of the name a user writes (std::__1::Widget is std::Widget).
+  TestTU TU = TestTU::withCode(R"cpp(
+    namespace std {
+    inline namespace __1 {
+    struct Widget {};
+    namespace meta { struct info {}; }
+    }
+    using __1::Widget;
+    namespace meta = __1::meta;
+    }
+    namespace plain { inline namespace v1 { struct Gadget {}; } }
+  )cpp");
+  ParsedAST AST = TU.build();
+  const NamedDecl &Widget = findDecl(AST, "std::__1::Widget");
+  EXPECT_EQ(printQualifiedName(Widget), "std::Widget");
+  const NamedDecl &Meta = findDecl(AST, "std::__1::meta");
+  EXPECT_EQ(printQualifiedName(Meta), "std::meta");
+  const NamedDecl &Info = findDecl(AST, "std::__1::meta::info");
+  EXPECT_EQ(printQualifiedName(Info), "std::meta::info");
+  EXPECT_EQ(printNamespaceScope(*Info.getDeclContext()), "std::meta::");
+  EXPECT_EQ(printNamespaceScope(*Widget.getDeclContext()), "std::");
+  const NamedDecl &Gadget = findDecl(AST, "plain::v1::Gadget");
+  EXPECT_EQ(printQualifiedName(Gadget), "plain::Gadget");
+}
+
 TEST(ClangdAST, IsDeeplyNested) {
   Annotations Test(
       R"cpp(

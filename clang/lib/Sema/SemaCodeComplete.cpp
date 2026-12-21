@@ -2068,6 +2068,11 @@ static PrintingPolicy getCompletionPrintingPolicy(const ASTContext &Context,
   Policy.AnonymousTagLocations = false;
   Policy.SuppressStrongLifetime = true;
   Policy.SuppressUnwrittenScope = true;
+  // Completion shows what a user writes: not the ABI inline namespace of a
+  // library (std::__1, std::__reflection_v2), even where a re-export of its
+  // names keeps the compiler from proving the qualifier redundant.
+  Policy.SuppressInlineNamespace =
+      llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::All);
   Policy.CleanUglifiedParameters = true;
   return Policy;
 }

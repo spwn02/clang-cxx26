@@ -76,6 +76,10 @@ PrintingPolicy getPrintingPolicy(PrintingPolicy Base) {
   Base.PolishForDeclaration = true;
   Base.ConstantsAsWritten = true;
   Base.SuppressTemplateArgsInCXXConstructors = true;
+  // A library's ABI inline namespace (std::__1) is not part of the name a user
+  // writes, whether or not the compiler can prove the qualifier redundant.
+  Base.SuppressInlineNamespace =
+      llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::All);
   return Base;
 }
 

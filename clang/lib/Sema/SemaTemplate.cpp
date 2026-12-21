@@ -8641,11 +8641,17 @@ static bool CheckTemplateSpecializationScope(Sema &S,
   // scope or an enclosing namespace.
   if (!(DC->isFileContext() ? DC->Encloses(SpecializedContext)
                             : DC->Equals(SpecializedContext))) {
-    if (isa<TranslationUnitDecl>(SpecializedContext))
+    // An inline namespace is not a scope the user can name apart from its
+    // parent (the ABI namespace of a standard library, for example): name the
+    // enclosing namespace that the specialization has to be declared in.
+    DeclContext *ShownContext = SpecializedContext;
+    while (ShownContext->isInlineNamespace())
+      ShownContext = ShownContext->getParent()->getRedeclContext();
+    if (isa<TranslationUnitDecl>(ShownContext))
       S.Diag(Loc, diag::err_template_spec_redecl_global_scope)
         << EntityKind << Specialized;
     else {
-      auto *ND = cast<NamedDecl>(SpecializedContext);
+      auto *ND = cast<NamedDecl>(ShownContext);
       int Diag = diag::err_template_spec_redecl_out_of_scope;
       if (S.getLangOpts().MicrosoftExt && !DC->isRecord())
         Diag = diag::ext_ms_template_spec_redecl_out_of_scope;

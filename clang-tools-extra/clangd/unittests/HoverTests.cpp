@@ -1860,6 +1860,64 @@ TEST(Hover, PatternMatching) {
   }
 }
 
+TEST(Hover, InlineNamespaceIsNotPrinted) {
+  // The names the standard library re-exports (using-declarations) keep the
+  // compiler from proving the inline qualifier redundant; the ABI inline
+  // namespace (std::__1) is still not part of what a user writes.
+  const char *Prelude = R"cpp(
+    namespace std {
+    inline namespace __1 {
+    struct Widget {};
+    template <class T> struct Id { using type = T; };
+    template <class T> typename Id<T>::type &&mv(T &);
+    template <class T> T make();
+    }
+    using __1::Widget;
+    using __1::Id;
+    using __1::mv;
+    using __1::make;
+    }
+  )cpp";
+  struct {
+    const char *const Code;
+    const char *Name;
+    const char *Type;       // HoverInfo::Type
+    const char *ReturnType; // HoverInfo::ReturnType, if not null
+    const char *Definition; // HoverInfo::Definition, if not null
+  } Cases[] = {
+      // The type of a variable.
+      {R"cpp(void f() { auto r^ = std::make<std::Widget>(); })cpp", "r",
+       "std::Widget", nullptr, "auto r = std::make<std::Widget>()"},
+      // The type auto stands for.
+      {R"cpp(void f() { au^to r = std::make<std::Widget>(); })cpp", "auto",
+       nullptr, nullptr, "std::Widget"},
+      // The return type of a function template specialization.
+      {R"cpp(void f() { std::ma^ke<std::Widget>(); })cpp", "make",
+       "std::Widget ()", "std::Widget", nullptr},
+      {R"cpp(void f() { std::Widget w; std::m^v(w); })cpp", "mv",
+       "typename Id<std::Widget>::type &&(std::Widget &)",
+       "typename Id<std::Widget>::type &&", nullptr},
+  };
+  for (const auto &C : Cases) {
+    Annotations T((llvm::StringRef(Prelude) + C.Code).str());
+    TestTU TU = TestTU::withCode(T.code());
+    auto AST = TU.build();
+    auto H = getHover(AST, T.point(), format::getLLVMStyle(), nullptr);
+    ASSERT_TRUE(H) << C.Code;
+    EXPECT_EQ(H->Name, C.Name) << C.Code;
+    if (C.Type) {
+      ASSERT_TRUE(H->Type) << C.Code;
+      EXPECT_EQ(H->Type->Type, C.Type) << C.Code;
+    }
+    if (C.ReturnType) {
+      ASSERT_TRUE(H->ReturnType) << C.Code;
+      EXPECT_EQ(H->ReturnType->Type, C.ReturnType) << C.Code;
+    }
+    if (C.Definition)
+      EXPECT_EQ(H->Definition, C.Definition) << C.Code;
+  }
+}
+
 TEST(Hover, DefinitionLanuage) {
   struct {
     const char *const Code;

@@ -1701,6 +1701,32 @@ TEST_F(SymbolCollectorTest, SkipInlineNamespace) {
                                    qName("na::Foo"), qName("na::Bar")));
 }
 
+TEST_F(SymbolCollectorTest, SkipInlineNamespaceWithReExports) {
+  // The parent namespace declares the names again (a namespace alias and a
+  // using-declaration, as a library that re-exports an inline ABI namespace
+  // does), so the compiler cannot prove the inline qualifier redundant. The
+  // scope of a symbol never names the inline namespace anyway.
+  const std::string Header = R"(
+    namespace na {
+    inline namespace nb {
+    namespace meta {
+    class Info {};
+    }
+    class Widget {};
+    }
+    namespace meta = nb::meta;
+    using nb::Widget;
+    }
+  )";
+  runSymbolCollector(Header, /*Main=*/"");
+  EXPECT_THAT(Symbols, Contains(qName("na::meta::Info")));
+  EXPECT_THAT(Symbols, Contains(qName("na::Widget")));
+  EXPECT_THAT(Symbols, Contains(qName("na::meta")));
+  EXPECT_THAT(Symbols, Not(Contains(qName("na::nb::meta::Info"))));
+  EXPECT_THAT(Symbols, Not(Contains(qName("na::nb::meta"))));
+  EXPECT_THAT(Symbols, Not(Contains(qName("na::nb::Widget"))));
+}
+
 TEST_F(SymbolCollectorTest, SymbolWithDocumentation) {
   const std::string Header = R"(
     namespace nx {
