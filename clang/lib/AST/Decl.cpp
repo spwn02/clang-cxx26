@@ -1734,23 +1734,22 @@ static void collectLookedUpEntities(const DeclContext *DC, DeclarationName Name,
   }
 }
 
-/// Whether spelling the inline namespace \p NS in front of \p Name tells the
-/// reader nothing, that is, whether the enclosing namespace finds the same
-/// entities for \p Name as \p NS does.
+/// Whether spelling this inline namespace in front of \p Name tells the reader
+/// nothing, that is, whether the enclosing namespace finds the same entities
+/// for \p Name as this namespace does.
 ///
 /// The lookup results are compared as entities and not by their number: the
 /// module of the standard library re-exports every name with a
 /// using-declaration in the enclosing namespace, which then finds the entity
 /// once through the inline namespace and once through its using-declaration.
-static bool isRedundantInlineQualifier(const NamespaceDecl *NS,
-                                       DeclarationName Name) {
-  if (!NS->isInline())
+bool NamespaceDecl::isRedundantInlineQualifierFor(DeclarationName Name) const {
+  if (!isInline())
     return false;
   // We should not perform a lookup within a transparent context, so find a
   // non-transparent parent context.
-  const DeclContext *Parent = NS->getParent()->getNonTransparentContext();
+  const DeclContext *Parent = getParent()->getNonTransparentContext();
   llvm::SmallPtrSet<const Decl *, 4> Inner, Outer;
-  collectLookedUpEntities(NS, Name, Inner);
+  collectLookedUpEntities(this, Name, Inner);
   collectLookedUpEntities(Parent, Name, Outer);
   return Inner.size() == Outer.size() &&
          llvm::all_of(Inner, [&](const Decl *D) { return Outer.contains(D); });
@@ -1799,8 +1798,8 @@ void NamedDecl::printNestedNameSpecifier(raw_ostream &OS,
           (P.SuppressInlineNamespace ==
                llvm::to_underlying(
                    PrintingPolicy::SuppressInlineNamespaceMode::Redundant) &&
-           isRedundantInlineQualifier(cast<NamespaceDecl>(Ctx),
-                                      NameInScope))) {
+           cast<NamespaceDecl>(Ctx)->isRedundantInlineQualifierFor(
+               NameInScope))) {
         continue;
       }
     }

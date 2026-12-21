@@ -670,17 +670,12 @@ public:
   /// Set whether this is a nested namespace declaration.
   void setNested(bool Nested) { NamespaceDeclBits.IsNested = Nested; }
 
-  /// Returns true if the inline qualifier for \c Name is redundant.
-  bool isRedundantInlineQualifierFor(DeclarationName Name) const {
-    if (!isInline())
-      return false;
-    auto X = lookup(Name);
-    // We should not perform a lookup within a transparent context, so find a
-    // non-transparent parent context.
-    auto Y = getParent()->getNonTransparentContext()->lookup(Name);
-    return std::distance(X.begin(), X.end()) ==
-      std::distance(Y.begin(), Y.end());
-  }
+  /// Returns true if the inline qualifier for \c Name is redundant: the
+  /// enclosing namespace finds the same entities for \c Name as this inline
+  /// namespace does. The entities are compared, not the number of lookup
+  /// results: a using-declaration of an entity in the enclosing namespace adds
+  /// results without adding an entity.
+  bool isRedundantInlineQualifierFor(DeclarationName Name) const;
 
   /// Retrieve the anonymous namespace that inhabits this namespace, if any.
   NamespaceDecl *getAnonymousNamespace() const {
