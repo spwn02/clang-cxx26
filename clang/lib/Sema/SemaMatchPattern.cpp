@@ -268,8 +268,17 @@ static bool lookupStdTypeTraitMember(Sema &S, LookupResult &TraitMemberLookup,
   // standard library implementation in use.
   LookupResult Result(S, &S.PP.getIdentifierTable().get(Trait), Loc,
                       Sema::LookupOrdinaryName);
-  if (!S.LookupQualifiedName(Result, Std))
-    return DiagnoseMissing();
+  bool FoundHidden = false;
+  if (!S.LookupQualifiedName(Result, Std)) {
+    // A module that imports 'std' privately makes the trait reachable but not
+    // visible in its consumers, and the specialization it defines is found
+    // through the reachable declaration. Retry allowing hidden declarations.
+    Result.clear();
+    Result.setAllowHidden(true);
+    if (!S.LookupQualifiedName(Result, Std))
+      return DiagnoseMissing();
+    FoundHidden = true;
+  }
   if (Result.isAmbiguous())
     return true;
 
@@ -281,6 +290,9 @@ static bool lookupStdTypeTraitMember(Sema &S, LookupResult &TraitMemberLookup,
     S.Diag(Found->getLocation(), diag::note_declared_at);
     return true;
   }
+  // Hidden lookup also admits declarations that are not reachable.
+  if (FoundHidden && !S.hasReachableDeclaration(TraitTD))
+    return DiagnoseMissing();
 
   // Build the template-id.
   QualType TraitTy = S.CheckTemplateIdType(
