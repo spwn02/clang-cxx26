@@ -1,0 +1,90 @@
+# RUN: clangd -lit-test < %s | FileCheck -strict-whitespace %s
+# The lines of a doc comment and the code in its fenced code blocks have semantic
+# tokens, in the full and in the delta response.
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"textDocument":{
+  "semanticTokens":{"dynamicRegistration":true}
+}}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri": "test:///foo.cpp",
+  "languageId": "cpp",
+  "text": "/// ```cpp\n/// int x = 1;\n/// ```\n"
+}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"test:///foo.cpp"}}}
+#      CHECK:  "id": 1,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "data": [
+#                  Line 0: comment (31), documentation (1 << 18), 10 chars
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      10,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  Line 1: the marker is a comment of 4 chars,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  `int` is Primitive (18) and injected (1 << 19),
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      3,
+# CHECK-NEXT:      18,
+# CHECK-NEXT:      524288,
+#                  `=` is an Operator (21),
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      6,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  `1` is a Number (27).
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      27,
+# CHECK-NEXT:      524288,
+#                  Line 2: the closing fence.
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "1"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+  "textDocument": {"uri":"test:///foo.cpp","version":2},
+  "contentChanges":[{"text":"/// ```cpp\n/// int x = 1;\n/// ```\n/// More.\n"}]
+}}
+---
+# Incremental token request: the new line is the only edit.
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full/delta","params":{
+  "textDocument": {"uri":"test:///foo.cpp"},
+  "previousResultId": "1"
+}}
+#      CHECK:  "id": 2,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "edits": [
+# CHECK-NEXT:      {
+# CHECK-NEXT:        "data": [
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          9,
+# CHECK-NEXT:          31,
+# CHECK-NEXT:          262144
+# CHECK-NEXT:        ],
+# CHECK-NEXT:        "deleteCount": 0,
+# CHECK-NEXT:        "start": 30
+# CHECK-NEXT:      }
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "2"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","id":3,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}

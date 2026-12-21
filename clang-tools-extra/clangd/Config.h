@@ -208,6 +208,9 @@ struct Config {
     std::vector<std::string> DisabledKinds;
     /// Controls highlighting modifiers that are disabled.
     std::vector<std::string> DisabledModifiers;
+    /// Whether doc comments and the code in their fenced code blocks produce
+    /// semantic tokens.
+    bool CodeInComments = true;
   } SemanticTokens;
 
   enum class CommentFormatPolicy {

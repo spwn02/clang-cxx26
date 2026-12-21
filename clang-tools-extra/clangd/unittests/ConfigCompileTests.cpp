@@ -198,6 +198,16 @@ TEST_F(ConfigCompileTests, Index) {
           "Invalid Background value 'Foo'. Valid values are Build, Skip.")));
 }
 
+TEST_F(ConfigCompileTests, SemanticTokensCodeInComments) {
+  EXPECT_TRUE(compileAndApply());
+  EXPECT_TRUE(Conf.SemanticTokens.CodeInComments) << "on by default";
+
+  Frag.SemanticTokens.CodeInComments.emplace(false);
+  EXPECT_TRUE(compileAndApply());
+  EXPECT_FALSE(Conf.SemanticTokens.CodeInComments);
+  EXPECT_THAT(Diags.Diagnostics, IsEmpty());
+}
+
 TEST_F(ConfigCompileTests, PathSpecMatch) {
   auto BarPath = llvm::sys::path::convert_to_slash(testPath("foo/bar.h"));
   Parm.Path = BarPath;

@@ -732,5 +732,37 @@ line
   }
 }
 
+TEST(SymbolDocumentation, CodeFence) {
+  auto Open = parseCodeFenceOpen("  ```cpp");
+  ASSERT_TRUE(Open);
+  EXPECT_EQ(Open->Fence, "```");
+  EXPECT_EQ(Open->Info, "cpp");
+  EXPECT_EQ(Open->Lang, "cpp");
+
+  Open = parseCodeFenceOpen("~~~~ {.c++ .numberLines}  ");
+  ASSERT_TRUE(Open);
+  EXPECT_EQ(Open->Fence, "~~~~");
+  EXPECT_EQ(Open->Info, "{.c++ .numberLines}");
+  EXPECT_EQ(Open->Lang, ".c++");
+
+  Open = parseCodeFenceOpen("```cpp,ignore");
+  ASSERT_TRUE(Open);
+  EXPECT_EQ(Open->Info, "cpp,ignore");
+  EXPECT_EQ(Open->Lang, "cpp");
+
+  Open = parseCodeFenceOpen("```");
+  ASSERT_TRUE(Open);
+  EXPECT_EQ(Open->Info, "");
+  EXPECT_EQ(Open->Lang, "");
+
+  EXPECT_FALSE(parseCodeFenceOpen("code"));
+  EXPECT_FALSE(parseCodeFenceOpen("`` not a fence"));
+
+  EXPECT_TRUE(isCodeFenceClose("  ```", "```"));
+  EXPECT_TRUE(isCodeFenceClose("````", "```"));
+  EXPECT_FALSE(isCodeFenceClose("~~~", "```"));
+  EXPECT_FALSE(isCodeFenceClose("text", "```"));
+}
+
 } // namespace clangd
 } // namespace clang

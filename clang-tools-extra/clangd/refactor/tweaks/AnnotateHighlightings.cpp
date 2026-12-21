@@ -64,9 +64,17 @@ Expected<Tweak::Effect> AnnotateHighlightings::apply(const Selection &Inputs) {
   auto &SM = Inputs.AST->getSourceManager();
   tooling::Replacements Result;
   llvm::StringRef FilePath = SM.getFilename(Inputs.Cursor);
+  // The tokens in doc comments are in comments already, a comment inside of
+  // them would be wrong.
+  const uint32_t InComment =
+      (1u << unsigned(HighlightingModifier::Documentation)) |
+      (1u << unsigned(HighlightingModifier::Injected));
   for (const auto &Token : HighlightingTokens) {
     assert(Token.R.start.line == Token.R.end.line &&
            "Token must be at the same line");
+    if (Token.Kind == HighlightingKind::Comment ||
+        (Token.Modifiers & InComment))
+      continue;
     auto InsertOffset = positionToOffset(Inputs.Code, Token.R.start);
     if (!InsertOffset)
       return InsertOffset.takeError();

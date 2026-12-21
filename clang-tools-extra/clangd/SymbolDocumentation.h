@@ -23,10 +23,31 @@
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
+#include <optional>
 #include <string>
 
 namespace clang {
 namespace clangd {
+
+/// The opening line of a Markdown fenced code block (``` or ~~~).
+/// https://www.doxygen.nl/manual/markdown.html#md_fenced
+struct CodeFenceOpen {
+  /// The run of fence characters, e.g. "```" or "~~~~". The block ends at the
+  /// first line that starts with it (see isCodeFenceClose).
+  llvm::StringRef Fence;
+  /// Everything after the fence, trimmed (e.g. "cpp,ignore" or "{.cpp}").
+  llvm::StringRef Info;
+  /// The language: the first word of the info string without a leading '{'.
+  /// It consists of alphanumerics, '.' and '+'. Empty if there is none.
+  llvm::StringRef Lang;
+};
+
+/// If \p Line, the text of a comment line without its comment marker, opens a
+/// fenced code block (after optional leading whitespace), returns the fence.
+std::optional<CodeFenceOpen> parseCodeFenceOpen(llvm::StringRef Line);
+
+/// Whether \p Line closes a fenced code block that was opened with \p Fence.
+bool isCodeFenceClose(llvm::StringRef Line, llvm::StringRef Fence);
 
 class SymbolDocCommentVisitor
     : public comments::ConstCommentVisitor<SymbolDocCommentVisitor> {

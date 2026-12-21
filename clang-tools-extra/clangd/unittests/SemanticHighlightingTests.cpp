@@ -22,6 +22,8 @@
 #include "llvm/Support/raw_ostream.h"
 #include "gmock/gmock.h"
 #include <algorithm>
+#include <map>
+#include <tuple>
 
 namespace clang {
 namespace clangd {
@@ -1765,11 +1767,13 @@ void use() { (void)any_hole!(oops $o[[ovl]]); } // error-ok
 
 TEST(SemanticHighlighting, LegendIndicesStable) {
   const char *Expected[] = {
-      "variable", "variable", "parameter", "function", "method", "function",
-      "property", "variable", "class", "interface", "enum", "enumMember",
-      "type", "type", "unknown", "namespace", "typeParameter", "concept",
-      "type", "macro", "modifier", "operator", "bracket", "label", "comment",
-      "string", "keyword", "number", "regexp", "decorator", "event"};
+      "variable",  "variable",      "parameter", "function", "method",
+      "function",  "property",      "variable",  "class",    "interface",
+      "enum",      "enumMember",    "type",      "type",     "unknown",
+      "namespace", "typeParameter", "concept",   "type",     "macro",
+      "modifier",  "operator",      "bracket",   "label",    "comment",
+      "string",    "keyword",       "number",    "regexp",   "decorator",
+      "event",     "comment"};
   ASSERT_EQ(unsigned(HighlightingKind::LastKind) + 1, std::size(Expected));
   for (unsigned I = 0; I <= unsigned(HighlightingKind::LastKind); ++I)
     EXPECT_EQ(toSemanticTokenType(HighlightingKind(I)), Expected[I])
@@ -1777,14 +1781,451 @@ TEST(SemanticHighlighting, LegendIndicesStable) {
 }
 
 TEST(SemanticHighlighting, KindsFromString) {
-  for (auto [Name, Kind] :
-       {std::pair<const char *, HighlightingKind>{"String", HighlightingKind::String},
-        {"Keyword", HighlightingKind::Keyword},
-        {"Number", HighlightingKind::Number},
-        {"Regexp", HighlightingKind::Regexp},
-        {"Decorator", HighlightingKind::Decorator},
-        {"Event", HighlightingKind::Event}})
+  for (auto [Name, Kind] : {std::pair<const char *, HighlightingKind>{
+                                "String", HighlightingKind::String},
+                            {"Keyword", HighlightingKind::Keyword},
+                            {"Number", HighlightingKind::Number},
+                            {"Regexp", HighlightingKind::Regexp},
+                            {"Decorator", HighlightingKind::Decorator},
+                            {"Event", HighlightingKind::Event},
+                            {"Comment", HighlightingKind::Comment}})
     EXPECT_EQ(highlightingKindFromString(Name), Kind) << Name;
+}
+
+TEST(SemanticHighlighting, ModifierLegendIndicesStable) {
+  const char *Expected[] = {"declaration",
+                            "definition",
+                            "deprecated",
+                            "deduced",
+                            "readonly",
+                            "static",
+                            "abstract",
+                            "virtual",
+                            "dependentName",
+                            "defaultLibrary",
+                            "usedAsMutableReference",
+                            "usedAsMutablePointer",
+                            "constructorOrDestructor",
+                            "userDefined",
+                            "functionScope",
+                            "classScope",
+                            "fileScope",
+                            "globalScope",
+                            "documentation",
+                            "injected",
+                            "intraDocLink"};
+  ASSERT_EQ(unsigned(HighlightingModifier::LastModifier) + 1,
+            std::size(Expected));
+  for (unsigned I = 0; I <= unsigned(HighlightingModifier::LastModifier); ++I)
+    EXPECT_EQ(toSemanticTokenModifier(HighlightingModifier(I)), Expected[I])
+        << "index " << I;
+  for (auto [Name, Modifier] :
+       {std::pair<const char *, HighlightingModifier>{
+            "Documentation", HighlightingModifier::Documentation},
+        {"Injected", HighlightingModifier::Injected},
+        {"IntraDocLink", HighlightingModifier::IntraDocLink}})
+    EXPECT_EQ(highlightingModifierFromString(Name), Modifier) << Name;
+}
+
+// Doc comments: every line is a Comment token with the Documentation modifier,
+// the code in fenced code blocks is highlighted lexically and carries Injected.
+void checkDocHighlightings(llvm::StringRef Code) {
+  checkHighlightings(Code, {}, ~ScopeModifierMask);
+}
+
+TEST(SemanticHighlighting, DocCommentCodeBlock) {
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// Doc for f.]]
+$Comment_documentation[[///]]
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[auto]] x $Operator_injected[[=]] $Number_injected[[10]];
+$Comment_documentation[[/// ]]$Keyword_injected[[if]] (x $Operator_injected[[==]] $Number_injected[[2]]) { $Keyword_injected[[return]] x; }
+$Comment_documentation[[/// ]]$Keyword_injected[[const]] $Primitive_injected[[char]] $Operator_injected[[*]]s $Operator_injected[[=]] $String_injected[["hi"]];
+$Comment_documentation[[/// ]]$Primitive_injected[[bool]] b $Operator_injected[[=]] $Keyword_injected[[true]] $Operator_injected[[&&]] x $Operator_injected[[!=]] $Keyword_injected[[nullptr]];
+$Comment_documentation[[/// ]]std$Operator_injected[[::]]cout $Operator_injected[[<<]] $String_injected[['c']] $Operator_injected[[<<]] $Number_injected[[1.5e3f]];
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentFenceForms) {
+  // A tilde fence, a bare marker and the `//!` form.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[//! Module docs.]]
+$Comment_documentation[[//!]]
+$Comment_documentation[[//! ~~~]]
+$Comment_documentation[[//! ]]$Primitive_injected[[int]] i $Operator_injected[[=]] $Number_injected[[0]];
+$Comment_documentation[[//!]]
+$Comment_documentation[[//! ~~~]]
+$Comment_documentation[[//! After.]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentBlockComment) {
+  // The ` * ` of the continuation lines belongs to the comment token, and the
+  // closing `*/` as well. Code is highlighted between them.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/** Doc for f.]]
+$Comment_documentation[[ *]]
+$Comment_documentation[[ * ```cpp]]
+$Comment_documentation[[ *]] $Primitive_injected[[auto]] x $Operator_injected[[=]] $Number_injected[[10]];
+$Comment_documentation[[ *]] $Keyword_injected[[return]] x;
+$Comment_documentation[[ * ```]]
+$Comment_documentation[[ */]]
+
+$Comment_documentation[[/*!]]
+$Comment_documentation[[ * ```cpp]]
+$Comment_documentation[[ *]] $Primitive_injected[[int]] y;
+$Comment_documentation[[ * ```]]
+$Comment_documentation[[ */]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentBlockWithoutStars) {
+  // The continuation lines of a block comment do not need a star.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/**]]
+$Comment_documentation[[   ```cpp]]
+   $Primitive_injected[[int]] x;
+$Comment_documentation[[   ```]]
+$Comment_documentation[[*/]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentSingleLine) {
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/** One line. */]] int $Variable_def[[x]];
+$Comment_documentation[[/*! Inner. */]]
+int $Variable_def[[y]]; $Comment_documentation[[///< trailing]]
+    $Comment_documentation[[/// indented]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentNotDoc) {
+  // None of these is a doc comment: plain comments, `////`, `/***` and the
+  // empty `/**/` get no token, and nothing in them is code.
+  checkDocHighlightings(R"cpp(
+// plain
+/* plain */
+//// not doc
+/*** not doc ***/
+/**/
+// ```cpp
+// auto x = 1;
+// ```
+//// ```cpp
+//// auto x = 1;
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentFenceLanguages) {
+  // Only the host language, or no language, is highlighted. The fence lines
+  // and the lines of the other blocks are comments all the same.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```text]]
+$Comment_documentation[[/// auto x = 1;]]
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```json]]
+$Comment_documentation[[/// {"a": 1}]]
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```rust]]
+$Comment_documentation[[/// let x = 1;]]
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] untagged;
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```cpp,ignore]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] ignored;
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```c++,no_run]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] no_run;
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```{.cpp}]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] doxygen;
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```CXX]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] upper;
+$Comment_documentation[[/// ```]]
+$Comment_documentation[[/// ```objc++]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] objcxx;
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentIndentedCodeBlock) {
+  // An indented code block is not a fence and not highlighted, and with four
+  // spaces a fence is none. With three it still is.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// Example:]]
+$Comment_documentation[[///]]
+$Comment_documentation[[///     auto x = 1;]]
+$Comment_documentation[[///     ```cpp]]
+$Comment_documentation[[///     auto y = 2;]]
+$Comment_documentation[[///     ```]]
+$Comment_documentation[[///    ```cpp]]
+$Comment_documentation[[/// ]]  $Primitive_injected[[int]] z;
+$Comment_documentation[[///    ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentUnterminatedFence) {
+  // The fence ends with the block of comments.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] a;
+
+$Comment_documentation[[/// not code, a new block]]
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] b;
+// A plain comment in between ends the block.
+$Comment_documentation[[/// auto not_code;]]
+
+$Comment_documentation[[/** ```cpp]]
+$Comment_documentation[[ *]] $Primitive_injected[[int]] c;
+$Comment_documentation[[ */]]
+$Comment_documentation[[/// still not code]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentCodeNestedComments) {
+  // A comment in a snippet is a comment of the snippet, it is not
+  // documentation. A comment that spans lines is split up.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] x; $Comment_injected[[// trailing]]
+$Comment_documentation[[/// ]]$Comment_injected[[/* a]]
+$Comment_documentation[[/// ]]$Comment_injected[[   b]]
+$Comment_documentation[[/// ]]$Comment_injected[[   c */]] $Keyword_injected[[new]]
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentCodeLiterals) {
+  // A raw string that spans lines is one token per line (the markers of the
+  // comment lines are not part of the string). Columns count UTF-16 units.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[auto]] s $Operator_injected[[=]] $String_injected[[R"x(first]]
+$Comment_documentation[[/// ]]$String_injected[[second  ]]
+$Comment_documentation[[/// ]]$String_injected[[)x"]];
+$Comment_documentation[[/// ]]$String_injected[["h\u00e4llo \u00fc"]] $String_injected[[u8"\xc3\xa4"]]
+$Comment_documentation[[/// ]]$String_injected[["äö😀"]] $Operator_injected[[+]] $Number_injected[[1]]
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentPreprocessorInCode) {
+  // The directive is a keyword and the header a string, `<` is no operator.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Keyword_injected[[#include]] $String_injected[[<vector>]]
+$Comment_documentation[[/// ]]$Keyword_injected[[#include]] $String_injected[["local.h"]]
+$Comment_documentation[[/// ]]$Keyword_injected[[#define]] X $Number_injected[[1]]
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentInactiveCode) {
+  // Tokens on the lines of an inactive region are dropped in favour of the
+  // line token.
+  checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] before;
+$Comment_documentation[[/// ```]]
+#if 0
+$InactiveCode[[/// ```cpp]]
+$InactiveCode[[/// int inactive;]]
+$InactiveCode[[/// ```]]
+#endif
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] after;
+$Comment_documentation[[/// ```]]
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocCommentConfig) {
+  const char *Code = R"cpp(
+/// ```cpp
+/// int x = 1;
+/// ```
+)cpp";
+  {
+    // The opt-out switches all of it off.
+    Config Cfg;
+    Cfg.SemanticTokens.CodeInComments = false;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkDocHighlightings(Code);
+  }
+  {
+    // Disabled kinds and modifiers are filtered like for the other tokens:
+    // without Comment only the code is left, without Injected only the
+    // comment is.
+    Config Cfg;
+    Cfg.SemanticTokens.DisabledKinds = {"Comment"};
+    Cfg.SemanticTokens.DisabledModifiers = {"Injected"};
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkDocHighlightings(R"cpp(
+/// ```cpp
+/// $Primitive[[int]] x $Operator[[=]] $Number[[1]];
+/// ```
+)cpp");
+  }
+  {
+    Config Cfg;
+    Cfg.SemanticTokens.DisabledKinds = {"Operator", "Number"};
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkDocHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] x = 1;
+$Comment_documentation[[/// ```]]
+)cpp");
+  }
+}
+
+TEST(SemanticHighlighting, DocCommentSemanticTokens) {
+  // Many small tokens: the deltas never go backwards and the tokens are the
+  // ones of the highlightings.
+  Annotations Test(R"cpp(
+/// ```cpp
+/// int a = 1, b = 2, c = 3; if (a == b) { c = a + b * c; }
+/// auto s = "x"; // done
+/// ```
+int main() { return 0; }
+)cpp");
+  TestTU TU;
+  TU.Code = std::string(Test.code());
+  TU.ExtraArgs.push_back("-std=c++20");
+  auto AST = TU.build();
+  auto Highlightings =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto Tokens = toSemanticTokens(Highlightings, Test.code());
+  ASSERT_EQ(Tokens.size(), Highlightings.size());
+  unsigned Line = 0, Start = 0;
+  for (size_t I = 0; I < Tokens.size(); ++I) {
+    // (deltaLine and deltaStart are unsigned, "never goes backwards" means
+    // that the positions we reconstruct are the ones of the highlightings.)
+    Line += Tokens[I].deltaLine;
+    Start = Tokens[I].deltaLine ? Tokens[I].deltaStart
+                                : Start + Tokens[I].deltaStart;
+    EXPECT_EQ(int(Line), Highlightings[I].R.start.line) << I;
+    EXPECT_EQ(int(Start), Highlightings[I].R.start.character) << I;
+    EXPECT_EQ(Tokens[I].length, unsigned(Highlightings[I].R.end.character -
+                                         Highlightings[I].R.start.character))
+        << I;
+  }
+  size_t Comments =
+      llvm::count_if(Highlightings, [](const HighlightingToken &T) {
+        return T.Kind == HighlightingKind::Comment;
+      });
+  EXPECT_EQ(Comments, 5u);
+  EXPECT_GT(Tokens.size(), 20u);
+}
+
+// The head of the doc comment of Rust's core::option (lines 1-45 of the file
+// that rust-analyzer's semantic tokens were captured for, see issue #598)
+// above a C++ struct. The table is what rust-analyzer produced for these lines:
+// 'C' is a comment token with the Documentation modifier, 'L' an intra-doc
+// link. (Their lines and columns are 0-based.) Each token of rust-analyzer's
+// that is on a line of code (Injected) is not in the table.
+struct GoldenToken {
+  unsigned Line, Col, Len;
+  char Kind;
+};
+
+const char *GoldenDocComment = R"cpp(//! Optional values.
+//!
+//! Type [`Option`] represents an optional value: every [`Option`]
+//! is either [`Some`] and contains a value, or [`None`], and
+//! does not. [`Option`] types are very common in Rust code, as
+//! they have a number of uses:
+//!
+//! * Initial values
+//! * Return values for functions that are not defined
+//!   over their entire input range (partial functions)
+//! * Return value for otherwise reporting simple errors, where [`None`] is
+//!   returned on error
+//! * Optional struct fields
+//! * Struct fields that can be loaned or "taken"
+//! * Optional function arguments
+//! * Nullable pointers
+//! * Swapping things out of difficult situations
+//!
+//! [`Option`]s are commonly paired with pattern matching to query the presence
+//! of a value and take action, always accounting for the [`None`] case.
+//!
+//! ```
+//! fn divide(numerator: f64, denominator: f64) -> Option<f64> {
+//!     if denominator == 0.0 {
+//!         None
+//!     } else {
+//!         Some(numerator / denominator)
+//!     }
+//! }
+//!
+//! // The return value of the function is an option
+//! let result = divide(2.0, 3.0);
+//!
+//! // Pattern match to retrieve the value
+//! match result {
+//!     // The division was valid
+//!     Some(x) => println!("Result: {x}"),
+//!     // The division was invalid
+//!     None    => println!("Cannot divide by 0"),
+//! }
+//! ```
+//!
+//
+// FIXME: Show how `Option` is used in practice, with lots of methods
+//
+)cpp";
+
+const GoldenToken GoldenTokens[] = {
+    {0, 0, 20, 'C'},  {1, 0, 3, 'C'},   {2, 0, 9, 'C'},   {2, 9, 10, 'L'},
+    {2, 19, 37, 'C'}, {2, 56, 10, 'L'}, {3, 0, 14, 'C'},  {3, 14, 8, 'L'},
+    {3, 22, 26, 'C'}, {3, 48, 8, 'L'},  {3, 56, 5, 'C'},  {4, 0, 14, 'C'},
+    {4, 14, 10, 'L'}, {4, 24, 39, 'C'}, {5, 0, 31, 'C'},  {6, 0, 3, 'C'},
+    {7, 0, 20, 'C'},  {8, 0, 54, 'C'},  {9, 0, 55, 'C'},  {10, 0, 64, 'C'},
+    {10, 64, 8, 'L'}, {10, 72, 3, 'C'}, {11, 0, 23, 'C'}, {12, 0, 28, 'C'},
+    {13, 0, 49, 'C'}, {14, 0, 33, 'C'}, {15, 0, 23, 'C'}, {16, 0, 49, 'C'},
+    {17, 0, 3, 'C'},  {18, 0, 4, 'C'},  {18, 4, 10, 'L'}, {18, 14, 65, 'C'},
+    {19, 0, 58, 'C'}, {19, 58, 8, 'L'}, {19, 66, 6, 'C'}, {20, 0, 3, 'C'},
+    {21, 0, 7, 'C'},  {22, 0, 4, 'C'},  {23, 0, 4, 'C'},  {24, 0, 4, 'C'},
+    {25, 0, 4, 'C'},  {26, 0, 4, 'C'},  {27, 0, 4, 'C'},  {28, 0, 4, 'C'},
+    {29, 0, 3, 'C'},  {30, 0, 4, 'C'},  {31, 0, 4, 'C'},  {32, 0, 3, 'C'},
+    {33, 0, 4, 'C'},  {34, 0, 4, 'C'},  {35, 0, 4, 'C'},  {36, 0, 4, 'C'},
+    {37, 0, 4, 'C'},  {38, 0, 4, 'C'},  {39, 0, 4, 'C'},  {40, 0, 7, 'C'},
+    {41, 0, 3, 'C'},
+};
+
+TEST(SemanticHighlighting, DocCommentGolden) {
+  TestTU TU;
+  TU.Code = std::string(GoldenDocComment) + "struct Option {};\n";
+  TU.ExtraArgs.push_back("-std=c++20");
+  auto AST = TU.build();
+  auto Highlightings =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+
+  using Triple = std::tuple<unsigned, unsigned, unsigned>;
+  std::vector<Triple> Actual;
+  for (const HighlightingToken &T : Highlightings) {
+    if (T.Kind != HighlightingKind::Comment ||
+        (T.Modifiers & (1u << unsigned(HighlightingModifier::Injected))))
+      continue;
+    EXPECT_TRUE(T.Modifiers &
+                (1u << unsigned(HighlightingModifier::Documentation)));
+    ASSERT_EQ(T.R.start.line, T.R.end.line);
+    Actual.push_back({T.R.start.line, T.R.start.character,
+                      T.R.end.character - T.R.start.character});
+  }
+
+  // Intra-doc links are not resolved without declarations for them: there is
+  // one token per line, over the pieces of rust-analyzer's.
+  std::map<unsigned, unsigned> LineEnds;
+  for (const GoldenToken &G : GoldenTokens)
+    LineEnds[G.Line] = std::max(LineEnds[G.Line], G.Col + G.Len);
+  std::vector<Triple> Expected;
+  for (auto [Line, End] : LineEnds)
+    Expected.push_back({Line, 0, End});
+  EXPECT_EQ(Actual, Expected);
 }
 
 } // namespace

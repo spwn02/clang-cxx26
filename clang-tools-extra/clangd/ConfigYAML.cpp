@@ -322,6 +322,10 @@ private:
       if (auto Values = scalarValues(N))
         F.DisabledModifiers = std::move(*Values);
     });
+    Dict.handle("CodeInComments", [&](Node &N) {
+      if (auto Value = boolValue(N, "CodeInComments"))
+        F.CodeInComments = *Value;
+    });
     Dict.parse(N);
   }
 

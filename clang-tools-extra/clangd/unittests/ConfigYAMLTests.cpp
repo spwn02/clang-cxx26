@@ -279,6 +279,7 @@ TEST(ParseYAML, SemanticTokens) {
 SemanticTokens:
   DisabledKinds: [ Operator, InactiveCode]
   DisabledModifiers: Readonly
+  CodeInComments: No
   )yaml");
   auto Results =
       Fragment::parseYAML(YAML.code(), "config.yaml", Diags.callback());
@@ -288,6 +289,8 @@ SemanticTokens:
               ElementsAre(val("Operator"), val("InactiveCode")));
   EXPECT_THAT(Results[0].SemanticTokens.DisabledModifiers,
               ElementsAre(val("Readonly")));
+  EXPECT_THAT(Results[0].SemanticTokens.CodeInComments,
+              llvm::ValueIs(val(false)));
 }
 
 TEST(ParseYAML, IncludesIgnoreHeader) {

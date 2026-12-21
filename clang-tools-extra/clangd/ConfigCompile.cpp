@@ -815,6 +815,11 @@ struct FragmentCompiler {
         }
       });
     }
+    if (F.CodeInComments)
+      Out.Apply.push_back(
+          [Value(**F.CodeInComments)](const Params &, Config &C) {
+            C.SemanticTokens.CodeInComments = Value;
+          });
   }
 
   void compile(Fragment::DocumentationBlock &&F) {

@@ -348,6 +348,29 @@ private:
   }
 };
 
+std::optional<CodeFenceOpen> parseCodeFenceOpen(llvm::StringRef Line) {
+  llvm::StringRef Trimmed = Line.ltrim();
+  if (!Trimmed.starts_with("```") && !Trimmed.starts_with("~~~"))
+    return std::nullopt;
+  CodeFenceOpen Open;
+  Open.Fence = Trimmed.take_while([](char C) { return C == '`' || C == '~'; });
+  llvm::StringRef AfterFence = Trimmed.drop_front(Open.Fence.size()).ltrim();
+  Open.Info = AfterFence.rtrim();
+  // Try to detect language: first word after fence. Could also be
+  // enclosed in {}
+  // ignore '{' at the beginning of the language name to not duplicate it
+  // for the doxygen command
+  AfterFence.consume_front("{");
+  // The name is alphanumeric or '.' or '+'
+  Open.Lang = AfterFence.take_while(
+      [](char C) { return llvm::isAlnum(C) || C == '.' || C == '+'; });
+  return Open;
+}
+
+bool isCodeFenceClose(llvm::StringRef Line, llvm::StringRef Fence) {
+  return Line.ltrim().starts_with(Fence);
+}
+
 void SymbolDocCommentVisitor::preprocessDocumentation(StringRef Doc) {
   enum State {
     Normal,
@@ -378,27 +401,13 @@ void SymbolDocCommentVisitor::preprocessDocumentation(StringRef Doc) {
 
     // Detect code fence (``` or ~~~)
     if (State == Normal) {
-      llvm::StringRef Trimmed = Line.ltrim();
-      if (Trimmed.starts_with("```") || Trimmed.starts_with("~~~")) {
-        // https://www.doxygen.nl/manual/markdown.html#md_fenced
-        CodeFence =
-            Trimmed.take_while([](char C) { return C == '`' || C == '~'; })
-                .str();
-        // Try to detect language: first word after fence. Could also be
-        // enclosed in {}
-        llvm::StringRef AfterFence =
-            Trimmed.drop_front(CodeFence.size()).ltrim();
-        // ignore '{' at the beginning of the language name to not duplicate it
-        // for the doxygen command
-        AfterFence.consume_front("{");
-        // The name is alphanumeric or '.' or '+'
-        StringRef CodeLang = AfterFence.take_while(
-            [](char C) { return llvm::isAlnum(C) || C == '.' || C == '+'; });
+      if (std::optional<CodeFenceOpen> Open = parseCodeFenceOpen(Line)) {
+        CodeFence = Open->Fence.str();
 
         OS << "///@code";
 
-        if (!CodeLang.empty())
-          OS << "{" << CodeLang.str() << "}";
+        if (!Open->Lang.empty())
+          OS << "{" << Open->Lang.str() << "}";
 
         OS << "\n";
 
@@ -412,7 +421,7 @@ void SymbolDocCommentVisitor::preprocessDocumentation(StringRef Doc) {
       // https://www.doxygen.nl/manual/markdown.html#mddox_code_blocks
     } else if (State == FencedCodeblock) {
       // End of code fence
-      if (Line.ltrim().starts_with(CodeFence)) {
+      if (isCodeFenceClose(Line, CodeFence)) {
         OS << "///@endcode\n";
         State = Normal;
         continue;

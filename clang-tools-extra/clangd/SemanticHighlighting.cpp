@@ -13,6 +13,7 @@
 #include "Protocol.h"
 #include "QuoteToken.h"
 #include "SourceCode.h"
+#include "SymbolDocumentation.h"
 #include "support/Logger.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -24,14 +25,19 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypeLoc.h"
+#include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/TokenKinds.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/Token.h"
 #include "clang/Sema/HeuristicResolver.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include <algorithm>
@@ -1267,6 +1273,483 @@ public:
 private:
   HighlightingsBuilder &H;
 };
+
+//===----------------------------------------------------------------------===//
+// Doc comments and the code snippets in them.
+//
+// rust-analyzer highlights doc comments (and the fenced code blocks in them),
+// and so does clangd. Every line of a doc comment (`///` but not `////`, `//!`,
+// `/** */` but not `/***`, `/*! */`) is one `Comment` token with the
+// `Documentation` modifier, from the comment marker to the end of the text of
+// the line. The code in a fenced code block is lexed and carries `Injected`.
+//===----------------------------------------------------------------------===//
+
+/// One line of a doc comment. All offsets are into the main file.
+struct DocLine {
+  enum class Role : uint8_t {
+    /// Text.
+    Prose,
+    /// A fence delimiter, or a line in a block that is not highlighted.
+    Verbatim,
+    /// A line in a code block that is highlighted.
+    Code,
+  };
+  /// The token of the line begins here: at the comment marker on the first
+  /// line of a comment, at the start of the line on the others.
+  unsigned Begin;
+  /// The token of the line ends here: at the end of the line, or after the
+  /// closing `*/` of a block comment.
+  unsigned End;
+  /// The text of the line begins here: after the marker and the space that
+  /// follows it, or after the `*` of a continuation line of a block comment.
+  unsigned PrefixEnd;
+  /// The text of the line ends here: at End, or before the closing `*/`.
+  unsigned ContentEnd;
+  /// The line is a continuation line of a block comment that starts with `*`.
+  bool Star = false;
+  Role R = Role::Prose;
+};
+
+/// The doc comments that are adjacent: a run of `///` (or `//!`) lines, or one
+/// `/** */` (or `/*! */`) comment.
+struct DocBlock {
+  std::vector<DocLine> Lines;
+  /// `//!` and `/*!` document the enclosing scope, the others the next
+  /// declaration.
+  bool Inner = false;
+  /// A run of `///` lines (rather than one block comment).
+  bool LineRun = false;
+  /// Where the last comment of the block ends.
+  unsigned End = 0;
+};
+
+bool isHSpace(char C) { return C == ' ' || C == '\t'; }
+
+/// Whether the text of a comment is a doc comment of one of the forms above.
+bool isDocComment(llvm::StringRef Text, bool &Block, bool &Inner) {
+  Block = false;
+  Inner = false;
+  if (Text.starts_with("///"))
+    return Text.size() == 3 || Text[3] != '/';
+  if (Text.starts_with("//!")) {
+    Inner = true;
+    return true;
+  }
+  Block = true;
+  if (Text.starts_with("/**"))
+    return Text.size() == 3 || (Text[3] != '*' && Text != "/**/");
+  if (Text.starts_with("/*!")) {
+    Inner = true;
+    return true;
+  }
+  return false;
+}
+
+/// Splits one doc comment into lines and appends them to \p B.
+void appendDocLines(DocBlock &B, llvm::StringRef Code, unsigned Begin,
+                    unsigned End, bool Block) {
+  const bool Terminated = Block && End - Begin >= 5 &&
+                          Code.substr(Begin, End - Begin).ends_with("*/");
+  unsigned LineBegin = Begin;
+  for (bool First = true;; First = false) {
+    size_t NL = Code.substr(LineBegin, End - LineBegin).find('\n');
+    const bool Last = NL == llvm::StringRef::npos;
+    unsigned LineEnd = Last ? End : LineBegin + NL;
+    if (!Last && LineEnd > LineBegin && Code[LineEnd - 1] == '\r')
+      --LineEnd;
+
+    DocLine L;
+    L.Begin = LineBegin;
+    L.End = LineEnd;
+    L.ContentEnd = Last && Terminated ? LineEnd - 2 : LineEnd;
+    unsigned P;
+    if (First) {
+      P = Begin + 3; // The marker.
+      if (P < L.ContentEnd && Code[P] == ' ')
+        ++P;
+    } else {
+      P = LineBegin;
+      while (P < L.ContentEnd && isHSpace(Code[P]))
+        ++P;
+      if (Block && P < L.ContentEnd && Code[P] == '*') {
+        ++P;
+        L.Star = true;
+      }
+    }
+    L.PrefixEnd = std::min(P, L.ContentEnd);
+    B.Lines.push_back(L);
+
+    if (Last)
+      break;
+    LineBegin += NL + 1;
+  }
+}
+
+/// Whether \p Gap is what separates two comments on adjacent lines.
+bool isLineBreak(llvm::StringRef Gap) {
+  Gap.consume_front("\r");
+  return Gap.consume_front("\n") && Gap.find_first_not_of(" \t") == Gap.npos;
+}
+
+/// All the doc comments of the file, as blocks.
+std::vector<DocBlock> collectDocBlocks(const SourceManager &SM, FileID FID,
+                                       llvm::StringRef Code,
+                                       const LangOptions &LangOpts) {
+  std::vector<DocBlock> Blocks;
+  Lexer Lex(FID, SM.getBufferOrFake(FID), SM, LangOpts);
+  Lex.SetCommentRetentionState(true);
+  Token Tok;
+  for (bool Done = false; !Done;) {
+    Done = Lex.LexFromRawLexer(Tok);
+    if (Tok.is(tok::eof))
+      break;
+    if (Tok.isNot(tok::comment))
+      continue;
+    unsigned Begin = SM.getFileOffset(Tok.getLocation());
+    unsigned End = Begin + Tok.getLength();
+    bool Block, Inner;
+    if (!isDocComment(Code.substr(Begin, End - Begin), Block, Inner))
+      continue;
+    if (!Block && !Blocks.empty() && Blocks.back().LineRun &&
+        Blocks.back().Inner == Inner &&
+        isLineBreak(
+            Code.substr(Blocks.back().End, Begin - Blocks.back().End))) {
+      // The next line of the run.
+    } else {
+      Blocks.emplace_back();
+      Blocks.back().Inner = Inner;
+      Blocks.back().LineRun = !Block;
+    }
+    appendDocLines(Blocks.back(), Code, Begin, End, Block);
+    Blocks.back().End = End;
+  }
+  return Blocks;
+}
+
+/// Whether a fenced code block with this info string holds C or C++ (or
+/// something close to it), as opposed to a language we cannot highlight or
+/// output of a program. Like in rustdoc, the language may be followed by
+/// attributes ("cpp,ignore"), and an empty info string is the host language.
+bool isHostLanguageFence(const CodeFenceOpen &Open) {
+  if (Open.Info.empty())
+    return true;
+  llvm::StringRef Lang = Open.Lang;
+  Lang.consume_front(".");
+  std::string Lower = Lang.lower();
+  static const llvm::StringSet<> Accepted = {
+      "c",   "cpp", "c++",  "cxx",    "cc",     "hpp",
+      "hxx", "h",   "objc", "objcpp", "objc++", "cuda"};
+  return Accepted.contains(Lower);
+}
+
+/// Decides for every line of the block whether it is text, a fence (or a line
+/// in a fenced block that stays unhighlighted) or code to highlight.
+void classifyDocLines(DocBlock &B, llvm::StringRef Code) {
+  bool InFence = false;
+  bool Highlight = false;
+  std::string Fence;
+  for (DocLine &L : B.Lines) {
+    llvm::StringRef Content = Code.slice(L.PrefixEnd, L.ContentEnd);
+    if (InFence) {
+      if (isCodeFenceClose(Content, Fence)) {
+        InFence = false;
+        L.R = DocLine::Role::Verbatim;
+      } else {
+        L.R = Highlight ? DocLine::Role::Code : DocLine::Role::Verbatim;
+      }
+      continue;
+    }
+    L.R = DocLine::Role::Prose;
+    // Indented by 4 or more (not counting the space that conventionally
+    // follows the marker): not a fence, but an indented code block.
+    unsigned Indent = 0;
+    for (char C : Content.take_while(isHSpace))
+      Indent += C == '\t' ? 4 : 1;
+    if (L.Star && Content.starts_with(" "))
+      --Indent;
+    if (Indent >= 4)
+      continue;
+    std::optional<CodeFenceOpen> Open = parseCodeFenceOpen(Content);
+    // The info string of a fence made of backticks has none.
+    if (!Open || (Open->Fence.starts_with("`") && Open->Info.contains('`')))
+      continue;
+    InFence = true;
+    Fence = Open->Fence.str();
+    Highlight = isHostLanguageFence(*Open);
+    L.R = DocLine::Role::Verbatim;
+  }
+}
+
+bool isPrimitiveKeyword(tok::TokenKind K) {
+  switch (K) {
+  case tok::kw_auto:
+  case tok::kw_bool:
+  case tok::kw__Bool:
+  case tok::kw_char:
+  case tok::kw_char8_t:
+  case tok::kw_char16_t:
+  case tok::kw_char32_t:
+  case tok::kw_wchar_t:
+  case tok::kw_short:
+  case tok::kw_int:
+  case tok::kw_long:
+  case tok::kw_signed:
+  case tok::kw_unsigned:
+  case tok::kw_float:
+  case tok::kw_double:
+  case tok::kw_void:
+  case tok::kw__Float16:
+  case tok::kw___bf16:
+  case tok::kw___float128:
+  case tok::kw___int128:
+  case tok::kw__BitInt:
+  case tok::kw__Complex:
+  case tok::kw_half:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// The kind of a word in a code snippet that is a keyword (or an alternative
+/// token like `and`), or nullopt if it is a plain identifier.
+std::optional<HighlightingKind>
+kindForWord(llvm::StringRef Word, const IdentifierTable &Identifiers) {
+  // Never IdentifierTable::get(), that interns every name of the snippets.
+  auto It = Identifiers.find(Word);
+  if (It == Identifiers.end())
+    return std::nullopt;
+  const IdentifierInfo *II = It->second;
+  if (II->isCPlusPlusOperatorKeyword())
+    return HighlightingKind::Operator;
+  tok::TokenKind K = II->getTokenID();
+  if (isPrimitiveKeyword(K))
+    return HighlightingKind::Primitive;
+  if (tok::getKeywordSpelling(K))
+    return HighlightingKind::Keyword;
+  return std::nullopt;
+}
+
+/// The kind of a token of a code snippet, except for identifiers. We do not
+/// highlight brackets, `;` and `,`.
+std::optional<HighlightingKind> kindForSnippetToken(tok::TokenKind K) {
+  switch (K) {
+  case tok::numeric_constant:
+    return HighlightingKind::Number;
+  case tok::char_constant:
+  case tok::wide_char_constant:
+  case tok::utf8_char_constant:
+  case tok::utf16_char_constant:
+  case tok::utf32_char_constant:
+    return HighlightingKind::String;
+  case tok::comment:
+    return HighlightingKind::Comment;
+  case tok::l_square:
+  case tok::r_square:
+  case tok::l_paren:
+  case tok::r_paren:
+  case tok::l_brace:
+  case tok::r_brace:
+  case tok::semi:
+  case tok::comma:
+  // Preprocessing directives are handled by the caller.
+  case tok::hash:
+  case tok::hashhash:
+  case tok::hashat:
+  case tok::at:
+    return std::nullopt;
+  default:
+    if (tok::isStringLiteral(K))
+      return HighlightingKind::String;
+    if (tok::getPunctuatorSpelling(K))
+      return HighlightingKind::Operator;
+    return std::nullopt;
+  }
+}
+
+/// Produces the tokens of the doc comments of the main file.
+class DocCommentTokens {
+public:
+  DocCommentTokens(HighlightingsBuilder &H, ParsedAST &AST)
+      : H(H), SM(AST.getSourceManager()), FID(SM.getMainFileID()),
+        Code(SM.getBufferData(FID)), LangOpts(AST.getLangOpts()),
+        Identifiers(AST.getPreprocessor().getIdentifierTable()) {}
+
+  void run() {
+    // Cheap test whether there could be any doc comment.
+    if (!Code.contains("///") && !Code.contains("//!") &&
+        !Code.contains("/**") && !Code.contains("/*!"))
+      return;
+    std::vector<DocBlock> Blocks = collectDocBlocks(SM, FID, Code, LangOpts);
+    for (DocBlock &B : Blocks) {
+      classifyDocLines(B, Code);
+      emit(B);
+    }
+  }
+
+private:
+  Position position(unsigned Offset) const {
+    return sourceLocToPosition(
+        SM, SM.getLocForStartOfFile(FID).getLocWithOffset(Offset));
+  }
+
+  HighlightingToken &add(unsigned Begin, unsigned End, HighlightingKind Kind) {
+    return H.addToken(Range{position(Begin), position(End)}, Kind);
+  }
+
+  void addComment(unsigned Begin, unsigned End) {
+    if (Begin < End)
+      add(Begin, End, HighlightingKind::Comment)
+          .addModifier(HighlightingModifier::Documentation);
+  }
+
+  void emit(const DocBlock &B) {
+    for (size_t I = 0; I < B.Lines.size();) {
+      const DocLine &L = B.Lines[I];
+      if (L.R != DocLine::Role::Code) {
+        addComment(L.Begin, L.End);
+        ++I;
+        continue;
+      }
+      size_t J = I;
+      while (J < B.Lines.size() && B.Lines[J].R == DocLine::Role::Code)
+        ++J;
+      emitSnippet(llvm::ArrayRef(B.Lines).slice(I, J - I));
+      I = J;
+    }
+  }
+
+  /// The text of a line of code is not a comment, but the marker before it
+  /// and the `*/` after it are.
+  void emitSnippetPrefixes(llvm::ArrayRef<DocLine> Lines) {
+    for (const DocLine &L : Lines) {
+      if (L.PrefixEnd >= L.ContentEnd) {
+        addComment(L.Begin, L.End);
+        continue;
+      }
+      if (!Code.slice(L.Begin, L.PrefixEnd).trim().empty())
+        addComment(L.Begin, L.PrefixEnd);
+      addComment(L.ContentEnd, L.End);
+    }
+  }
+
+  /// The lines of a snippet copied into a buffer.
+  struct Snippet {
+    llvm::ArrayRef<DocLine> Lines;
+    /// The buffer is the part of the file that starts here.
+    unsigned Base;
+    std::string Buf;
+    /// The offsets of the line breaks in the buffer.
+    llvm::SmallVector<unsigned, 32> NewLines;
+  };
+
+  /// Highlights the lexical tokens of lines of code.
+  void emitSnippet(llvm::ArrayRef<DocLine> Lines) {
+    emitSnippetPrefixes(Lines);
+
+    // Copy the code lines into a buffer that is as long as the file between
+    // the first and the last, with everything that is not code replaced by
+    // spaces, so that an offset in the buffer is an offset in the file.
+    Snippet S;
+    S.Lines = Lines;
+    S.Base = Lines.front().PrefixEnd;
+    // std::string is NUL-terminated, which the lexer needs.
+    S.Buf.assign(Lines.back().ContentEnd - S.Base, ' ');
+    for (unsigned I = 0; I < S.Buf.size(); ++I)
+      if (Code[S.Base + I] == '\n') {
+        S.Buf[I] = '\n';
+        S.NewLines.push_back(I);
+      }
+    for (const DocLine &L : Lines)
+      std::copy(Code.begin() + L.PrefixEnd, Code.begin() + L.ContentEnd,
+                S.Buf.begin() + (L.PrefixEnd - S.Base));
+
+    // The locations the lexer returns are offsets from this one.
+    const SourceLocation Start = SourceLocation::getFromRawEncoding(1);
+    Lexer Lex(Start, LangOpts, S.Buf.data(), S.Buf.data(),
+              S.Buf.data() + S.Buf.size());
+    Lex.SetCommentRetentionState(true);
+    Token Tok;
+    // The tokens of a preprocessing directive that is already handled.
+    unsigned SkipUntil = 0;
+    for (bool Done = false; !Done;) {
+      Done = Lex.LexFromRawLexer(Tok);
+      if (Tok.is(tok::eof))
+        break;
+      const unsigned Begin =
+          Tok.getLocation().getRawEncoding() - Start.getRawEncoding();
+      unsigned End = Begin + Tok.getLength();
+      if (Begin < SkipUntil)
+        continue;
+      std::optional<HighlightingKind> Kind;
+      if (Tok.is(tok::raw_identifier)) {
+        if (!Tok.needsCleaning())
+          Kind = kindForWord(Tok.getRawIdentifier(), Identifiers);
+      } else if (Tok.is(tok::hash) && Tok.isAtStartOfLine()) {
+        // `#include <x>`: the directive is a keyword and the header a string.
+        // Both belong together, the `<` of the header is no operator.
+        unsigned NameBegin = End;
+        while (NameBegin < S.Buf.size() && isHSpace(S.Buf[NameBegin]))
+          ++NameBegin;
+        unsigned NameEnd = NameBegin;
+        while (NameEnd < S.Buf.size() &&
+               (llvm::isAlnum(S.Buf[NameEnd]) || S.Buf[NameEnd] == '_'))
+          ++NameEnd;
+        if (NameEnd > NameBegin) {
+          Kind = HighlightingKind::Keyword;
+          End = SkipUntil = NameEnd;
+          llvm::StringRef Name =
+              llvm::StringRef(S.Buf).slice(NameBegin, NameEnd);
+          unsigned HeaderBegin = NameEnd;
+          while (HeaderBegin < S.Buf.size() && isHSpace(S.Buf[HeaderBegin]))
+            ++HeaderBegin;
+          size_t HeaderEnd =
+              llvm::StringRef(S.Buf).find_first_of(">\n", HeaderBegin);
+          if ((Name == "include" || Name == "include_next" ||
+               Name == "import" || Name == "embed") &&
+              HeaderBegin < S.Buf.size() && S.Buf[HeaderBegin] == '<' &&
+              HeaderEnd != llvm::StringRef::npos && S.Buf[HeaderEnd] == '>') {
+            emitSnippetToken(S, HighlightingKind::String, HeaderBegin,
+                             HeaderEnd + 1);
+            SkipUntil = HeaderEnd + 1;
+          }
+        }
+      } else {
+        Kind = kindForSnippetToken(Tok.getKind());
+      }
+      if (Kind)
+        emitSnippetToken(S, *Kind, Begin, End);
+    }
+  }
+
+  /// Adds the part of [Begin, End) (offsets in the buffer) on each line as its
+  /// own token, tokens are never multi-line. The comment markers in between
+  /// are not part of the tokens.
+  void emitSnippetToken(const Snippet &S, HighlightingKind Kind, unsigned Begin,
+                        unsigned End) {
+    // A nested comment is a comment of the snippet, not of the documentation.
+    size_t Line = llvm::lower_bound(S.NewLines, Begin) - S.NewLines.begin();
+    while (Begin < End && Line < S.Lines.size()) {
+      const unsigned LineEnd =
+          Line < S.NewLines.size() ? std::min(End, S.NewLines[Line]) : End;
+      const unsigned From = std::max(Begin, S.Lines[Line].PrefixEnd - S.Base);
+      const unsigned To = std::min(LineEnd, S.Lines[Line].ContentEnd - S.Base);
+      if (From < To)
+        add(S.Base + From, S.Base + To, Kind)
+            .addModifier(HighlightingModifier::Injected);
+      Begin = LineEnd + 1;
+      ++Line;
+    }
+  }
+
+  HighlightingsBuilder &H;
+  const SourceManager &SM;
+  const FileID FID;
+  const llvm::StringRef Code;
+  const LangOptions &LangOpts;
+  const IdentifierTable &Identifiers;
+};
+
 } // namespace
 
 std::vector<HighlightingToken>
@@ -1279,6 +1762,9 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
   HighlightingsBuilder Builder(AST, Filter);
   // Highlight 'decltype' and 'auto' as their underlying types.
   CollectExtraHighlightings(Builder).TraverseAST(C);
+  // Highlight doc comments and the code in them.
+  if (Config::current().SemanticTokens.CodeInComments)
+    DocCommentTokens(Builder, AST).run();
   // Highlight all decls and references coming from the AST.
   findExplicitReferences(
       C,
@@ -1459,6 +1945,8 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, HighlightingKind K) {
     return OS << "Decorator";
   case HighlightingKind::Event:
     return OS << "Event";
+  case HighlightingKind::Comment:
+    return OS << "Comment";
   }
   llvm_unreachable("invalid HighlightingKind");
 }
@@ -1495,6 +1983,7 @@ highlightingKindFromString(llvm::StringRef Name) {
       {"Regexp", HighlightingKind::Regexp},
       {"Decorator", HighlightingKind::Decorator},
       {"Event", HighlightingKind::Event},
+      {"Comment", HighlightingKind::Comment},
   };
 
   auto It = Lookup.find(Name);
@@ -1534,6 +2023,9 @@ highlightingModifierFromString(llvm::StringRef Name) {
       {"ClassScope", HighlightingModifier::ClassScope},
       {"FileScope", HighlightingModifier::FileScope},
       {"GlobalScope", HighlightingModifier::GlobalScope},
+      {"Documentation", HighlightingModifier::Documentation},
+      {"Injected", HighlightingModifier::Injected},
+      {"IntraDocLink", HighlightingModifier::IntraDocLink},
   };
 
   auto It = Lookup.find(Name);
@@ -1678,6 +2170,8 @@ llvm::StringRef toSemanticTokenType(HighlightingKind Kind) {
     return "decorator";
   case HighlightingKind::Event:
     return "event";
+  case HighlightingKind::Comment:
+    return "comment";
   }
   llvm_unreachable("unhandled HighlightingKind");
 }
@@ -1720,6 +2214,12 @@ llvm::StringRef toSemanticTokenModifier(HighlightingModifier Modifier) {
     return "fileScope"; // nonstandard
   case HighlightingModifier::GlobalScope:
     return "globalScope"; // nonstandard
+  case HighlightingModifier::Documentation:
+    return "documentation";
+  case HighlightingModifier::Injected:
+    return "injected"; // nonstandard
+  case HighlightingModifier::IntraDocLink:
+    return "intraDocLink"; // nonstandard
   }
   llvm_unreachable("unhandled HighlightingModifier");
 }

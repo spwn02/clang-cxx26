@@ -406,6 +406,9 @@ struct Fragment {
     std::vector<Located<std::string>> DisabledKinds;
     /// Disables clangd to assign semantic tokens with the given modifiers.
     std::vector<Located<std::string>> DisabledModifiers;
+    /// Highlights the text of doc comments (`///`, `//!`, `/** */`, `/*! */`)
+    /// and the code in fenced code blocks inside them. Defaults to true.
+    std::optional<Located<bool>> CodeInComments;
   };
   SemanticTokensBlock SemanticTokens;
 

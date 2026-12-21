@@ -67,7 +67,13 @@ enum class HighlightingKind {
   Decorator,
   Event,
 
-  LastKind = Event
+  // Doc comment text. It follows Event so that the legend indices of the older
+  // kinds stay stable. Only doc comments carry it (always with the
+  // Documentation modifier), and so do the pieces of a doc comment around a
+  // token that sits inside it, like an intra-doc link or a code snippet.
+  Comment,
+
+  LastKind = Comment
 };
 
 llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, HighlightingKind K);
@@ -95,7 +101,15 @@ enum class HighlightingModifier {
   FileScope,
   GlobalScope,
 
-  LastModifier = GlobalScope
+  // Tokens inside doc comments (the names are the ones rust-analyzer uses).
+  // Documentation is on every token of the text of a doc comment, Injected on
+  // the tokens of a code snippet in a doc comment and on intra-doc links,
+  // IntraDocLink on a name in square brackets that resolved to a declaration.
+  Documentation,
+  Injected,
+  IntraDocLink,
+
+  LastModifier = IntraDocLink
 };
 static_assert(static_cast<unsigned>(HighlightingModifier::LastModifier) < 32,
               "Increase width of modifiers bitfield!");
