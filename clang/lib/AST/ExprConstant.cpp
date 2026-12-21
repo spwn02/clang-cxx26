@@ -2752,6 +2752,18 @@ static bool isConstexprReferenceableFromEvaluatingDecl(
   return Scope && Scope == getEnclosingFunctionScope(OwnerVar->getDeclContext());
 }
 
+/// Whether the temporary materialized by \p E is lifetime-extended by a
+/// variable of the do-expression body being evaluated (rather than by the
+/// variable the evaluation initializes).
+static bool isExtendedByDoExprLocal(const EvalInfo &Info,
+                                    const MaterializeTemporaryExpr *E) {
+  const ValueDecl *Owner = E->getExtendingDecl();
+  if (const auto *Binding = dyn_cast_or_null<BindingDecl>(Owner))
+    Owner = Binding->getDecomposedDecl();
+  const auto *OwnerVar = dyn_cast_or_null<VarDecl>(Owner);
+  return OwnerVar && Info.DoExprLocalVarDecls.contains(OwnerVar);
+}
+
 /// Check whether each constituent pointer/reference is constexpr-referenceable
 /// at the initializing declaration (or has a permitted constant-expression
 /// result value when no variable is being initialized).
@@ -6569,11 +6581,21 @@ static bool EvaluateInitForDeclOfReferenceType(EvalInfo &Info,
 static bool EvaluateVarDecl(EvalInfo &Info, const VarDecl *VD) {
   if (VD->isInvalidDecl())
     return false;
+  // A variable created in the callee-less frame of a do-expression body (the
+  // synthetic frame, or the enclosing one while the init-statement runs) is the
+  // expression's own, whatever declared it: its DeclContext is not the frame's
+  // callee, so a later lookup can only find it through DoExprLocalVarDecls.
+  // The body's DeclStmts are registered up front, but Sema also declares
+  // variables that no DeclStmt of the body names (a match's selector, the
+  // holding variables of a structured binding).
+  const bool CreatedInDoExprFrame = Info.EvaluatingSyntheticDoExprFrame &&
+                                    Info.CurrentCall &&
+                                    !Info.CurrentCall->Callee;
   bool TreatAsDoExprLocal =
       Info.DoExprLocalVarDecls.contains(VD) ||
-      (!VD->hasLocalStorage() && Info.EvaluatingSyntheticDoExprFrame &&
-       Info.CurrentCall && !Info.CurrentCall->Callee &&
-       isSyntheticDoExprDeclContext(VD->getDeclContext()));
+      (CreatedInDoExprFrame &&
+       (VD->hasLocalStorage() ||
+        isSyntheticDoExprDeclContext(VD->getDeclContext())));
   bool TreatAsMatchExprLocal = Info.MatchExprLocalVarDecls.contains(VD);
   // We don't need to evaluate the initializer for a static local.
   if (!VD->hasLocalStorage() && !TreatAsDoExprLocal && !TreatAsMatchExprLocal)
@@ -12829,11 +12851,20 @@ bool LValueExprEvaluator::VisitMaterializeTemporaryExpr(
   // Preserve static temporaries and C++26 automatic lifetime-extended
   // temporaries initialized independently of any call frame. During a real
   // function evaluation, keep automatic temporaries in that frame instead.
+  //
+  // The same goes for a temporary extended by a variable of a do-expression
+  // body: it dies with the body and is not an object the initialized variable
+  // can refer to, so it lives in the body's frame like the variable that
+  // extends it. The body is evaluated in a frame with no callee, so the test
+  // above cannot tell it from a temporary extended by the initialized variable
+  // itself; at namespace scope the initialized variable has no local storage
+  // and the question does not arise.
   APValue *Value;
   if (E->getStorageDuration() == SD_Static ||
       (Info.getLangOpts().CPlusPlus26 &&
        E->getStorageDuration() == SD_Automatic &&
        !Info.CurrentCall->Callee &&
+       !isExtendedByDoExprLocal(Info, E) &&
        isConstexprReferenceableFromEvaluatingDecl(Info, E))) {
     if (Info.EvalMode == EvaluationMode::ConstantFold)
       return false;
