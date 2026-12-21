@@ -784,6 +784,18 @@ getRequiredQualification(ASTContext &Context, const DeclContext *CurContext,
   return Result;
 }
 
+/// Whether a declaration of the entity that \p D declares is in a system
+/// header, not only \p D itself: the module of the standard library re-opens
+/// the namespaces of the library and re-exports its names from files that are
+/// not system headers, and the declaration found may be one of those while the
+/// entity is the library's.
+static bool isDeclaredInSystemHeader(const Decl *D, const SourceManager &SM) {
+  for (const Decl *R = D->getMostRecentDecl(); R; R = R->getPreviousDecl())
+    if (SM.isInSystemHeader(SM.getSpellingLoc(R->getLocation())))
+      return true;
+  return false;
+}
+
 // Some declarations have reserved names that we don't want to ever show.
 // Filter out names reserved for the implementation if they come from a
 // system header.
@@ -801,8 +813,7 @@ static bool shouldIgnoreDueToReservedName(const NamedDecl *ND, Sema &SemaRef) {
   // This allows for system headers providing private symbols with a single
   // underscore.
   if (Status == ReservedIdentifierStatus::StartsWithDoubleUnderscore &&
-      SemaRef.SourceMgr.isInSystemHeader(
-          SemaRef.SourceMgr.getSpellingLoc(ND->getLocation())))
+      isDeclaredInSystemHeader(ND, SemaRef.SourceMgr))
     return true;
 
   return false;

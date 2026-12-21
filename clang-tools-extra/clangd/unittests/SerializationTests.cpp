@@ -253,6 +253,38 @@ TEST(SerializationTest, BinaryConversions) {
               UnorderedElementsAreArray(yamlFromRelations(*In->Relations)));
 }
 
+// A shard written before the scope of a symbol stopped naming an inline
+// namespace of the standard library (std::__1::meta::, now std::meta::) has to
+// be rejected, so that the files it describes are indexed again: a stored scope
+// that still names the namespace never matches the scope a query asks for.
+TEST(SerializationTest, ShardOfAnOlderVersionIsRejected) {
+  auto In = readIndexFile(YAML);
+  ASSERT_FALSE(!In) << In.takeError();
+  IndexFileOut Out(*In);
+  Out.Format = IndexFileFormat::RIFF;
+  std::string Serialized = llvm::to_string(Out);
+
+  auto Parsed = riff::readFile(Serialized);
+  ASSERT_FALSE(!Parsed) << Parsed.takeError();
+  auto Meta = llvm::find_if(Parsed->Chunks, [](riff::Chunk C) {
+    return C.ID == riff::fourCC("meta");
+  });
+  ASSERT_NE(Meta, Parsed->Chunks.end());
+  ASSERT_GE(Meta->Data.size(), 4u);
+  // The version is the first 32-bit little-endian word of `meta`; the version
+  // before the change was 20.
+  std::string OldMeta = Meta->Data.str();
+  ASSERT_GE(static_cast<unsigned char>(OldMeta[0]), 21);
+  OldMeta[0] = 20;
+  OldMeta[1] = OldMeta[2] = OldMeta[3] = 0;
+  Meta->Data = OldMeta;
+
+  auto OldShard = readIndexFile(llvm::to_string(*Parsed));
+  ASSERT_TRUE(!OldShard);
+  EXPECT_THAT(llvm::toString(OldShard.takeError()),
+              ::testing::StartsWith("wrong version"));
+}
+
 TEST(SerializationTest, SrcsTest) {
   auto In = readIndexFile(YAML);
   EXPECT_TRUE(bool(In)) << In.takeError();

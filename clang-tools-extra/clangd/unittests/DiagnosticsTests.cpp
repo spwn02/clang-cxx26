@@ -54,6 +54,7 @@ using ::testing::Contains;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Field;
+using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
 using ::testing::Pair;
@@ -393,6 +394,48 @@ TEST(DiagnosticTest, TemplatesInHeaders) {
           withNote(Diag(Header.range(), "error occurred here"),
                    Diag(Main.range(), "in instantiation of template class "
                                       "'Derived<int>' requested here")))));
+}
+
+TEST(DiagnosticTest, InstantiationDoesNotSpellAnInlineNamespace) {
+  // A library declares its names in an inline ABI namespace and re-exports
+  // them with using-declarations in the enclosing namespace, as the module of
+  // the standard library does. The type is printed as the user spells it, in
+  // the message and in the notes about the instantiations.
+  Annotations Main(R"cpp(
+    namespace lib {
+    inline namespace __v1 {
+    template <class T> struct box {};
+    } // namespace __v1
+    using __v1::box;
+    } // namespace lib
+
+    template <class T> struct Option {
+      Option(int) : value_() {} // error-ok
+      auto as_ref() const -> Option<const T &> {
+        return Option<const T &>(0);
+      }
+      T value_;
+    };
+
+    void f(Option<lib::box<int>> o) { o.as_ref(); }
+  )cpp");
+  ParsedAST AST = TestTU::withCode(Main.code()).build();
+  auto Diags = AST.getDiagnostics();
+  ASSERT_THAT(Diags, SizeIs(1));
+  EXPECT_EQ(Diags[0].Message, "reference to type 'const lib::box<int>' "
+                              "requires an initializer");
+  std::vector<std::string> Notes;
+  for (const auto &N : Diags[0].Notes)
+    Notes.push_back(N.Message);
+  EXPECT_THAT(Notes,
+              Contains("in instantiation of member function "
+                       "'Option<const lib::box<int> &>::Option' requested "
+                       "here"));
+  EXPECT_THAT(Notes, Contains("in instantiation of member function "
+                              "'Option<lib::box<int>>::as_ref' requested "
+                              "here"));
+  for (const std::string &Note : Notes)
+    EXPECT_THAT(Note, Not(HasSubstr("__v1")));
 }
 
 TEST(DiagnosticTest, MakeUnique) {

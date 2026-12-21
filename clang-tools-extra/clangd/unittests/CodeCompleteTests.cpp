@@ -4212,6 +4212,36 @@ TEST(CompletionTest, QualifierOfHiddenNameSkipsInlineNamespaces) {
               Not(Contains(AllOf(named("shadowed"), qualifier("N::I::")))));
 }
 
+// The module of the standard library re-opens the namespaces of the library in
+// files that are not system headers. A namespace with a reserved name that the
+// library declares (std::meta::__reflection_v2) is still the library's and is
+// not offered, but a reserved name of the user's own is.
+TEST(CompletionTest, ReservedNamespaceOfSystemHeaderReopenedByUser) {
+  MockFS FS;
+  MockCompilationDatabase CDB;
+  ClangdServer Server(CDB, FS, ClangdServer::optsForTest());
+  FS.Files[testPath("lib.h")] = R"cpp(
+    #pragma GCC system_header
+    namespace lib { inline namespace __impl { struct info {}; } }
+  )cpp";
+  auto File = testPath("foo.cpp");
+  Annotations Test(R"cpp(
+    #include "lib.h"
+    namespace lib {
+    inline namespace __impl {}
+    namespace __mine {}
+    } // namespace lib
+    using namespace lib;
+    void f() { ^ }
+  )cpp");
+  runAddDocument(Server, File, Test.code());
+  auto Results =
+      llvm::cantFail(runCodeComplete(Server, File, Test.point(), {}));
+  EXPECT_THAT(Results.Completions, Contains(named("info")));
+  EXPECT_THAT(Results.Completions, Contains(named("__mine")));
+  EXPECT_THAT(Results.Completions, Not(Contains(named("__impl"))));
+}
+
 TEST(CompletionTest, Enums) {
   const char *Header(R"cpp(
     namespace ns {

@@ -457,7 +457,10 @@ readCompileCommand(Reader CmdReader, llvm::ArrayRef<llvm::StringRef> Strings) {
 // The current versioning scheme is simple - non-current versions are rejected.
 // If you make a breaking change, bump this version number to invalidate stored
 // data. Later we may want to support some backward compatibility.
-constexpr static uint32_t Version = 20;
+//   - 21: the scope of a symbol no longer names an inline namespace of the
+//     standard library (std::meta::, not std::__1::meta::__reflection_v2::);
+//     a stored scope with it never matches the scope a query asks for.
+constexpr static uint32_t Version = 21;
 
 llvm::Expected<IndexFileIn> readRIFF(llvm::StringRef Data,
                                      SymbolOrigin Origin) {

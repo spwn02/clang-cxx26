@@ -54,6 +54,7 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -1718,6 +1719,43 @@ void NamedDecl::printNestedNameSpecifier(raw_ostream &OS) const {
   printNestedNameSpecifier(OS, getASTContext().getPrintingPolicy());
 }
 
+/// The entities that \p Name finds directly in \p DC: a redeclaration and the
+/// shadow of a using-declaration both stand for the one declaration they
+/// name, so that two lookups that find the same things compare equal even if
+/// one of them also found a using-declaration of them.
+static void collectLookedUpEntities(const DeclContext *DC, DeclarationName Name,
+                                    llvm::SmallPtrSetImpl<const Decl *> &Out) {
+  for (const NamedDecl *ND : DC->lookup(Name)) {
+    // The using-declaration is found next to its shadows, which name what it
+    // introduces; it is no entity of its own.
+    if (isa<BaseUsingDecl, UsingPackDecl>(ND))
+      continue;
+    Out.insert(ND->getUnderlyingDecl()->getCanonicalDecl());
+  }
+}
+
+/// Whether spelling the inline namespace \p NS in front of \p Name tells the
+/// reader nothing, that is, whether the enclosing namespace finds the same
+/// entities for \p Name as \p NS does.
+///
+/// The lookup results are compared as entities and not by their number: the
+/// module of the standard library re-exports every name with a
+/// using-declaration in the enclosing namespace, which then finds the entity
+/// once through the inline namespace and once through its using-declaration.
+static bool isRedundantInlineQualifier(const NamespaceDecl *NS,
+                                       DeclarationName Name) {
+  if (!NS->isInline())
+    return false;
+  // We should not perform a lookup within a transparent context, so find a
+  // non-transparent parent context.
+  const DeclContext *Parent = NS->getParent()->getNonTransparentContext();
+  llvm::SmallPtrSet<const Decl *, 4> Inner, Outer;
+  collectLookedUpEntities(NS, Name, Inner);
+  collectLookedUpEntities(Parent, Name, Outer);
+  return Inner.size() == Outer.size() &&
+         llvm::all_of(Inner, [&](const Decl *D) { return Outer.contains(D); });
+}
+
 void NamedDecl::printNestedNameSpecifier(raw_ostream &OS,
                                          const PrintingPolicy &P) const {
   const DeclContext *Ctx = getDeclContext();
@@ -1761,8 +1799,8 @@ void NamedDecl::printNestedNameSpecifier(raw_ostream &OS,
           (P.SuppressInlineNamespace ==
                llvm::to_underlying(
                    PrintingPolicy::SuppressInlineNamespaceMode::Redundant) &&
-           cast<NamespaceDecl>(Ctx)->isRedundantInlineQualifierFor(
-               NameInScope))) {
+           isRedundantInlineQualifier(cast<NamespaceDecl>(Ctx),
+                                      NameInScope))) {
         continue;
       }
     }
