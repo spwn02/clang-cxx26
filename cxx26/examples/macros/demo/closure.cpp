@@ -8,6 +8,11 @@
 
 #include "closure.h"
 
+// Outside a function a lambda cannot capture by default, so a closure written
+// here has no captures: the macro asks where it is invoked.
+constexpr auto positive = closure!(|x| x > 0);
+static_assert(positive(1) && !positive(0));
+
 int main() {
   // The expression is the returned value; the parameter is `auto&&`.
   auto gt1 = closure!(|x| x > 1);
@@ -49,7 +54,7 @@ int main() {
   std::printf("sorted front=%d big=%ld doubled front=%d adder=%d\n", v.front(), static_cast<long>(big),
               doubled.front(), a);
 
-  const bool ok = gt1(2) && !gt1(1) && add(1, 2) == 23 && c1 == 101 && c2 == 102 && n == 100 && d == 6 &&
+  const bool ok = positive(3) && !positive(-3) && gt1(2) && !gt1(1) && add(1, 2) == 23 && c1 == 101 && c2 == 102 && n == 100 && d == 6 &&
                   p == nullptr && areas == 42 && seven("x") == 7 && v.front() == 5 && big == 3 &&
                   doubled.front() == 10 && a == 7;
   return ok ? 0 : 1;

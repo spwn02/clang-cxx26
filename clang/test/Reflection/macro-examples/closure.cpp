@@ -29,10 +29,54 @@ void use() { after(1, 2, 3); }
 
 #elif defined(CASE_VALID)
 
-// At namespace scope the capture list is written: a lambda there cannot have
-// the default [&].
-constexpr auto at_namespace = closure!([] |x| x > 1);
+// Outside a function a lambda cannot have a capture-default, so the closure has
+// no captures there: the macro asks where it is invoked
+// (std::meta::current_function() in its body is the function around it).
+constexpr auto at_namespace = closure!(|x| x > 1);
 static_assert(at_namespace(2) && !at_namespace(1));
+static_assert(closure!(|a, b| a + b)(2, 3) == 5);
+// `move` is `[=]` in a function and `[]` here; it stays mutable.
+auto moved_at_namespace = closure!(move |x| x + 1);
+static_assert(__is_same(decltype(moved_at_namespace(1)), int));
+// The capture list written out still works, in both places.
+constexpr auto explicit_empty = closure!([] |x| x > 1);
+static_assert(explicit_empty(2) && !explicit_empty(1));
+constexpr bool explicit_in_function() {
+  int n = 1;
+  return closure!([n] |x| x + n)(1) == 2;
+}
+static_assert(explicit_in_function());
+
+// A template argument, a static data member, a default member initializer and
+// a default argument are not in a function either.
+template <auto F> struct holder {
+  static constexpr bool value = F(2);
+};
+static_assert(holder<closure!(|x| x > 1)>::value);
+struct member_closures {
+  static constexpr auto pred = closure!(|x| x > 1);
+  bool (*apply)(int) = closure!(|x: int| x > 1);
+};
+static_assert(member_closures::pred(2));
+constexpr bool through_default(int v, bool (*f)(int) = closure!(|x: int| x > 1)) { return f(v); }
+static_assert(through_default(2) && !through_default(1));
+inline namespace inner {
+constexpr auto in_inner_namespace = closure!(|x| x * 2);
+static_assert(in_inner_namespace(4) == 8);
+}
+// A closure in the body of a closure is in a function, even when the outer one
+// is at namespace scope: it captures by reference.
+constexpr auto nested_at_namespace = closure!(|x| closure!(|y| x + y));
+static_assert(nested_at_namespace(3)(4) == 7);
+// In a function the default is [&], also in a lambda and a member function.
+struct member_function {
+  constexpr int by_ref() {
+    int n = 1;
+    closure!(|| ++n)();
+    return n;
+  }
+};
+static_assert(member_function{}.by_ref() == 2);
 
 constexpr bool expressions() {
   // The expression is returned; a parameter without a type is auto&&.

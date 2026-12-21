@@ -14,12 +14,14 @@
 // move) or a capture list is written. A parameter without a type is
 // `auto&&`; `name: Type` is Rust's order.
 //
+// Where the closure is written is asked with std::meta::current_function(),
+// which in a macro body describes the invocation point (it throws outside a
+// function). A lambda at namespace scope (a global, a static data member, a
+// default argument, a template argument) cannot have a capture-default, so
+// there `closure!(|x| x > 1)` has no captures, `[]`, and `move` is `[]` and
+// `mutable`; in a function body the defaults are `[&]` and `[=]`.
+//
 // Limits:
-// - At namespace scope (a global, a static data member, a template argument)
-//   write the capture list: `closure!([] |x| x > 1)`. A lambda there cannot
-//   have the default `[&]`, and a macro cannot ask where it is invoked
-//   (std::meta::current_function() inside a macro body is the macro itself;
-//   spwn02/clang-cxx26#601).
 // - A typed parameter whose type has a top-level comma
 //   (`m: std::map<int, int>`) is split at it, because '<' is not tracked (it can
 //   be less-than); name the type with an alias.
@@ -46,8 +48,10 @@ using std::meta::punctuator;
 
 class parser {
 public:
-  consteval explicit parser(token_sequence ts)
-      : t_(ts.begin(), ts.end()), completing_(macro_kit::completing(ts)) {}
+  // \p local: the closure is written in a function body, where a lambda may
+  // have a capture-default.
+  consteval parser(token_sequence ts, bool local)
+      : t_(ts.begin(), ts.end()), completing_(macro_kit::completing(ts)), local_(local) {}
 
   consteval bool failed() const { return failed_; }
 
@@ -59,7 +63,7 @@ public:
         std::constexpr_error_str("closure", "closure! expects '|' or '||'");
       return token_sequence();
     }
-    token_sequence captures = ^^{ & };
+    token_sequence captures = local_ ? ^^{ & } : ^^{};
     token_sequence specifiers = ^^{};
     if (!read_captures(captures, specifiers))
       return token_sequence();
@@ -87,6 +91,7 @@ private:
   std::vector<token> t_;
   std::size_t i_ = 0;
   bool completing_;
+  bool local_;
   bool failed_ = false;
 
   // While the editor is completing, an unfinished closure is not an error.
@@ -115,7 +120,8 @@ private:
            is(tok, punctuator::right_brace);
   }
 
-  // `[...]` is taken as written; `move` is `[=]` and `mutable`; the default is `[&]`.
+  // `[...]` is taken as written; `move` is `[=]` and `mutable`; the default is `[&]`
+  // (outside a function there is no capture-default: `[]`).
   consteval bool read_captures(token_sequence &captures, token_sequence &specifiers) {
     if (is(t_[i_], punctuator::left_square)) {
       std::size_t depth = 0;
@@ -135,7 +141,7 @@ private:
         captures += t_[j];
       i_ = end + 1;
     } else if (t_[i_] == std::meta::id("move")) {
-      captures = ^^{ = };
+      captures = local_ ? ^^{ = } : ^^{};
       specifiers = ^^{ mutable };
       ++i_;
     }
@@ -249,10 +255,22 @@ private:
   }
 };
 
+// Whether the closure is written in a function body. Called from the macro
+// body, std::meta::current_function() is the function around the invocation
+// and throws where there is none (namespace or class scope).
+consteval bool in_function() {
+  try {
+    (void)std::meta::current_function();
+    return true;
+  } catch (const std::meta::exception &) {
+    return false;
+  }
+}
+
 } // namespace closure_lib
 
 __macro closure(std::meta::token_sequence ts = ^^{}) {
-  closure_lib::parser parse(ts);
+  closure_lib::parser parse(ts, closure_lib::in_function());
   const std::meta::token_sequence lambda = parse.run();
   if (parse.failed()) {
     // The code after the invocation keeps compiling against a lambda of any arity.

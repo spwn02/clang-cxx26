@@ -1795,6 +1795,12 @@ deviation of this fork: P4380R1 gives no lookup rule for macros, and the prototy
 that finds both. The filter applies to what lookup found: a declaration in an inner scope still hides a macro of the
 same name in an enclosing one.
 
+In the body of an expression macro (and in the non-library functions that it calls), ``std::meta::current_function()``,
+``current_class()`` and ``current_namespace()`` describe the point of invocation, not the macro: a macro can ask what
+function it is used in (for instance to choose a capture default), or what class it is used in. Functions of
+namespace ``std`` that use ``current_function()`` themselves are exempt, and ``std::meta::access_context::current()`` is
+unchanged. ``clang/test/Reflection/expression-macro-current-scope.cpp`` pins the situations (#601).
+
 Name lookup for injected declarations is deliberately plain, because the paper leaves it open (its ``vtable_for``
 example: should code be able to refer to a declaration that a *later* injection introduces, as a variable template or a
 forward declaration?). Here an injected declaration is found from the point where the injection has happened, as if
@@ -1806,7 +1812,8 @@ authors settle the question (tracked in #358).
 Known limitations of this port: a token sequence keeps its tokens through a PCH or a module, including the
 interpolated types, template names, expressions and namespace splices; only a declaration description
 (``declaration_of``) inside a sequence is lost (``-Wtoken-sequence-serialization``). The class
-``std::meta::token_sequence`` must be visible where a literal is written (``import std;`` or ``#include <meta>``).
+``std::meta::token_sequence`` must be reachable where a literal is written (``#include <meta>``, or ``import std;`` in the
+translation unit or in a module that it imports).
 ``macro`` is a provisional alias of ``__macro`` in ``-std=c++29`` (the draft's spelling is a placeholder): it is a keyword only
 where an expression-macro declaration starts, that is ``macro name (`` or ``macro operator <op> (``, and an ordinary identifier
 everywhere else (``int macro = 1;``). A type named ``macro`` used as the return type of a function declared ``macro f(int);`` is

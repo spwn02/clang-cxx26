@@ -1136,9 +1136,14 @@ static constexpr Metafunction Metafunctions[] = {
 
   // P3493 accessibility extensions
   { Metafunction::MFRK_metaInfo, 0, 0, current_access_context },
-  { Metafunction::MFRK_metaInfo, 0, 0, current_function },
-  { Metafunction::MFRK_metaInfo, 0, 0, current_class },
-  { Metafunction::MFRK_metaInfo, 0, 0, current_namespace },
+  // Inside a macro body these describe the invocation point, which is
+  // delivered as the macro expansion context.
+  { Metafunction::MFRK_metaInfo, 0, 0, current_function,
+    /*Throws=*/false, /*WantsMacroExpansionContext=*/true },
+  { Metafunction::MFRK_metaInfo, 0, 0, current_class,
+    /*Throws=*/false, /*WantsMacroExpansionContext=*/true },
+  { Metafunction::MFRK_metaInfo, 0, 0, current_namespace,
+    /*Throws=*/false, /*WantsMacroExpansionContext=*/true },
   { Metafunction::MFRK_bool, 4, 4, is_accessible, true },
 
   // Other bespoke functions (not proposed at this time)
@@ -8744,15 +8749,36 @@ bool current_access_context(APValue &Result, ASTContext &C, MetaActions &Meta,
   return SetAndSucceed(Result, makeReflection(Ctx));
 }
 
+// Whether the function a scope query is asked from is part of the standard
+// library implementation, which asks current_function() for its own purposes
+// (naming the origin of an exception it throws): inside a macro body that must
+// stay the library function.
+static bool isStandardLibraryFunction(const Decl *D) {
+  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
+    if (DC->isStdNamespace())
+      return true;
+  return false;
+}
+
+// \p MacroInvocationCtx is the function, class, or namespace around the
+// invocation of the expression macro whose body is being evaluated, if any. A
+// macro expands at its invocation, so a scope query made in its body (or in a
+// helper the body calls) describes that point rather than the function
+// being evaluated, which is the macro itself.
 static bool current_scope(APValue &Result, ASTContext &C, MetaActions &Meta,
                           EvalFn Evaluator, QualType ResultTy,
-                          SourceRange Range, ArrayRef<Expr *> Args) {
+                          SourceRange Range, ArrayRef<Expr *> Args,
+                          Decl *MacroInvocationCtx) {
   assert(ResultTy == C.MetaInfoTy);
   StackLocationExpr *SLE = StackLocationExpr::Create(C, SourceRange(), 1);
   if (!Evaluator(Result, SLE, true) || !Result.isReflectedDecl())
     return true;
   Decl *Ctx = Result.getReflectedDecl();
-  if (!Ctx)
+  if (MacroInvocationCtx &&
+      (!Ctx || !isStandardLibraryFunction(Ctx) ||
+       cast<FunctionDecl>(Ctx)->isExpressionMacro()))
+    Ctx = MacroInvocationCtx;
+  else if (!Ctx)
     Ctx = scopeAtPoint(Meta.CurrentCtx(), Range.getBegin(), C);
 
   Ctx = skipConstevalBlockScopes(Ctx);
@@ -8771,7 +8797,8 @@ static bool current_function(APValue &Result, ASTContext &C, MetaActions &Meta,
                              bool AllowInjection, QualType ResultTy,
                              SourceRange Range, ArrayRef<Expr *> Args,
                              Decl *ContainingDecl) {
-  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args);
+  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args,
+                       ContainingDecl);
 }
 
 static bool current_class(APValue &Result, ASTContext &C, MetaActions &Meta,
@@ -8779,7 +8806,8 @@ static bool current_class(APValue &Result, ASTContext &C, MetaActions &Meta,
                           bool AllowInjection, QualType ResultTy,
                           SourceRange Range, ArrayRef<Expr *> Args,
                           Decl *ContainingDecl) {
-  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args);
+  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args,
+                       ContainingDecl);
 }
 
 static bool current_namespace(APValue &Result, ASTContext &C,
@@ -8787,7 +8815,8 @@ static bool current_namespace(APValue &Result, ASTContext &C,
                               DiagFn Diagnoser, bool AllowInjection,
                               QualType ResultTy, SourceRange Range,
                               ArrayRef<Expr *> Args, Decl *ContainingDecl) {
-  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args);
+  return current_scope(Result, C, Meta, Evaluator, ResultTy, Range, Args,
+                       ContainingDecl);
 }
 
 bool is_accessible(APValue &Result, ASTContext &C, MetaActions &Meta,
