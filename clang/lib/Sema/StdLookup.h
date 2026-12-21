@@ -7,7 +7,9 @@
 //
 //  This file defines lookupStdQualifiedName, the qualified lookup used for the
 //  standard library entities the compiler itself needs (std::tuple_size,
-//  std::initializer_list, std::coroutine_traits, std::type_info, ...).
+//  std::coroutine_traits, std::type_info, ...). std::initializer_list and
+//  std::type_identity are deliberately not looked up this way: they have to be
+//  visible (clang/test/Modules/pr60775.cppm).
 //
 //===----------------------------------------------------------------------===//
 
@@ -27,8 +29,8 @@ namespace clang {
 /// "std::coroutine_traits", the type of a typeid expression, ...) and requires
 /// a declaration of them to be reachable, not visible: a translation unit that
 /// imports a module which itself imports 'std' (without re-exporting it) can
-/// use a type from that module in a structured binding, a coroutine, a braced
-/// initializer list, a typeid expression, ... without importing 'std'.
+/// use a type from that module in a structured binding, a coroutine, a typeid
+/// expression, ... without importing 'std'.
 ///
 /// The ordinary, visible lookup runs first, so a translation unit that can see
 /// the name behaves exactly as with LookupQualifiedName. Only if that finds
