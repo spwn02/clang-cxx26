@@ -231,8 +231,15 @@ ClangdServer::ClangdServer(const GlobalCompilationDatabase &CDB,
       Transient(Opts.ImplicitCancellation ? TUScheduler::InvalidateOnUpdate
                                           : TUScheduler::NoInvalidation),
       DirtyFS(std::make_unique<DraftStoreFS>(TFS, DraftMgr)) {
-  if (Opts.AsyncThreadsCount != 0)
+  if (Opts.AsyncThreadsCount != 0) {
     IndexTasks.emplace();
+    SnippetTasks =
+        std::make_unique<DeferredSnippetAnalyses>([Callbacks](PathRef File) {
+          // What the tokens of the code in doc comments are is known better.
+          if (Callbacks)
+            Callbacks->onSemanticsMaybeChanged(File);
+        });
+  }
   // Pass a callback into `WorkScheduler` to extract symbols from a newly
   // parsed file and rebuild the file index synchronously each time an AST
   // is parsed.
@@ -288,6 +295,8 @@ ClangdServer::~ClangdServer() {
   // otherwise access members concurrently.
   // (Nobody can be using TUScheduler because we're on the main thread).
   WorkScheduler.reset();
+  // The analyses are started by requests.
+  SnippetTasks.reset();
   // Now requests have stopped, we can shut down feature modules.
   if (FeatureModules) {
     for (auto &Mod : *FeatureModules)
@@ -1374,14 +1383,16 @@ void ClangdServer::semanticHighlights(
     PathRef File, Callback<std::vector<HighlightingToken>> CB) {
 
   auto Action = [CB = std::move(CB),
-                 PublishInactiveRegions = PublishInactiveRegions](
+                 PublishInactiveRegions = PublishInactiveRegions,
+                 Deferred = SnippetTasks.get()](
                     llvm::Expected<InputsAndAST> InpAST) mutable {
     if (!InpAST)
       return CB(InpAST.takeError());
     // Include inactive regions in semantic highlighting tokens only if the
     // client doesn't support a dedicated protocol for being informed about
     // them.
-    CB(clangd::getSemanticHighlightings(InpAST->AST, !PublishInactiveRegions));
+    CB(clangd::getSemanticHighlightings(InpAST->AST, !PublishInactiveRegions,
+                                        &InpAST->Inputs, Deferred));
   };
   WorkScheduler->runWithAST("SemanticHighlights", File, std::move(Action),
                             Transient);
@@ -1464,6 +1475,9 @@ ClangdServer::blockUntilIdleForTest(std::optional<double> TimeoutSeconds) {
     return false;
   // TUScheduler is the only thing that starts background indexing work.
   if (IndexTasks && !IndexTasks->wait(timeoutSeconds(TimeoutSeconds)))
+    return false;
+  if (SnippetTasks &&
+      !SnippetTasks->blockUntilIdle(timeoutSeconds(TimeoutSeconds)))
     return false;
 
   // Unfortunately we don't have strict topological order between the rest of

@@ -13,9 +13,10 @@
 #include "IncludeCleaner.h"
 #include "ParsedAST.h"
 #include "Protocol.h"
-#include "QuoteToken.h"
 #include "Quality.h"
+#include "QuoteToken.h"
 #include "Selection.h"
+#include "SemanticHighlighting.h"
 #include "SourceCode.h"
 #include "clang-include-cleaner/Analysis.h"
 #include "clang-include-cleaner/Types.h"
@@ -831,6 +832,29 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
   const syntax::Token *TouchedIdentifier = nullptr;
   auto TokensTouchingCursor =
       syntax::spelledTokensTouching(*CurLoc, AST.getTokens());
+  // A link in a doc comment refers to what it names. (A comment has no tokens.)
+  if (TokensTouchingCursor.empty()) {
+    if (auto Link = findDocCommentLinkAt(AST, Pos)) {
+      std::vector<LocatedSymbol> Results;
+      for (const NamedDecl *Target : Link->Decls) {
+        const NamedDecl *D = getPreferredDecl(Target);
+        auto Loc = makeLocation(AST.getASTContext(), nameLocation(*D, SM),
+                                MainFilePath);
+        if (!Loc)
+          continue;
+        LocatedSymbol Symbol;
+        Symbol.Name = printName(AST.getASTContext(), *D);
+        Symbol.PreferredDeclaration = *Loc;
+        Symbol.ID = getSymbolID(D);
+        if (const NamedDecl *Def = getDefinition(D))
+          Symbol.Definition = makeLocation(
+              AST.getASTContext(), nameLocation(*Def, SM), MainFilePath);
+        Results.push_back(std::move(Symbol));
+      }
+      if (!Results.empty())
+        return Results;
+    }
+  }
   for (const syntax::Token &Tok : TokensTouchingCursor) {
     if (Tok.kind() == tok::identifier) {
       if (auto Macro = locateMacroReferent(Tok, AST, MainFilePath))
@@ -1661,6 +1685,10 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
         DeclRelation::TemplatePattern | DeclRelation::Alias;
     std::vector<const NamedDecl *> Decls =
         getDeclAtPosition(AST, *CurLoc, Relations);
+    // A link in a doc comment refers to what it names.
+    if (Decls.empty() && !IdentifierAtCursor)
+      if (auto Link = findDocCommentLinkAt(AST, Pos))
+        Decls = std::move(Link->Decls);
     llvm::SmallVector<const NamedDecl *> TargetsInMainFile;
     for (const NamedDecl *D : Decls) {
       auto ID = getSymbolID(D);
@@ -1740,6 +1768,27 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
         if (QuoteRef.Role == QuoteTokenRole::Declaration)
           Result.Attributes |= ReferencesResult::Declaration |
                                ReferencesResult::Definition;
+        Results.References.push_back(std::move(Result));
+      }
+    }
+    // The links in doc comments refer to the declarations as well.
+    if (!TargetsInMainFile.empty()) {
+      llvm::DenseSet<SymbolID> TargetIDs;
+      for (const NamedDecl *D : TargetsInMainFile)
+        TargetIDs.insert(getSymbolID(D));
+      for (const DocCommentLink &Link : findDocCommentLinks(AST)) {
+        if (llvm::none_of(Link.Decls, [&](const NamedDecl *D) {
+              return TargetIDs.contains(getSymbolID(D));
+            }))
+          continue;
+        if (llvm::any_of(Results.References, [&](const auto &Existing) {
+              return Existing.Loc.uri == URIMainFile &&
+                     Existing.Loc.range == Link.R;
+            }))
+          continue;
+        ReferencesResult::Reference Result;
+        Result.Loc.uri = URIMainFile;
+        Result.Loc.range = Link.R;
         Results.References.push_back(std::move(Result));
       }
     }

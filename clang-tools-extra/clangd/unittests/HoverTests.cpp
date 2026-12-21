@@ -5495,6 +5495,36 @@ TEST(Hover, FunctionParameters) {
   }
 }
 
+// The link in a doc comment is hovered like what it names (#598).
+TEST(Hover, DocCommentLinks) {
+  Annotations T(R"cpp(
+struct Widget { int size; };
+/// See [$w^Widget], [text][Widget::$s^size] and [$m^missing].
+void use();
+)cpp");
+  auto AST = TestTU::withCode(T.code()).build();
+  auto HoverAt = [&](llvm::StringRef Point) {
+    return getHover(AST, T.point(Point), format::getLLVMStyle(), nullptr);
+  };
+  auto W = HoverAt("w");
+  ASSERT_TRUE(W);
+  EXPECT_EQ(W->Name, "Widget");
+  EXPECT_EQ(W->Kind, index::SymbolKind::Struct);
+  // The whole link is what is hovered.
+  EXPECT_EQ(W->SymRange, (Range{{2, 8}, {2, 16}}));
+  auto S = HoverAt("s");
+  ASSERT_TRUE(S);
+  EXPECT_EQ(S->Name, "size");
+  EXPECT_EQ(S->Definition, "int size");
+  EXPECT_EQ(S->SymRange, (Range{{2, 18}, {2, 38}}));
+  EXPECT_FALSE(HoverAt("m"));
+
+  Config Cfg;
+  Cfg.SemanticTokens.IntraDocLinks = false;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  EXPECT_FALSE(HoverAt("w"));
+}
+
 } // namespace
 } // namespace clangd
 } // namespace clang

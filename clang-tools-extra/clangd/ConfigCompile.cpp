@@ -825,6 +825,14 @@ struct FragmentCompiler {
           [Value(**F.IntraDocLinks)](const Params &, Config &C) {
             C.SemanticTokens.IntraDocLinks = Value;
           });
+    if (F.SnippetNames)
+      Out.Apply.push_back([Value(**F.SnippetNames)](const Params &, Config &C) {
+        C.SemanticTokens.SnippetNames = Value;
+      });
+    if (F.SnippetParse)
+      Out.Apply.push_back([Value(**F.SnippetParse)](const Params &, Config &C) {
+        C.SemanticTokens.SnippetParse = Value;
+      });
   }
 
   void compile(Fragment::DocumentationBlock &&F) {

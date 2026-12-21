@@ -7,9 +7,10 @@
 //===----------------------------------------------------------------------===//
 #include "AST.h"
 #include "Annotations.h"
+#include "Config.h"
 #include "ParsedAST.h"
-#include "QuoteToken.h"
 #include "Protocol.h"
+#include "QuoteToken.h"
 #include "SourceCode.h"
 #include "SyncAPI.h"
 #include "TestFS.h"
@@ -3590,6 +3591,77 @@ TEST(DocumentLinks, All) {
                         URIForFile::canonicalize(testPath("faa.h"), "")}),
           DocumentLink({MainCpp.range("BB"),
                         URIForFile::canonicalize(testPath("fbb.h"), "")})));
+}
+
+// A link in a doc comment ("[Name]") refers to what it names: go to its
+// definition, and find its references from and to it (#598).
+TEST(LocateSymbol, DocCommentLinks) {
+  // The declarations are in a header: no token of the main file spells them,
+  // the textual fallbacks do not find them.
+  Annotations Header(R"cpp(
+struct $widget[[FromHeader]] { void $run[[run]](); };
+int $over1[[over]](int);
+int $over2[[over]](double);
+)cpp");
+  Annotations Main(R"cpp(
+namespace ns {
+/// See [$widget^FromHeader], [text][FromHeader::$run^run], [$over^over]
+/// and [$none^missing].
+void use();
+}
+)cpp");
+  TestTU TU = TestTU::withCode(Main.code());
+  TU.HeaderCode = std::string(Header.code());
+  auto AST = TU.build();
+  auto Locate = [&](llvm::StringRef Point) {
+    return clangd::locateSymbolAt(AST, Main.point(Point), nullptr);
+  };
+  EXPECT_THAT(Locate("widget"),
+              ElementsAre(sym("FromHeader", Header.range("widget"),
+                              Header.range("widget"))));
+  EXPECT_THAT(Locate("run"),
+              ElementsAre(sym("run", Header.range("run"), std::nullopt)));
+  // All the declarations that it can be, and what does not exist is nothing.
+  EXPECT_THAT(Locate("over"),
+              UnorderedElementsAre(
+                  sym("over", Header.ranges("over1")[0], std::nullopt),
+                  sym("over", Header.ranges("over2")[0], std::nullopt)));
+  EXPECT_THAT(Locate("none"), IsEmpty());
+
+  // As the highlighting is configured.
+  Config Cfg;
+  Cfg.SemanticTokens.IntraDocLinks = false;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  EXPECT_THAT(Locate("widget"), IsEmpty());
+}
+
+TEST(FindReferences, DocCommentLinks) {
+  // The links in doc comments are references to what they name, and from one
+  // of them the references are the ones of what it names.
+  const char *Code = R"cpp(struct Widget {};
+/// See [Widget] and [text][Widget].
+void use(Widget);
+)cpp";
+  Annotations Unused(Code);
+  auto AST = TestTU::withCode(Code).build();
+  const Range Decl{{0, 7}, {0, 13}};
+  const Range First{{1, 8}, {1, 16}};
+  const Range Second{{1, 21}, {1, 35}};
+  const Range Param{{2, 9}, {2, 15}};
+  auto Refs = [&](Position P) {
+    return findReferences(AST, P, 0, nullptr, /*AddContext=*/false).References;
+  };
+  for (Position P : {Position{0, 8}, Position{1, 10}, Position{1, 26}})
+    EXPECT_THAT(Refs(P), UnorderedElementsAre(rangeIs(Decl), rangeIs(First),
+                                              rangeIs(Second), rangeIs(Param)))
+        << P.line << ":" << P.character;
+  // Without links in the configuration the comment is not references.
+  Config Cfg;
+  Cfg.SemanticTokens.CodeInComments = false;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  EXPECT_THAT(Refs(Position{0, 8}),
+              UnorderedElementsAre(rangeIs(Decl), rangeIs(Param)));
+  EXPECT_THAT(Refs(Position{1, 10}), IsEmpty());
 }
 
 } // namespace

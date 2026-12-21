@@ -534,6 +534,9 @@ private:
 
   std::optional<std::string> WorkspaceRoot;
   std::optional<AsyncTaskRunner> IndexTasks; // for stdlib indexing.
+  // Parses the code in doc comments after the request for tokens that wanted
+  // it answered. Not there if the server is synchronous.
+  std::unique_ptr<DeferredSnippetAnalyses> SnippetTasks;
   std::optional<TUScheduler> WorkScheduler;
   // Invalidation policy used for actions that we assume are "transient".
   TUScheduler::ASTActionInvalidation Transient;

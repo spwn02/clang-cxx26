@@ -127,6 +127,9 @@ public:
   /// AST. Might be std::nullopt if no Preamble is used.
   std::optional<llvm::StringRef> preambleVersion() const;
 
+  /// The preamble this AST was built with, null if it was built without one.
+  std::shared_ptr<const PreambleData> getPreamble() const { return Preamble; }
+
   const HeuristicResolver *getHeuristicResolver() const {
     return Resolver.get();
   }

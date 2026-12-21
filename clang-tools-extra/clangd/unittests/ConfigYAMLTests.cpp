@@ -281,6 +281,8 @@ SemanticTokens:
   DisabledModifiers: Readonly
   CodeInComments: No
   IntraDocLinks: No
+  SnippetNames: No
+  SnippetParse: No
   )yaml");
   auto Results =
       Fragment::parseYAML(YAML.code(), "config.yaml", Diags.callback());
@@ -293,6 +295,10 @@ SemanticTokens:
   EXPECT_THAT(Results[0].SemanticTokens.CodeInComments,
               llvm::ValueIs(val(false)));
   EXPECT_THAT(Results[0].SemanticTokens.IntraDocLinks,
+              llvm::ValueIs(val(false)));
+  EXPECT_THAT(Results[0].SemanticTokens.SnippetNames,
+              llvm::ValueIs(val(false)));
+  EXPECT_THAT(Results[0].SemanticTokens.SnippetParse,
               llvm::ValueIs(val(false)));
 }
 

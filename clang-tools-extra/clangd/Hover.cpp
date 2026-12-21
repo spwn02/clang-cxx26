@@ -18,6 +18,7 @@
 #include "Protocol.h"
 #include "QuoteToken.h"
 #include "Selection.h"
+#include "SemanticHighlighting.h"
 #include "SourceCode.h"
 #include "SymbolDocumentation.h"
 #include "clang-include-cleaner/Analysis.h"
@@ -1272,9 +1273,17 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
   }
   const auto &TB = AST.getTokens();
   auto TokensTouchingCursor = syntax::spelledTokensTouching(*CurLoc, TB);
-  // Early exit if there were no tokens around the cursor.
-  if (TokensTouchingCursor.empty())
-    return std::nullopt;
+  // Early exit if there were no tokens around the cursor, unless it is on a
+  // link in a doc comment (a comment has no tokens): that is what it names.
+  if (TokensTouchingCursor.empty()) {
+    auto Link = findDocCommentLinkAt(AST, Pos);
+    if (!Link || Link->Decls.empty())
+      return std::nullopt;
+    HoverCountMetric.record(1, "doc-comment-link");
+    HoverInfo Contents = getHoverContents(Link->Decls.front(), PP, Index, TB);
+    Contents.SymRange = Link->R;
+    return Contents;
+  }
 
   if (AST.getQuoteTokenTable().contains(*CurLoc, SM)) {
     const auto *Resolution = AST.getQuoteTokenTable().lookup(*CurLoc, SM);

@@ -1,0 +1,117 @@
+# RUN: clangd -lit-test < %s | FileCheck -strict-whitespace %s
+# The names in the code of a fenced code block of a doc comment have the kinds that
+# the parse of the code gives them: `w` is a variable that the code declares, which
+# no lookup in the file finds. (The test server is synchronous: the parse runs in
+# the request, otherwise it runs after it and the client is told to refresh.)
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"textDocument":{
+  "semanticTokens":{"dynamicRegistration":true}
+}}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri": "test:///foo.cpp",
+  "languageId": "cpp",
+  "text": "namespace ns { struct Widget { void draw() const; }; }\n/// ```cpp\n/// ns::Widget w;\n/// w.draw();\n/// ```\nvoid doc();\n"
+}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"test:///foo.cpp"}}}
+#      CHECK:  "id": 1,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "data": [
+#                  `ns` of line 0: a Namespace (15), global scope (1 << 17) and declaration (1)
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      10,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      15,
+# CHECK-NEXT:      131073,
+#                  `Widget`: a Class (8), global scope, definition (2)
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      12,
+# CHECK-NEXT:      6,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      131075,
+#                  `draw`: a Method (4), global scope, declaration, readonly
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      14,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      32785,
+#                  Line 1: the opening fence is a documentation comment (31, 1 << 18)
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      10,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  Line 2: the marker of the doc comment
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  `ns` in the snippet: a Namespace (15) found by name, injected (1 << 19) and documentation
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      15,
+# CHECK-NEXT:      655360,
+#                  `::` is an Operator (21), injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  `Widget`: the Class, found in the file
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      6,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      655360,
+#                  `w`: a LocalVariable (1) that the code declares and defines, function scope: it is what the parse of the code found
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540675,
+#                  Line 3: the marker
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  `w` used: a LocalVariable
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540672,
+#                  `.` is an Operator
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  `draw`: the Method, readonly, as in the file
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      557072,
+#                  Line 4: the closing fence
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  `doc` on line 5: a Function (3)
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      5,
+# CHECK-NEXT:      3,
+# CHECK-NEXT:      3,
+# CHECK-NEXT:      131073
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "1"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","id":2,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}

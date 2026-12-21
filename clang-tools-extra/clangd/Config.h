@@ -214,6 +214,14 @@ struct Config {
     /// Whether names in square brackets in doc comments that refer to a
     /// declaration have a semantic token.
     bool IntraDocLinks = true;
+    /// Whether the names in the code of fenced code blocks in doc comments
+    /// have a semantic token for the declaration they refer to.
+    bool SnippetNames = true;
+    /// Whether the code of those blocks is parsed, in the scope of the
+    /// documented declaration, to resolve the names in it. This costs a second
+    /// parse of the main file. Without it names are looked up by their
+    /// spelling only.
+    bool SnippetParse = true;
   } SemanticTokens;
 
   enum class CommentFormatPolicy {

@@ -7,12 +7,17 @@
 //===----------------------------------------------------------------------===//
 
 #include "Annotations.h"
+#include "Compiler.h"
 #include "Config.h"
 #include "Diagnostics.h"
+#include "ParsedAST.h"
+#include "Preamble.h"
 #include "Protocol.h"
 #include "SemanticHighlighting.h"
 #include "SourceCode.h"
+#include "TestFS.h"
 #include "TestTU.h"
+#include "support/Threading.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -22,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "gmock/gmock.h"
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <set>
 #include <tuple>
@@ -30,6 +36,7 @@ namespace clang {
 namespace clangd {
 namespace {
 
+using testing::ElementsAre;
 using testing::IsEmpty;
 using testing::SizeIs;
 
@@ -2579,6 +2586,491 @@ struct Foo {};
 void a();
 )cpp",
                 {});
+}
+
+// The names in the code of fenced code blocks (#598, phase 3). The
+// highlightings of a file the way the server gets them: parsed with a preamble,
+// and with the inputs of the parse so that the code of the snippets can be
+// parsed as well.
+void checkSnippetHighlightings(
+    llvm::StringRef Code, bool WithInputs = true,
+    std::vector<std::pair<llvm::StringRef, llvm::StringRef>> AdditionalFiles =
+        {},
+    std::vector<std::string> ExtraArgs = {}) {
+  Annotations Test(Code);
+  TestTU TU;
+  TU.Code = std::string(Test.code());
+  TU.ExtraArgs.push_back("-std=c++20");
+  TU.ExtraArgs.insert(TU.ExtraArgs.end(), ExtraArgs.begin(), ExtraArgs.end());
+  for (auto File : AdditionalFiles)
+    TU.AdditionalFiles.insert({File.first, std::string(File.second)});
+  MockFS FS;
+  auto Inputs = TU.inputs(FS);
+  StoreDiags Diags;
+  auto CI = buildCompilerInvocation(Inputs, Diags);
+  ASSERT_TRUE(CI);
+  auto Preamble = buildPreamble(testPath(TU.Filename), *CI, Inputs,
+                                /*StoreInMemory=*/true,
+                                /*PreambleCallback=*/nullptr);
+  auto AST = ParsedAST::build(testPath(TU.Filename), Inputs, std::move(CI),
+                              Diags.take(), Preamble);
+  ASSERT_TRUE(AST);
+  auto Actual =
+      getSemanticHighlightings(*AST, /*IncludeInactiveRegionTokens=*/true,
+                               WithInputs ? &Inputs : nullptr);
+  for (auto &Token : Actual)
+    Token.Modifiers &= ~ScopeModifierMask;
+  EXPECT_EQ(Code, annotate(Test.code(), Actual));
+  // The same again: the second time the analysis is not run again.
+  auto Again =
+      getSemanticHighlightings(*AST, /*IncludeInactiveRegionTokens=*/true,
+                               WithInputs ? &Inputs : nullptr);
+  for (auto &Token : Again)
+    Token.Modifiers &= ~ScopeModifierMask;
+  EXPECT_EQ(Code, annotate(Test.code(), Again));
+}
+
+TEST(SemanticHighlighting, DocSnippetNames) {
+  // Without parsing: names are looked up from the scope of the documented
+  // declaration. What the lookup does not find, a member for example, is what
+  // the spelling is in the rest of the file. A name that the snippet declares
+  // is not looked up.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] {
+struct $Class_def[[Widget]] { void $Method_decl_readonly[[draw]]() const; static int $StaticField_decl_static[[count]]; };
+int $Function_decl[[helper]](int);
+enum $Enum_decl[[Color]] { $EnumConstant_decl_readonly[[Red]] };
+}
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w;
+$Comment_documentation[[/// ]]w$Operator_injected[[.]]$Method_readonly_injected[[draw]]();
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] n $Operator_injected[[=]] $Namespace_injected[[ns]]$Operator_injected[[::]]$Function_injected[[helper]]($Namespace_injected[[ns]]$Operator_injected[[::]]$EnumConstant_readonly_injected[[Red]]);
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]]$Operator_injected[[::]]$StaticField_static_injected[[count]];
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp",
+                            /*WithInputs=*/false);
+}
+
+TEST(SemanticHighlighting, DocSnippetNamesShadowedBySnippet) {
+  // The name of a declaration in the snippet is not the one of the same name in
+  // the file, and neither are the names that nothing declares.
+  checkSnippetHighlightings(R"cpp(
+int $Variable_def[[count]];
+struct $Class_def[[Foo]] {};
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] count $Operator_injected[[=]] $Number_injected[[1]];
+$Comment_documentation[[/// ]]count$Operator_injected[[++]];
+$Comment_documentation[[/// ]]$Class_injected[[Foo]] f;
+$Comment_documentation[[/// ]]unknown_name(f);
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp",
+                            /*WithInputs=*/false);
+}
+
+TEST(SemanticHighlighting, DocSnippetNamesQualified) {
+  // A qualified name is looked up in what is in front of it, and what is not
+  // found there (the scope of `vector<int>` is not known) falls back to the
+  // spelling.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[a]] { namespace $Namespace_decl[[b]] { struct $Class_def[[C]] { static void $StaticMethod_decl_static[[run]](); }; } }
+template $Bracket[[<]]class $TemplateParameter_def[[T]]$Bracket[[>]] struct $Class_def[[Vec]] { using $Typedef_decl[[iterator]] = $TemplateParameter[[T]] *; };
+struct $Class_def[[Other]] { static void $StaticMethod_decl_static[[run]](); };
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[a]]$Operator_injected[[::]]$Namespace_injected[[b]]$Operator_injected[[::]]$Class_injected[[C]]$Operator_injected[[::]]$StaticMethod_static_injected[[run]]();
+$Comment_documentation[[/// ]]$Operator_injected[[::]]$Namespace_injected[[a]]$Operator_injected[[::]]$Namespace_injected[[b]]$Operator_injected[[::]]$Class_injected[[C]] c;
+$Comment_documentation[[/// ]]$Namespace_injected[[a]]$Operator_injected[[::]]nothing$Operator_injected[[::]]$StaticMethod_static_injected[[run]]();
+$Comment_documentation[[/// ]]$Class_injected[[Vec]]$Operator_injected[[<]]$Primitive_injected[[int]]$Operator_injected[[>]]$Operator_injected[[::]]$Typedef_injected[[iterator]] it;
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp",
+                            /*WithInputs=*/false);
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedLocals) {
+  // The code is parsed: locals, members and deduced types are what the AST
+  // says. The template brackets and `auto` are not what the lexer thinks.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] {
+struct $Class_def[[Widget]] {
+  $Class_decl_constrDestr[[Widget]](int);
+  void $Method_decl_readonly[[draw]]() const;
+  int $Field_decl[[size]];
+};
+template $Bracket[[<]]class $TemplateParameter_def[[T]]$Bracket[[>]] struct $Class_def[[Box]] { $TemplateParameter[[T]] $Field_decl[[value]]; $TemplateParameter[[T]] $Method_decl_readonly[[get]]() const; };
+}
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] $LocalVariable_def_injected[[w]]($Number_injected[[3]]);
+$Comment_documentation[[/// ]]$LocalVariable_injected[[w]]$Operator_injected[[.]]$Method_readonly_injected[[draw]]();
+$Comment_documentation[[/// ]]$Primitive_deduced_defaultLibrary_injected[[auto]] $LocalVariable_def_injected[[n]] $Operator_injected[[=]] $LocalVariable_injected[[w]]$Operator_injected[[.]]$Field_injected[[size]];
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Box]]$Bracket_injected[[<]]$Primitive_injected[[int]]$Bracket_injected[[>]] $LocalVariable_def_injected[[b]];
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] $LocalVariable_def_injected[[v]] $Operator_injected[[=]] $LocalVariable_injected[[b]]$Operator_injected[[.]]$Method_readonly_injected[[get]]() $Operator_injected[[+]] $LocalVariable_injected[[n]];
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedScope) {
+  // The code sees what the documented declaration sees: the names of its
+  // namespace, but not those of namespaces it is not in.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] {
+int $Function_decl[[inner]]();
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Function_injected[[inner]]();
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+}
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]inner();
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Function_injected[[inner]]();
+$Comment_documentation[[/// ```]]
+void $Function_decl[[outer]]();
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedInClass) {
+  // The documentation of a member is looked at from the namespace of the class,
+  // which is complete: the class and what is declared after it are visible.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] {
+struct $Class_def[[S]] {
+  $Comment_documentation[[/// ```cpp]]
+  $Comment_documentation[[/// ]]$Class_injected[[S]] $LocalVariable_def_injected[[s]];
+  $Comment_documentation[[/// ]]$LocalVariable_injected[[s]]$Operator_injected[[.]]$Method_injected[[run]]($Function_injected[[later]]());
+  $Comment_documentation[[/// ```]]
+  void $Method_decl[[run]](int);
+};
+int $Function_decl[[later]]();
+}
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedBeforeTheDeclarations) {
+  // A comment in the preamble (before the first declaration, after the
+  // includes) is parsed at the end of the file: the declarations that come
+  // later, and those of the headers, are visible.
+  checkSnippetHighlightings(R"cpp(
+#include "header.h"
+$Comment_documentation[[//! ```cpp]]
+$Comment_documentation[[//! ]]$Class_injected[[FromHeader]] $LocalVariable_def_injected[[h]];
+$Comment_documentation[[//! ]]$Class_injected[[Later]] $LocalVariable_def_injected[[l]] $Operator_injected[[=]] $Function_injected[[make]]($LocalVariable_injected[[h]]);
+$Comment_documentation[[//! ```]]
+struct $Class_def[[Later]] {};
+$Class[[Later]] $Function_decl[[make]]($Class[[FromHeader]]);
+)cpp",
+                            /*WithInputs=*/true,
+                            {{"header.h", "struct FromHeader {};"}});
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedDirectivesAreNotRun) {
+  // The directives of the snippet are text: an include would put the header
+  // into the function.
+  checkSnippetHighlightings(R"cpp(
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Keyword_injected[[#include]] $String_injected[["snippet.h"]]
+$Comment_documentation[[/// ]]$Keyword_injected[[#define]] LOCAL $Number_injected[[1]]
+$Comment_documentation[[/// ]]Included $LocalVariable_def_injected[[i]];
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp",
+                            /*WithInputs=*/true,
+                            {{"snippet.h", "struct Included {};"}});
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedMacros) {
+  // Macros are what the preprocessor of the file says they are.
+  checkSnippetHighlightings(R"cpp(
+#define $Macro_decl[[SQUARE]](x) ((x) * (x))
+#define $Macro_decl[[LIMIT]] 8
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Primitive_injected[[int]] $LocalVariable_def_injected[[a]] $Operator_injected[[=]] $Macro_injected[[SQUARE]]($Macro_injected[[LIMIT]]);
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocSnippetNotCode) {
+  // What cannot be the body of a function is not parsed: the names in it are
+  // looked up as without the inputs. An extra `}`, a comment that is not
+  // closed, and an unterminated string.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] { struct $Class_def[[Widget]] {}; }
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w; }
+$Comment_documentation[[/// ```]]
+void $Function_decl[[a]]();
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w; $Comment_injected[[/* never closed]]
+$Comment_documentation[[/// ```]]
+void $Function_decl[[b]]();
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w( ;
+$Comment_documentation[[/// ```]]
+void $Function_decl[[c]]();
+)cpp");
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedConfig) {
+  const char *Code = R"cpp(
+namespace $Namespace_decl[[ns]] { struct $Class_def[[Widget]] { void $Method_decl[[draw]](); }; }
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w;
+$Comment_documentation[[/// ]]w$Operator_injected[[.]]$Method_injected[[draw]]();
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp";
+  {
+    // Without parsing the names are looked up: `w` is declared by the code
+    // and not found, `draw` is what its spelling says.
+    Config Cfg;
+    Cfg.SemanticTokens.SnippetParse = false;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkSnippetHighlightings(Code);
+  }
+  {
+    // Without names the code has its lexical tokens only.
+    Config Cfg;
+    Cfg.SemanticTokens.SnippetNames = false;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] { struct $Class_def[[Widget]] { void $Method_decl[[draw]](); }; }
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]ns$Operator_injected[[::]]Widget w;
+$Comment_documentation[[/// ]]w$Operator_injected[[.]]draw();
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp");
+  }
+  {
+    // The kinds that are disabled are not in the code either.
+    Config Cfg;
+    Cfg.SemanticTokens.DisabledKinds = {"Class", "Method"};
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] { struct Widget { void draw(); }; }
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]Widget $LocalVariable_def_injected[[w]];
+$Comment_documentation[[/// ]]$LocalVariable_injected[[w]]$Operator_injected[[.]]draw();
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp");
+  }
+}
+
+TEST(SemanticHighlighting, DocSnippetOldStandard) {
+  // The function that holds the code returns `auto`: it needs C++14. Before
+  // that the names are looked up.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] { struct $Class_def[[Widget]] {}; }
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Namespace_injected[[ns]]$Operator_injected[[::]]$Class_injected[[Widget]] w;
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+)cpp",
+                            /*WithInputs=*/true, {}, {"-std=c++11"});
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedNested) {
+  // `>>` closes two template argument lists: two brackets, not an operator.
+  // Overlapping tokens would break the deltas of the protocol.
+  Annotations Test(R"cpp(
+template <class T> struct Box { T v; };
+/// ```cpp
+/// Box<Box<int>> b;
+/// ```
+void doc();
+)cpp");
+  TestTU TU;
+  TU.Code = std::string(Test.code());
+  TU.ExtraArgs.push_back("-std=c++20");
+  MockFS FS;
+  auto Inputs = TU.inputs(FS);
+  StoreDiags Diags;
+  auto CI = buildCompilerInvocation(Inputs, Diags);
+  ASSERT_TRUE(CI);
+  auto Preamble = buildPreamble(testPath(TU.Filename), *CI, Inputs, true,
+                                /*PreambleCallback=*/nullptr);
+  auto AST = ParsedAST::build(testPath(TU.Filename), Inputs, std::move(CI),
+                              Diags.take(), Preamble);
+  ASSERT_TRUE(AST);
+  auto Tokens = getSemanticHighlightings(*AST, true, &Inputs);
+  unsigned Brackets = 0;
+  for (size_t I = 0; I < Tokens.size(); ++I) {
+    if (Tokens[I].Kind == HighlightingKind::Bracket &&
+        Tokens[I].R.start.line == 3)
+      ++Brackets;
+    if (I + 1 < Tokens.size() &&
+        Tokens[I].R.start.line == Tokens[I + 1].R.start.line)
+      EXPECT_LE(Tokens[I].R.end.character, Tokens[I + 1].R.start.character)
+          << "tokens overlap: " << I;
+  }
+  EXPECT_EQ(Brackets, 4u);
+  // And the tokens are encodable.
+  auto Encoded = toSemanticTokens(Tokens, Test.code());
+  EXPECT_EQ(Encoded.size(), Tokens.size());
+}
+
+TEST(SemanticHighlighting, DocSnippetParsedOperatorsInTheFile) {
+  // Functions that have no identifier for a name (operators, conversions,
+  // literals) are among the declarations the code is looked for in.
+  checkSnippetHighlightings(R"cpp(
+namespace $Namespace_decl[[ns]] {
+struct $Class_def[[V]] {
+  $Class_decl_constrDestr[[V]]();
+  ~$Class_decl_constrDestr[[V]]();
+  bool operator$Operator_decl[[==]]($Class[[V]]) const;
+  operator int() const;
+};
+int operator""_v(unsigned long long);
+$Comment_documentation[[/// ```cpp]]
+$Comment_documentation[[/// ]]$Class_injected[[V]] $LocalVariable_def_injected[[v]];
+$Comment_documentation[[/// ]]$Class_injected[[V]] $LocalVariable_def_injected[[w]] $Operator_injected[[=]] $LocalVariable_injected[[v]];
+$Comment_documentation[[/// ```]]
+void $Function_decl[[doc]]();
+}
+)cpp");
+}
+
+TEST(DeferredSnippetAnalyses, OnlyTheLatestAnalysisOfAFileRuns) {
+  std::mutex Mu;
+  std::vector<std::string> Ran, Told;
+  {
+    DeferredSnippetAnalyses Deferred(
+        [&](PathRef File) {
+          std::lock_guard<std::mutex> Lock(Mu);
+          Told.push_back(File.str());
+        },
+        std::chrono::milliseconds(50));
+    auto Run = [&](std::string Name, bool Found) {
+      return [&Mu, &Ran, Name, Found] {
+        std::lock_guard<std::mutex> Lock(Mu);
+        Ran.push_back(Name);
+        return Found;
+      };
+    };
+    Deferred.defer("a.cpp", Run("a1", true));
+    Deferred.defer("a.cpp", Run("a2", false));
+    Deferred.defer("b.cpp", Run("b", true));
+    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(10)));
+  }
+  // The first analysis of a.cpp was replaced, and the owner is told about what
+  // found something only.
+  EXPECT_THAT(Ran, ElementsAre("a2", "b"));
+  EXPECT_THAT(Told, ElementsAre("b.cpp"));
+}
+
+TEST(DeferredSnippetAnalyses, WhatHasNotStartedIsDropped) {
+  std::atomic<bool> Ran{false};
+  auto Start = std::chrono::steady_clock::now();
+  {
+    DeferredSnippetAnalyses Deferred(nullptr, std::chrono::seconds(60));
+    Deferred.defer("a.cpp", [&] {
+      Ran = true;
+      return false;
+    });
+  }
+  EXPECT_FALSE(Ran);
+  // The destructor did not wait for the pause.
+  EXPECT_LT(std::chrono::steady_clock::now() - Start, std::chrono::seconds(30));
+}
+
+TEST(SemanticHighlighting, DocSnippetDeferred) {
+  // A request that finds no analysis for the text answers with what it knows
+  // and leaves the parse to the analyses that run later.
+  struct Built {
+    ParseInputs Inputs;
+    std::unique_ptr<ParsedAST> AST;
+  };
+  MockFS FS;
+  auto Build = [&](llvm::StringRef Code) {
+    TestTU TU;
+    TU.Filename = "deferred-snippet-test.cpp";
+    TU.Code = std::string(Code);
+    TU.ExtraArgs.push_back("-std=c++20");
+    Built B;
+    B.Inputs = TU.inputs(FS);
+    StoreDiags Diags;
+    auto CI = buildCompilerInvocation(B.Inputs, Diags);
+    EXPECT_TRUE(CI);
+    auto Preamble = buildPreamble(testPath(TU.Filename), *CI, B.Inputs,
+                                  /*StoreInMemory=*/true,
+                                  /*PreambleCallback=*/nullptr);
+    auto AST = ParsedAST::build(testPath(TU.Filename), B.Inputs, std::move(CI),
+                                Diags.take(), Preamble);
+    B.AST = std::make_unique<ParsedAST>(std::move(*AST));
+    return B;
+  };
+  auto Code = [](llvm::StringRef Snippet, llvm::StringRef Tail) {
+    return ("\nnamespace ns { struct Widget { void draw() const; }; }\n"
+            "/// ```cpp\n/// " +
+            Snippet + "\n/// ```\nvoid doc();\n" + Tail)
+        .str();
+  };
+  auto KindAt = [](llvm::ArrayRef<HighlightingToken> Tokens, int Line,
+                   int Column) -> std::optional<HighlightingKind> {
+    for (const HighlightingToken &T : Tokens)
+      if (T.R.start.line == Line && T.R.start.character == Column)
+        return T.Kind;
+    return std::nullopt;
+  };
+  std::atomic<int> News{0};
+  DeferredSnippetAnalyses Deferred([&](PathRef) { ++News; },
+                                   std::chrono::milliseconds(0));
+  const auto Wait = [&] {
+    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(30)));
+  };
+  const std::string Original = Code("ns::Widget w;", "");
+
+  // The name `w` is the code's own: nothing is known about it until the code
+  // is parsed. `Widget` is looked up.
+  Built A = Build(Original);
+  auto First = getSemanticHighlightings(*A.AST, true, &A.Inputs, &Deferred);
+  EXPECT_EQ(KindAt(First, 3, 8), HighlightingKind::Class);
+  EXPECT_EQ(KindAt(First, 3, 15), std::nullopt);
+  Wait();
+  EXPECT_EQ(News, 1);
+  auto Second = getSemanticHighlightings(*A.AST, true, &A.Inputs, &Deferred);
+  EXPECT_EQ(KindAt(Second, 3, 15), HighlightingKind::LocalVariable);
+
+  // An edit elsewhere in the file: the analysis of the text before it is what
+  // the request uses until its own has run, and it finds the same.
+  Built B = Build(Code("ns::Widget w;", "int unrelated;\n"));
+  auto Third = getSemanticHighlightings(*B.AST, true, &B.Inputs, &Deferred);
+  EXPECT_EQ(KindAt(Third, 3, 15), HighlightingKind::LocalVariable);
+  Wait();
+  EXPECT_EQ(News, 1);
+
+  // An edit of the code: it is not known, until the analysis has run.
+  Built C = Build(Code("ns::Widget v;", ""));
+  auto Fourth = getSemanticHighlightings(*C.AST, true, &C.Inputs, &Deferred);
+  EXPECT_EQ(KindAt(Fourth, 3, 15), std::nullopt);
+  Wait();
+  EXPECT_EQ(News, 2);
+  auto Fifth = getSemanticHighlightings(*C.AST, true, &C.Inputs, &Deferred);
+  EXPECT_EQ(KindAt(Fifth, 3, 15), HighlightingKind::LocalVariable);
+}
+
+TEST(SemanticHighlighting, DocNamesFromTheHeaders) {
+  // A name that only a header declares is not in the table of identifiers of
+  // the file until it is looked for: links and code find it all the same.
+  TestTU TU = TestTU::withCode(
+      "/// A [FromHeader] and [Fn].\n/// ```cpp\n/// FromHeader x;\n/// ```\n"
+      "void doc();\n");
+  TU.HeaderCode = "struct FromHeader {}; int Fn();";
+  auto AST = TU.build();
+  auto Tokens =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto KindAt = [&](int Line, int Column) -> std::optional<HighlightingKind> {
+    for (const HighlightingToken &T : Tokens)
+      if (T.R.start.line == Line && T.R.start.character == Column)
+        return T.Kind;
+    return std::nullopt;
+  };
+  EXPECT_EQ(KindAt(0, 6), HighlightingKind::Class);
+  EXPECT_EQ(KindAt(0, 23), HighlightingKind::Function);
+  EXPECT_EQ(KindAt(2, 4), HighlightingKind::Class);
 }
 
 } // namespace

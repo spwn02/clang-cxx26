@@ -7,14 +7,18 @@
 //===----------------------------------------------------------------------===//
 
 #include "SemanticHighlighting.h"
+#include "Compiler.h"
 #include "Config.h"
 #include "FindTarget.h"
 #include "ParsedAST.h"
+#include "Preamble.h"
 #include "Protocol.h"
 #include "QuoteToken.h"
 #include "SourceCode.h"
 #include "SymbolDocumentation.h"
+#include "support/Context.h"
 #include "support/Logger.h"
+#include "support/Trace.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
@@ -25,6 +29,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypeLoc.h"
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceLocation.h"
@@ -42,8 +47,11 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/Threading.h"
+#include "llvm/Support/xxhash.h"
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <optional>
 
 namespace clang {
@@ -653,6 +661,7 @@ public:
   }
 
   const HeuristicResolver *getResolver() const { return Resolver; }
+  const HighlightingFilter &getFilter() const { return Filter; }
   const QuoteTokenTable &getQuoteTokenTable() const {
     return AST.getQuoteTokenTable();
   }
@@ -759,6 +768,37 @@ void addResolvedQuoteToken(HighlightingsBuilder &H, SourceLocation Loc,
   if (Target.Role == QuoteTokenRole::Declaration &&
       !isa<UnresolvedUsingValueDecl>(Decl) && isUniqueDefinition(Decl))
     Tok.addModifier(HighlightingModifier::Definition);
+}
+
+/// Adds the modifiers that every reference to \p Decl has to \p Tok. Returns
+/// the declaration that these are the modifiers of: the templated declaration
+/// of a template.
+const NamedDecl *addDeclModifiers(HighlightingToken &Tok,
+                                  const NamedDecl *Decl) {
+  // The attribute tests don't want to look at the template.
+  if (auto *TD = dyn_cast<TemplateDecl>(Decl)) {
+    if (auto *Templated = TD->getTemplatedDecl())
+      Decl = Templated;
+  }
+  if (auto Mod = scopeModifier(Decl))
+    Tok.addModifier(*Mod);
+  if (isConst(Decl))
+    Tok.addModifier(HighlightingModifier::Readonly);
+  if (isStatic(Decl))
+    Tok.addModifier(HighlightingModifier::Static);
+  if (isAbstract(Decl))
+    Tok.addModifier(HighlightingModifier::Abstract);
+  if (isVirtual(Decl))
+    Tok.addModifier(HighlightingModifier::Virtual);
+  if (isDependent(Decl))
+    Tok.addModifier(HighlightingModifier::DependentName);
+  if (isDefaultLibrary(Decl))
+    Tok.addModifier(HighlightingModifier::DefaultLibrary);
+  if (Decl->isDeprecated())
+    Tok.addModifier(HighlightingModifier::Deprecated);
+  if (isa<CXXConstructorDecl>(Decl))
+    Tok.addModifier(HighlightingModifier::ConstructorOrDestructor);
+  return Decl;
 }
 
 /// Produces highlightings, which are not captured by findExplicitReferences,
@@ -1277,6 +1317,57 @@ private:
   HighlightingsBuilder &H;
 };
 
+/// Adds the token for a reference to, or a declaration of, \p R.Targets.
+/// \p OnName is told the kind and the modifiers that the references to a
+/// declaration have.
+void highlightReference(
+    HighlightingsBuilder &Builder, const ReferenceLoc &R,
+    llvm::function_ref<void(const NamedDecl *, HighlightingKind, uint32_t)>
+        OnName) {
+  for (const NamedDecl *Decl : R.Targets) {
+    if (!canHighlightName(Decl->getDeclName()))
+      continue;
+    auto Kind = kindForDecl(Decl, Builder.getResolver());
+    if (!Kind)
+      continue;
+    auto &Tok = Builder.addToken(R.NameLoc, *Kind);
+
+    HighlightingToken Modifiers;
+    Decl = addDeclModifiers(Modifiers, Decl);
+    Tok.Modifiers |= Modifiers.Modifiers;
+    if (OnName)
+      OnName(Decl, *Kind, Modifiers.Modifiers);
+    if (R.IsDecl) {
+      // Do not treat an UnresolvedUsingValueDecl as a declaration.
+      // It's more common to think of it as a reference to the
+      // underlying declaration.
+      if (!isa<UnresolvedUsingValueDecl>(Decl))
+        Tok.addModifier(HighlightingModifier::Declaration);
+      if (isUniqueDefinition(Decl))
+        Tok.addModifier(HighlightingModifier::Definition);
+    }
+  }
+}
+
+/// Adds the tokens for the macros that the main file refers to, if \p Accept.
+void addMacroTokens(HighlightingsBuilder &Builder, const ParsedAST &AST,
+                    llvm::function_ref<bool(const MacroOccurrence &)> Accept) {
+  const SourceManager &SM = AST.getSourceManager();
+  auto AddMacro = [&](const MacroOccurrence &M) {
+    if (!Accept(M))
+      return;
+    auto &T = Builder.addToken(M.toRange(SM), HighlightingKind::Macro);
+    T.addModifier(HighlightingModifier::GlobalScope);
+    if (M.IsDefinition)
+      T.addModifier(HighlightingModifier::Declaration);
+  };
+  for (const auto &SIDToRefs : AST.getMacros().MacroRefs)
+    for (const auto &M : SIDToRefs.second)
+      AddMacro(M);
+  for (const auto &M : AST.getMacros().UnknownMacros)
+    AddMacro(M);
+}
+
 //===----------------------------------------------------------------------===//
 // Doc comments and the code snippets in them.
 //
@@ -1530,6 +1621,20 @@ bool isPrimitiveKeyword(tok::TokenKind K) {
   default:
     return false;
   }
+}
+
+/// The identifier with this spelling, if the file knows it: it is in the table,
+/// or in the preamble (those are loaded when they are looked for). Never
+/// IdentifierTable::get(), that interns every name that it is asked about.
+const IdentifierInfo *findIdentifier(const IdentifierTable &Identifiers,
+                                     llvm::StringRef Name) {
+  auto It = Identifiers.find(Name);
+  if (It != Identifiers.end())
+    return It->second;
+  if (IdentifierInfoLookup *External =
+          Identifiers.getExternalIdentifierLookup())
+    return External->get(Name);
+  return nullptr;
 }
 
 /// The kind of a word in a code snippet that is a keyword (or an alternative
@@ -1814,24 +1919,396 @@ const DeclContext *scopeOfDecl(const NamedDecl *ND) {
   return nullptr;
 }
 
+/// What the references to a name in the main file have in common.
+struct NameInfo {
+  HighlightingKind Kind;
+  uint32_t Modifiers;
+  /// The references disagree about the kind of the name.
+  bool Ambiguous = false;
+};
+
+/// A token that the analysis of a snippet found. Offsets are relative to the
+/// start of the buffer of the snippet.
+struct SnippetToken {
+  unsigned Begin, End;
+  HighlightingKind Kind;
+  uint32_t Modifiers;
+
+  bool operator==(const SnippetToken &Other) const {
+    return Begin == Other.Begin && End == Other.End && Kind == Other.Kind &&
+           Modifiers == Other.Modifiers;
+  }
+};
+
+/// What the parse of the snippets of a file found: for each snippet (by its
+/// number) the tokens of its code, or nothing if it was not analysed.
+using SnippetAnalysis = std::vector<std::optional<std::vector<SnippetToken>>>;
+
+/// Remembers the analysis of the snippets of the files, so that it does not run
+/// again for text that it ran for already (the same version of the AST asked
+/// for tokens twice, or the file was edited elsewhere and reverted), and so
+/// that what it found for a code is known while the analysis of the text after
+/// an edit has not run yet.
+class SnippetAnalysisCache {
+public:
+  struct Entry {
+    /// What the analysis was run for.
+    std::string PreambleVersion;
+    uint64_t Hash = 0;
+    SnippetAnalysis Result;
+    /// What it found, by the hash of the code of the snippet.
+    std::map<uint64_t, std::vector<SnippetToken>> ByCode;
+  };
+
+  /// The analysis for exactly this preamble and text, if it has run.
+  std::optional<SnippetAnalysis>
+  lookup(llvm::StringRef File, llvm::StringRef PreambleVersion, uint64_t Hash) {
+    std::lock_guard<std::mutex> Lock(Mu);
+    auto It = Entries.find(File);
+    if (It == Entries.end() || It->second.Hash != Hash ||
+        It->second.PreambleVersion != PreambleVersion)
+      return std::nullopt;
+    return It->second.Result;
+  }
+
+  /// What the last analysis of the file found, for the text that it ran for.
+  std::map<uint64_t, std::vector<SnippetToken>> known(llvm::StringRef File) {
+    std::lock_guard<std::mutex> Lock(Mu);
+    auto It = Entries.find(File);
+    if (It == Entries.end())
+      return {};
+    return It->second.ByCode;
+  }
+
+  /// Returns whether what the analysis found is not what was known.
+  bool store(llvm::StringRef File, Entry E) {
+    std::lock_guard<std::mutex> Lock(Mu);
+    // These are the files of a session, not of a project.
+    if (Entries.size() >= 64 && !Entries.contains(File))
+      Entries.clear();
+    auto [It, Inserted] = Entries.try_emplace(File);
+    const bool Changed =
+        Inserted ? !E.ByCode.empty() : It->second.ByCode != E.ByCode;
+    It->second = std::move(E);
+    return Changed;
+  }
+
+private:
+  std::mutex Mu;
+  llvm::StringMap<Entry> Entries;
+};
+
+SnippetAnalysisCache &snippetAnalysisCache() {
+  static SnippetAnalysisCache *Cache = new SnippetAnalysisCache;
+  return *Cache;
+}
+
+/// The functions that hold the code of the snippets when it is analysed.
+constexpr llvm::StringLiteral SnippetFunctionPrefix = "__clangd_doc_snippet_";
+
+/// Where the code of a snippet is in the copy of the main file.
+struct SnippetPlace {
+  unsigned Begin, End;
+  size_t Snippet;
+  /// The hash of the code.
+  uint64_t Code;
+};
+
+/// The place that holds [Begin, End) of the copy of the main file.
+const SnippetPlace *placeOf(llvm::ArrayRef<SnippetPlace> Places, size_t Begin,
+                            size_t End) {
+  auto It = llvm::partition_point(
+      Places, [&](const SnippetPlace &P) { return P.End <= Begin; });
+  if (It == Places.end() || It->Begin > Begin || End > It->End)
+    return nullptr;
+  return &*It;
+}
+
+/// Adds the function with the code of a snippet that \p D is, or has inside of
+/// it as a namespace.
+void findSnippetFunctions(
+    const Decl *D,
+    llvm::SmallVectorImpl<std::pair<size_t, const FunctionDecl *>> &Out) {
+  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+    size_t Number;
+    if (FD->getIdentifier()) {
+      llvm::StringRef Name = FD->getName();
+      if (Name.consume_front(SnippetFunctionPrefix) &&
+          !Name.getAsInteger(10, Number))
+        Out.push_back({Number, FD});
+    }
+  } else if (isa<NamespaceDecl, LinkageSpecDecl>(D)) {
+    for (const Decl *Child : cast<DeclContext>(D)->decls())
+      findSnippetFunctions(Child, Out);
+  }
+}
+
+/// The analysis of the code of the snippets of a file: a copy of the main file
+/// with the functions that hold the code, and what the parse of it needs. It
+/// does not refer to the AST that it was made for, so that it can run later,
+/// and on another thread.
+struct SnippetJob {
+  /// The inputs of the copy: what the main file was parsed with, and the text
+  /// of the copy.
+  ParseInputs Inputs;
+  std::string File;
+  std::shared_ptr<const PreambleData> Preamble;
+  std::string PreambleVersion;
+  bool CopyModuleFiles = false;
+  /// Sorted by where they are.
+  std::vector<SnippetPlace> Places;
+  size_t NumSnippets = 0;
+  /// The hash of the text of the copy.
+  uint64_t Hash = 0;
+
+  /// Parses the copy, and collects the tokens of the functions with the code.
+  /// Nothing if it cannot be parsed.
+  std::optional<SnippetAnalysis> analyse() const;
+
+  /// Analyses, and remembers what was found. \p Changed is set to whether that
+  /// is not what was known.
+  SnippetAnalysis run(bool *Changed = nullptr) const {
+    SnippetAnalysisCache::Entry E;
+    E.PreambleVersion = PreambleVersion;
+    E.Hash = Hash;
+    if (auto Found = analyse())
+      E.Result = std::move(*Found);
+    else
+      E.Result.resize(NumSnippets);
+    for (const SnippetPlace &P : Places)
+      if (P.Snippet < E.Result.size() && E.Result[P.Snippet])
+        E.ByCode[P.Code] = *E.Result[P.Snippet];
+    SnippetAnalysis Result = E.Result;
+    const bool WasChanged = snippetAnalysisCache().store(File, std::move(E));
+    if (Changed)
+      *Changed = WasChanged;
+    return Result;
+  }
+};
+
+std::optional<SnippetAnalysis> SnippetJob::analyse() const {
+  trace::Span Tracer("SnippetAST");
+  ParseInputs I = Inputs;
+  // Nothing that is for diagnostics.
+  Config Cfg;
+  Cfg.CompileFlags.CopyModuleFiles = CopyModuleFiles;
+  Cfg.Diagnostics.SuppressAll = true;
+  Cfg.Diagnostics.UnusedIncludes = Config::IncludesPolicy::None;
+  Cfg.Diagnostics.MissingIncludes = Config::IncludesPolicy::None;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  IgnoringDiagConsumer IgnoreDiags;
+  auto CI = buildCompilerInvocation(I, IgnoreDiags);
+  if (!CI)
+    return std::nullopt;
+  // The bodies of the functions of the file are not of interest, the ones of
+  // the functions with the code are not skipped: they return `auto`.
+  CI->getFrontendOpts().SkipFunctionBodies = true;
+  auto Parsed = ParsedAST::build(File, I, std::move(CI), {}, Preamble);
+  if (!Parsed)
+    return std::nullopt;
+
+  llvm::SmallVector<std::pair<size_t, const FunctionDecl *>> Functions;
+  for (const Decl *D : Parsed->getLocalTopLevelDecls())
+    findSnippetFunctions(D, Functions);
+
+  // Every kind and modifier: the result is for any configuration.
+  HighlightingFilter All;
+  All.disableKind(HighlightingKind::InactiveCode);
+  HighlightingsBuilder Builder(*Parsed, All);
+  SnippetAnalysis Analysis(NumSnippets);
+  for (auto [Number, FD] : Functions) {
+    if (Number >= Analysis.size())
+      continue;
+    Analysis[Number].emplace();
+    CollectExtraHighlightings(Builder).TraverseDecl(
+        const_cast<FunctionDecl *>(FD));
+    findExplicitReferences(
+        FD, [&](ReferenceLoc R) { highlightReference(Builder, R, nullptr); },
+        Parsed->getHeuristicResolver());
+  }
+  addMacroTokens(Builder, *Parsed, [&](const MacroOccurrence &M) {
+    return placeOf(Places, M.StartOffset, M.EndOffset) != nullptr;
+  });
+  std::vector<HighlightingToken> Tokens = std::move(Builder).collect(*Parsed);
+
+  // Their positions are the ones of the copy of the main file.
+  const llvm::StringRef Text = Inputs.Contents;
+  llvm::SmallVector<unsigned, 64> LineStarts = {0};
+  for (unsigned Offset = 0; Offset < Text.size(); ++Offset)
+    if (Text[Offset] == '\n')
+      LineStarts.push_back(Offset + 1);
+  auto OffsetOf = [&](Position P) -> std::optional<unsigned> {
+    if (P.line < 0 || size_t(P.line) >= LineStarts.size())
+      return std::nullopt;
+    const unsigned Start = LineStarts[P.line];
+    const unsigned Next = size_t(P.line) + 1 < LineStarts.size()
+                              ? LineStarts[P.line + 1]
+                              : unsigned(Text.size());
+    auto Column =
+        positionToOffset(Text.slice(Start, Next), Position{0, P.character});
+    if (!Column) {
+      llvm::consumeError(Column.takeError());
+      return std::nullopt;
+    }
+    return Start + unsigned(*Column);
+  };
+  for (const HighlightingToken &T : Tokens) {
+    if (T.R.start.line != T.R.end.line)
+      continue;
+    auto Begin = OffsetOf(T.R.start), End = OffsetOf(T.R.end);
+    if (!Begin || !End)
+      continue;
+    const SnippetPlace *P = placeOf(Places, *Begin, *End);
+    if (!P || !Analysis[P->Snippet])
+      continue;
+    auto &Out = *Analysis[P->Snippet];
+    SnippetToken Tok{*Begin - P->Begin, *End - P->Begin, T.Kind, T.Modifiers};
+    // The tokens are sorted, and do not overlap.
+    if (!Out.empty() && Out.back().End > Tok.Begin)
+      continue;
+    Out.push_back(Tok);
+  }
+  return Analysis;
+}
+
 /// Produces the tokens of the doc comments of the main file.
 class DocCommentTokens {
 public:
-  DocCommentTokens(HighlightingsBuilder &H, ParsedAST &AST, bool Links)
-      : H(H), AST(AST), SM(AST.getSourceManager()), FID(SM.getMainFileID()),
+  struct Options {
+    /// Names in square brackets in the text are links.
+    bool Links = true;
+    /// The names in the code of snippets are looked up.
+    bool Names = true;
+    /// The code of snippets is parsed to find out what the names are.
+    bool Parse = true;
+  };
+
+  /// \p Inputs are the ones that \p AST was built from, if the code of the
+  /// snippets may be parsed. \p Deferred, if given, runs the parse later.
+  DocCommentTokens(HighlightingsBuilder &H, ParsedAST &AST,
+                   const ParseInputs *Inputs, DeferredSnippetAnalyses *Deferred,
+                   Options Opts)
+      : H(H), AST(AST), Inputs(Inputs), Deferred(Deferred),
+        SM(AST.getSourceManager()), FID(SM.getMainFileID()),
         Code(SM.getBufferData(FID)), LangOpts(AST.getLangOpts()),
         PP(AST.getPreprocessor()), Identifiers(PP.getIdentifierTable()),
-        ResolveLinks(Links) {}
+        Opts(Opts) {}
 
-  void run() {
-    // Cheap test whether there could be any doc comment.
-    if (!Code.contains("///") && !Code.contains("//!") &&
-        !Code.contains("/**") && !Code.contains("/*!"))
+  /// A cheap test whether there could be any doc comment.
+  bool hasDocComment() const {
+    return Code.contains("///") || Code.contains("//!") ||
+           Code.contains("/**") || Code.contains("/*!");
+  }
+
+  /// Finds the doc comments and analyses the code in them.
+  void prepare() {
+    if (!hasDocComment())
       return;
-    std::vector<DocBlock> Blocks = collectDocBlocks(SM, FID, Code, LangOpts);
-    for (DocBlock &B : Blocks) {
+    Blocks = collectDocBlocks(SM, FID, Code, LangOpts);
+    for (DocBlock &B : Blocks)
       classifyDocLines(B, Code);
-      emit(B);
+    // The blocks do not change from here on: the snippets refer to their lines.
+    for (const DocBlock &B : Blocks)
+      for (size_t I = 0; I < B.Lines.size();) {
+        if (B.Lines[I].R != DocLine::Role::Code) {
+          ++I;
+          continue;
+        }
+        size_t J = I;
+        while (J < B.Lines.size() && B.Lines[J].R == DocLine::Role::Code)
+          ++J;
+        Snippets.push_back(
+            makeSnippet(B, llvm::ArrayRef(B.Lines).slice(I, J - I)));
+        I = J;
+      }
+    if (Opts.Names && Opts.Parse && Inputs && !Snippets.empty())
+      parseSnippets();
+  }
+
+  /// Whether noteName() is of use: there is code in the doc comments whose
+  /// names are looked up.
+  bool wantsNames() const { return Opts.Names && !Snippets.empty(); }
+
+  /// Tells what a name in the main file stands for, for those in the code of
+  /// snippets that are not found by a lookup. The modifiers are the ones that
+  /// every use of it has.
+  void noteName(const NamedDecl *D, HighlightingKind Kind, uint32_t Modifiers) {
+    const IdentifierInfo *II = D->getIdentifier();
+    if (!II)
+      return;
+    auto [It, Inserted] =
+        Names.try_emplace(II->getName(), NameInfo{Kind, Modifiers});
+    if (Inserted)
+      return;
+    if (It->second.Kind != Kind)
+      It->second.Ambiguous = true;
+    else
+      It->second.Modifiers &= Modifiers;
+  }
+
+  /// A link in a doc comment and what it refers to.
+  struct ResolvedLink {
+    /// Offsets in the main file.
+    unsigned Begin, End;
+    llvm::SmallVector<const NamedDecl *, 4> Decls;
+  };
+
+  /// Adds the links in doc comments that refer to declarations, and that touch
+  /// [From, To] in the main file.
+  void collectLinks(unsigned From, unsigned To,
+                    std::vector<ResolvedLink> &Out) {
+    if (!hasDocComment())
+      return;
+    Blocks = collectDocBlocks(SM, FID, Code, LangOpts);
+    for (DocBlock &B : Blocks) {
+      if (B.Lines.back().End < From || To < B.Lines.front().Begin)
+        continue;
+      classifyDocLines(B, Code);
+      const DeclContext *Scope = nullptr;
+      for (const DocLine &L : B.Lines) {
+        if (L.R != DocLine::Role::Prose || L.End < From || To < L.Begin ||
+            !Code.slice(L.PrefixEnd, L.ContentEnd).contains('['))
+          continue;
+        llvm::SmallVector<DocLink, 4> Links;
+        findDocLinks(Code, L.PrefixEnd, L.ContentEnd, Links);
+        for (const DocLink &Link : Links) {
+          if (Link.End < From || To < Link.Begin)
+            continue;
+          if (!Scope)
+            Scope = scopeOfBlock(B);
+          ResolvedLink Resolved{Link.Begin, Link.End, {}};
+          if (computeLink(Link, Scope, &Resolved.Decls) &&
+              !Resolved.Decls.empty())
+            Out.push_back(std::move(Resolved));
+        }
+      }
+    }
+  }
+
+  /// Adds the tokens of all doc comments.
+  void emit() {
+    size_t NextSnippet = 0;
+    for (const DocBlock &B : Blocks) {
+      // The scope of the links, known when there is a link.
+      const DeclContext *Scope = nullptr;
+      for (size_t I = 0; I < B.Lines.size();) {
+        const DocLine &L = B.Lines[I];
+        if (L.R == DocLine::Role::Prose) {
+          emitProse(B, L, Scope);
+          ++I;
+          continue;
+        }
+        if (L.R == DocLine::Role::Verbatim) {
+          addComment(L.Begin, L.End);
+          ++I;
+          continue;
+        }
+        size_t J = I;
+        while (J < B.Lines.size() && B.Lines[J].R == DocLine::Role::Code)
+          ++J;
+        emitSnippet(Snippets[NextSnippet++]);
+        I = J;
+      }
     }
   }
 
@@ -1851,34 +2328,11 @@ private:
           .addModifier(HighlightingModifier::Documentation);
   }
 
-  void emit(const DocBlock &B) {
-    // The scope of the links, known when there is a link.
-    const DeclContext *Scope = nullptr;
-    for (size_t I = 0; I < B.Lines.size();) {
-      const DocLine &L = B.Lines[I];
-      if (L.R == DocLine::Role::Prose) {
-        emitProse(B, L, Scope);
-        ++I;
-        continue;
-      }
-      if (L.R == DocLine::Role::Verbatim) {
-        addComment(L.Begin, L.End);
-        ++I;
-        continue;
-      }
-      size_t J = I;
-      while (J < B.Lines.size() && B.Lines[J].R == DocLine::Role::Code)
-        ++J;
-      emitSnippet(llvm::ArrayRef(B.Lines).slice(I, J - I));
-      I = J;
-    }
-  }
-
   /// A line of text: a comment, except for the links.
   void emitProse(const DocBlock &B, const DocLine &L,
                  const DeclContext *&Scope) {
     llvm::SmallVector<DocLink, 4> Links;
-    if (ResolveLinks && Code.slice(L.PrefixEnd, L.ContentEnd).contains('['))
+    if (Opts.Links && Code.slice(L.PrefixEnd, L.ContentEnd).contains('['))
       findDocLinks(Code, L.PrefixEnd, L.ContentEnd, Links);
     unsigned Pos = L.Begin;
     for (const DocLink &Link : Links) {
@@ -1929,19 +2383,23 @@ private:
         collectDecls(Child);
   }
 
+  void collectDeclsOnce() {
+    if (DeclsCollected)
+      return;
+    DeclsCollected = true;
+    for (const Decl *D : AST.getLocalTopLevelDecls())
+      collectDecls(D);
+    llvm::stable_sort(Decls, [](const DeclEntry &L, const DeclEntry &R) {
+      return L.Begin < R.Begin;
+    });
+  }
+
   /// The scope that the names in the doc comments of the block are looked up
   /// in. Names in the comment of a declaration (`///`, `/** */`) are the ones
   /// that the declaration can see. For the comment that documents the
   /// enclosing declaration (`//!`, `/*! */`) this is that one.
   const DeclContext *scopeOfBlock(const DocBlock &B) {
-    if (!DeclsCollected) {
-      DeclsCollected = true;
-      for (const Decl *D : AST.getLocalTopLevelDecls())
-        collectDecls(D);
-      llvm::stable_sort(Decls, [](const DeclEntry &L, const DeclEntry &R) {
-        return L.Begin < R.Begin;
-      });
-    }
+    collectDeclsOnce();
     const unsigned Begin = B.Lines.front().Begin;
     const unsigned End = B.Lines.back().End;
     // The innermost context that contains the comment.
@@ -2018,14 +2476,15 @@ private:
     return It->second;
   }
 
-  std::optional<HighlightingKind> computeLink(const DocLink &L,
-                                              const DeclContext *Scope) {
+  /// The kind of what the link refers to. If \p Decls is given, the
+  /// declarations that it refers to are added to it.
+  std::optional<HighlightingKind>
+  computeLink(const DocLink &L, const DeclContext *Scope,
+              llvm::SmallVectorImpl<const NamedDecl *> *Decls = nullptr) {
     const bool Plain = L.Path.size() == 1 && !L.Global;
     const IdentifierInfo *Single = nullptr;
     if (Plain) {
-      auto It = Identifiers.find(L.Path[0]);
-      if (It != Identifiers.end())
-        Single = It->second;
+      Single = findIdentifier(Identifiers, L.Path[0]);
     }
     // A built-in type is no declaration.
     if (Single && (L.Kind.empty() || L.Kind == "type") &&
@@ -2041,8 +2500,8 @@ private:
     const DeclContext *Ctx =
         L.Global ? AST.getASTContext().getTranslationUnitDecl() : Scope;
     for (size_t I = 0; I < L.Path.size(); ++I) {
-      auto It = Identifiers.find(L.Path[I]);
-      if (It == Identifiers.end())
+      const IdentifierInfo *II = findIdentifier(Identifiers, L.Path[I]);
+      if (!II)
         return std::nullopt;
       // A name that is followed by `::` is a namespace or a type, one that is
       // after `struct@` etc. is a type, and else it can be anything.
@@ -2050,8 +2509,8 @@ private:
       Sema::LookupNameKind Kind = !Last ? Sema::LookupNestedNameSpecifierName
                                   : isTagLinkKind(L.Kind) ? Sema::LookupTagName
                                                           : Sema::LookupAnyName;
-      Found = I == 0 && !L.Global ? lookupOutward(It->second, Scope, Kind)
-                                  : lookupIn(It->second, Ctx, Kind);
+      Found = I == 0 && !L.Global ? lookupOutward(II, Scope, Kind)
+                                  : lookupIn(II, Ctx, Kind);
       if (Found.empty() || Last)
         break;
       // The names after this one are looked up in what this one is.
@@ -2062,12 +2521,20 @@ private:
       if (!Ctx)
         return std::nullopt;
     }
+    std::optional<HighlightingKind> Result;
     for (const NamedDecl *ND : Found) {
       if (!L.Kind.empty() && !isLinkKindOf(L.Kind, ND))
         continue;
-      if (auto Kind = kindForDecl(ND, H.getResolver()))
-        return Kind;
+      if (auto Kind = kindForDecl(ND, H.getResolver())) {
+        if (!Decls)
+          return Kind;
+        if (!Result)
+          Result = Kind;
+        Decls->push_back(ND);
+      }
     }
+    if (Result)
+      return Result;
     // A macro that is not hidden by a declaration.
     if (Found.empty() && L.Kind.empty() && Single &&
         PP.getMacroDefinition(Single))
@@ -2089,24 +2556,53 @@ private:
     }
   }
 
+  /// A token of the code of a snippet, from the raw lexer.
+  struct SnippetTok {
+    /// Offsets in the buffer of the snippet.
+    unsigned Begin, End;
+    tok::TokenKind K;
+    /// An identifier or a keyword.
+    bool IsWord = false;
+    /// What a keyword, a literal or an operator is highlighted as.
+    std::optional<HighlightingKind> Kind;
+  };
+
   /// The lines of a snippet copied into a buffer.
   struct Snippet {
+    const DocBlock *Block = nullptr;
     llvm::ArrayRef<DocLine> Lines;
     /// The buffer is the part of the file that starts here.
-    unsigned Base;
+    unsigned Base = 0;
+    /// The code, as long as the file between the first and the last line, with
+    /// everything that is not code replaced by spaces so that an offset in the
+    /// buffer is an offset in the file.
     std::string Buf;
     /// The offsets of the line breaks in the buffer.
     llvm::SmallVector<unsigned, 32> NewLines;
+    std::vector<SnippetTok> Toks;
+    /// The preprocessing directives: their text in the buffer.
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Directives;
+    /// The brackets match and there is no text that is not code, so that the
+    /// snippet can be the body of a function.
+    bool Balanced = true;
+    /// What the parse of the code found, if the code was parsed.
+    std::optional<std::vector<SnippetToken>> Parsed;
+    /// The lookup scope of the names in the code.
+    const DeclContext *Scope = nullptr;
+
+    llvm::StringRef text(const SnippetTok &T) const {
+      return llvm::StringRef(Buf).slice(T.Begin, T.End);
+    }
+    bool inDirective(unsigned Offset) const {
+      return llvm::any_of(Directives, [&](const auto &D) {
+        return D.first <= Offset && Offset < D.second;
+      });
+    }
   };
 
-  /// Highlights the lexical tokens of lines of code.
-  void emitSnippet(llvm::ArrayRef<DocLine> Lines) {
-    emitSnippetPrefixes(Lines);
-
-    // Copy the code lines into a buffer that is as long as the file between
-    // the first and the last, with everything that is not code replaced by
-    // spaces, so that an offset in the buffer is an offset in the file.
+  Snippet makeSnippet(const DocBlock &B, llvm::ArrayRef<DocLine> Lines) {
     Snippet S;
+    S.Block = &B;
     S.Lines = Lines;
     S.Base = Lines.front().PrefixEnd;
     // std::string is NUL-terminated, which the lexer needs.
@@ -2119,7 +2615,13 @@ private:
     for (const DocLine &L : Lines)
       std::copy(Code.begin() + L.PrefixEnd, Code.begin() + L.ContentEnd,
                 S.Buf.begin() + (L.PrefixEnd - S.Base));
+    lexSnippet(S);
+    return S;
+  }
 
+  /// Lexes the code of a snippet: the tokens that the lexical highlighting is
+  /// for and the names to look up.
+  void lexSnippet(Snippet &S) {
     // The locations the lexer returns are offsets from this one.
     const SourceLocation Start = SourceLocation::getFromRawEncoding(1);
     Lexer Lex(Start, LangOpts, S.Buf.data(), S.Buf.data(),
@@ -2128,6 +2630,12 @@ private:
     Token Tok;
     // The tokens of a preprocessing directive that is already handled.
     unsigned SkipUntil = 0;
+    int Open[3] = {0, 0, 0};
+    auto Count = [&](int Which, int Delta) {
+      Open[Which] += Delta;
+      if (Open[Which] < 0)
+        S.Balanced = false;
+    };
     for (bool Done = false; !Done;) {
       Done = Lex.LexFromRawLexer(Tok);
       if (Tok.is(tok::eof))
@@ -2137,11 +2645,56 @@ private:
       unsigned End = Begin + Tok.getLength();
       if (Begin < SkipUntil)
         continue;
-      std::optional<HighlightingKind> Kind;
+      SnippetTok T;
+      T.Begin = Begin;
+      T.K = Tok.getKind();
+      // A directive is blanked for the parse, it need not be well formed.
+      switch (S.inDirective(Begin) ? tok::eof : Tok.getKind()) {
+      case tok::l_brace:
+        Count(0, 1);
+        break;
+      case tok::r_brace:
+        Count(0, -1);
+        break;
+      case tok::l_paren:
+        Count(1, 1);
+        break;
+      case tok::r_paren:
+        Count(1, -1);
+        break;
+      case tok::l_square:
+        Count(2, 1);
+        break;
+      case tok::r_square:
+        Count(2, -1);
+        break;
+      case tok::unknown:
+        S.Balanced = false;
+        break;
+      case tok::comment: {
+        llvm::StringRef Text = llvm::StringRef(S.Buf).slice(Begin, End);
+        // The closing `*/` of a comment that is not closed would be the one of
+        // the function.
+        if (Text.starts_with("/*") &&
+            (Text.size() < 4 || !Text.ends_with("*/")))
+          S.Balanced = false;
+        break;
+      }
+      default:
+        break;
+      }
       if (Tok.is(tok::raw_identifier)) {
-        if (!Tok.needsCleaning())
-          Kind = kindForWord(Tok.getRawIdentifier(), Identifiers);
+        if (!Tok.needsCleaning()) {
+          T.IsWord = true;
+          T.Kind = kindForWord(Tok.getRawIdentifier(), Identifiers);
+        }
       } else if (Tok.is(tok::hash) && Tok.isAtStartOfLine()) {
+        // The rest of the line is the directive, there is no code in it.
+        size_t LineEnd = End;
+        for (; LineEnd < S.Buf.size(); ++LineEnd)
+          if (S.Buf[LineEnd] == '\n' && S.Buf[LineEnd - 1] != '\\')
+            break;
+        S.Directives.push_back({Begin, unsigned(LineEnd)});
         // `#include <x>`: the directive is a keyword and the header a string.
         // Both belong together, the `<` of the header is no operator.
         unsigned NameBegin = End;
@@ -2152,7 +2705,7 @@ private:
                (llvm::isAlnum(S.Buf[NameEnd]) || S.Buf[NameEnd] == '_'))
           ++NameEnd;
         if (NameEnd > NameBegin) {
-          Kind = HighlightingKind::Keyword;
+          T.Kind = HighlightingKind::Keyword;
           End = SkipUntil = NameEnd;
           llvm::StringRef Name =
               llvm::StringRef(S.Buf).slice(NameBegin, NameEnd);
@@ -2161,28 +2714,247 @@ private:
             ++HeaderBegin;
           size_t HeaderEnd =
               llvm::StringRef(S.Buf).find_first_of(">\n", HeaderBegin);
+          T.End = End;
+          S.Toks.push_back(T);
           if ((Name == "include" || Name == "include_next" ||
                Name == "import" || Name == "embed") &&
               HeaderBegin < S.Buf.size() && S.Buf[HeaderBegin] == '<' &&
               HeaderEnd != llvm::StringRef::npos && S.Buf[HeaderEnd] == '>') {
-            emitSnippetToken(S, HighlightingKind::String, HeaderBegin,
-                             HeaderEnd + 1);
+            SnippetTok Header;
+            Header.Begin = HeaderBegin;
+            Header.End = unsigned(HeaderEnd + 1);
+            Header.K = tok::header_name;
+            Header.Kind = HighlightingKind::String;
+            S.Toks.push_back(Header);
             SkipUntil = HeaderEnd + 1;
           }
+          continue;
         }
       } else {
-        Kind = kindForSnippetToken(Tok.getKind());
+        T.Kind = kindForSnippetToken(Tok.getKind());
       }
-      if (Kind)
-        emitSnippetToken(S, *Kind, Begin, End);
+      T.End = End;
+      S.Toks.push_back(T);
     }
+    if (Open[0] || Open[1] || Open[2])
+      S.Balanced = false;
+    // The lexer skips a comment that is not closed to the end, without a token.
+    unsigned LastEnd = 0;
+    for (const SnippetTok &T : S.Toks)
+      LastEnd = std::max(LastEnd, T.End);
+    llvm::StringRef Rest = llvm::StringRef(S.Buf).substr(LastEnd);
+    if (size_t Skipped = Rest.find_first_not_of(" \t\r\n\f\v");
+        Skipped != llvm::StringRef::npos) {
+      S.Balanced = false;
+      if (Rest.substr(Skipped).starts_with("/*")) {
+        SnippetTok T;
+        T.Begin = LastEnd + unsigned(Skipped);
+        T.End = unsigned(S.Buf.size());
+        T.K = tok::comment;
+        T.Kind = HighlightingKind::Comment;
+        S.Toks.push_back(T);
+      }
+    }
+  }
+
+  /// The context that the names in the code of a snippet are looked up from:
+  /// the namespace of the documented declaration. Code that uses it sees what
+  /// is in that namespace, but not what is in a class.
+  const DeclContext *snippetScope(Snippet &S) {
+    if (!S.Scope)
+      S.Scope = scopeOfBlock(*S.Block)->getEnclosingNamespaceContext();
+    return S.Scope;
+  }
+
+  /// What a name in the code of a snippet, from the lookup of the declarations
+  /// it may stand for, is highlighted as. Nothing if they do not agree.
+  std::optional<NameInfo>
+  infoForDecls(llvm::ArrayRef<const NamedDecl *> Decls) {
+    std::optional<NameInfo> Result;
+    for (const NamedDecl *ND : Decls) {
+      auto Kind = kindForDecl(ND, H.getResolver());
+      if (!Kind)
+        continue;
+      HighlightingToken Mods;
+      addDeclModifiers(Mods, ND);
+      if (!Result)
+        Result = NameInfo{*Kind, Mods.Modifiers};
+      else if (Result->Kind != *Kind)
+        return std::nullopt;
+      else
+        Result->Modifiers &= Mods.Modifiers;
+    }
+    return Result;
+  }
+
+  /// The names in the code of a snippet that are declared in the snippet, as
+  /// far as we can tell: `int x`, `Foo f`, `auto [a, b]`, `struct S {`,
+  /// `using T =`, `template <class U>`. They are not the declarations of the
+  /// same name that we know of.
+  llvm::StringSet<> declaredNames(const Snippet &S) {
+    llvm::StringSet<> Declared;
+    auto Is = [&](size_t I, llvm::StringRef Word) {
+      return I < S.Toks.size() && S.Toks[I].IsWord && S.text(S.Toks[I]) == Word;
+    };
+    auto IsK = [&](size_t I, tok::TokenKind K) {
+      return I < S.Toks.size() && S.Toks[I].K == K;
+    };
+    // A token that may end a type, so that a name after it is declared.
+    auto EndsType = [&](size_t I) {
+      const SnippetTok &T = S.Toks[I];
+      return (T.IsWord &&
+              (!T.Kind || *T.Kind == HighlightingKind::Primitive)) ||
+             T.K == tok::greater || T.K == tok::greatergreater;
+    };
+    for (size_t I = 1; I < S.Toks.size(); ++I) {
+      const SnippetTok &T = S.Toks[I];
+      if (!T.IsWord || T.Kind)
+        continue;
+      bool IsDeclared = false;
+      if (EndsType(I - 1)) {
+        IsDeclared = true;
+      } else if ((IsK(I - 1, tok::star) || IsK(I - 1, tok::amp) ||
+                  IsK(I - 1, tok::ampamp)) &&
+                 I >= 2 && EndsType(I - 2)) {
+        IsDeclared = IsK(I + 1, tok::equal) || IsK(I + 1, tok::semi) ||
+                     IsK(I + 1, tok::comma) || IsK(I + 1, tok::r_paren) ||
+                     IsK(I + 1, tok::l_square) || IsK(I + 1, tok::l_brace) ||
+                     IsK(I + 1, tok::l_paren);
+      }
+      // `struct S {`, `class C :`, and `enum class E {`.
+      if (Is(I - 1, "struct") || Is(I - 1, "class") || Is(I - 1, "union") ||
+          Is(I - 1, "enum"))
+        IsDeclared |= IsK(I + 1, tok::l_brace) || IsK(I + 1, tok::colon) ||
+                      IsK(I + 1, tok::semi) || Is(I + 1, "final");
+      if (Is(I - 1, "using"))
+        IsDeclared |= IsK(I + 1, tok::equal);
+      // `template <class T>`.
+      if (Is(I - 1, "typename") || Is(I - 1, "class"))
+        IsDeclared |= IsK(I + 1, tok::comma) || IsK(I + 1, tok::greater) ||
+                      IsK(I + 1, tok::equal);
+      if (I >= 2 && Is(I - 2, "enum") &&
+          (Is(I - 1, "class") || Is(I - 1, "struct")))
+        IsDeclared = true;
+      if (IsDeclared)
+        Declared.insert(S.text(T));
+    }
+    return Declared;
+  }
+
+  /// Resolves the names in the code of a snippet by looking them up from the
+  /// scope of the documented declaration, then by the spelling of the names in
+  /// the main file. This is a guess that does not look at what a name is used
+  /// for, so that a name that the snippet declares is skipped.
+  std::vector<SnippetToken> resolveNames(Snippet &S) {
+    std::vector<SnippetToken> Result;
+    const llvm::StringSet<> Declared = declaredNames(S);
+    const DeclContext *Scope = nullptr;
+    const DeclContext *Chain = nullptr;
+    bool InChain = false, AfterMember = false;
+    for (size_t I = 0; I < S.Toks.size(); ++I) {
+      const SnippetTok &T = S.Toks[I];
+      if (T.K == tok::coloncolon) {
+        if (!InChain) {
+          // Either a name that is looked up from the global namespace, or a
+          // name after something that is not a name (`vector<int>::iterator`)
+          // that we do not know the scope of.
+          const bool Leading =
+              I == 0 ||
+              !(S.Toks[I - 1].IsWord || S.Toks[I - 1].K == tok::greater ||
+                S.Toks[I - 1].K == tok::greatergreater);
+          Chain =
+              Leading ? AST.getASTContext().getTranslationUnitDecl() : nullptr;
+          InChain = true;
+        }
+        continue;
+      }
+      if (!T.IsWord || T.Kind || S.inDirective(T.Begin)) {
+        InChain = false;
+        AfterMember = T.K == tok::period || T.K == tok::arrow ||
+                      T.K == tok::periodstar || T.K == tok::arrowstar;
+        continue;
+      }
+      const llvm::StringRef Name = S.text(T);
+      const bool Qualifies =
+          I + 1 < S.Toks.size() && S.Toks[I + 1].K == tok::coloncolon;
+      const bool WasInChain = InChain, WasAfterMember = AfterMember;
+      InChain = Qualifies;
+      AfterMember = false;
+      const DeclContext *NextChain = nullptr;
+      std::optional<NameInfo> Info;
+      if (!Declared.contains(Name)) {
+        // What the name is, by what the declarations in scope say. After `.`
+        // or `->` the name of a member is not looked up.
+        const IdentifierInfo *II = findIdentifier(Identifiers, Name);
+        if (!WasAfterMember && II) {
+          Sema::LookupNameKind Kind =
+              Qualifies ? Sema::LookupNestedNameSpecifierName
+              : I > 0 && S.Toks[I - 1].IsWord &&
+                      llvm::is_contained({"struct", "class", "union", "enum"},
+                                         S.text(S.Toks[I - 1]))
+                  ? Sema::LookupTagName
+                  : Sema::LookupAnyName;
+          llvm::SmallVector<const NamedDecl *, 4> Found;
+          if (WasInChain) {
+            if (Chain)
+              Found = lookupIn(II, Chain, Kind);
+          } else {
+            if (!Scope)
+              Scope = snippetScope(S);
+            Found = lookupOutward(II, Scope, Kind);
+          }
+          Info = infoForDecls(Found);
+          if (Info && Qualifies)
+            for (const NamedDecl *ND : Found)
+              if ((NextChain = scopeOfDecl(ND)))
+                break;
+          // A macro that is not hidden by a declaration.
+          if (!WasInChain && Found.empty() && PP.getMacroDefinition(II))
+            Info = NameInfo{HighlightingKind::Macro,
+                            1u << unsigned(HighlightingModifier::GlobalScope)};
+        }
+        // What the same spelling is elsewhere in the main file.
+        if (!Info) {
+          auto It = Names.find(Name);
+          if (It != Names.end() && !It->second.Ambiguous)
+            Info = It->second;
+        }
+      }
+      Chain = NextChain;
+      if (Info)
+        Result.push_back({T.Begin, T.End, Info->Kind, Info->Modifiers});
+    }
+    return Result;
+  }
+
+  /// Highlights the code of a snippet: the lexical tokens, and the names in it
+  /// as far as they are known.
+  void emitSnippet(Snippet &S) {
+    emitSnippetPrefixes(S.Lines);
+
+    std::vector<SnippetToken> NameTokens;
+    if (Opts.Names)
+      NameTokens = S.Parsed ? *S.Parsed : resolveNames(S);
+    // What the code is, where it is known, replaces the lexical highlighting:
+    // the brackets of a template, `auto` and the operators of the code are not
+    // what the lexer thinks they are.
+    auto Known = [&](const SnippetTok &T) {
+      auto It = llvm::partition_point(
+          NameTokens, [&](const SnippetToken &N) { return N.End <= T.Begin; });
+      return It != NameTokens.end() && It->Begin < T.End;
+    };
+    for (const SnippetTok &T : S.Toks)
+      if (T.Kind && !Known(T))
+        emitSnippetToken(S, *T.Kind, 0, T.Begin, T.End);
+    for (const SnippetToken &N : NameTokens)
+      emitSnippetToken(S, N.Kind, N.Modifiers, N.Begin, N.End);
   }
 
   /// Adds the part of [Begin, End) (offsets in the buffer) on each line as its
   /// own token, tokens are never multi-line. The comment markers in between
   /// are not part of the tokens.
-  void emitSnippetToken(const Snippet &S, HighlightingKind Kind, unsigned Begin,
-                        unsigned End) {
+  void emitSnippetToken(const Snippet &S, HighlightingKind Kind,
+                        uint32_t Modifiers, unsigned Begin, unsigned End) {
     // A nested comment is a comment of the snippet, not of the documentation.
     size_t Line = llvm::lower_bound(S.NewLines, Begin) - S.NewLines.begin();
     while (Begin < End && Line < S.Lines.size()) {
@@ -2190,23 +2962,161 @@ private:
           Line < S.NewLines.size() ? std::min(End, S.NewLines[Line]) : End;
       const unsigned From = std::max(Begin, S.Lines[Line].PrefixEnd - S.Base);
       const unsigned To = std::min(LineEnd, S.Lines[Line].ContentEnd - S.Base);
-      if (From < To)
-        add(S.Base + From, S.Base + To, Kind)
-            .addModifier(HighlightingModifier::Injected);
+      if (From < To) {
+        auto &Tok = add(S.Base + From, S.Base + To, Kind);
+        Tok.Modifiers |= Modifiers;
+        Tok.addModifier(HighlightingModifier::Injected);
+      }
       Begin = LineEnd + 1;
       ++Line;
     }
   }
 
+  //===--------------------------------------------------------------------===//
+  // Parsing the code of snippets.
+  //
+  // The code of a snippet is parsed as the body of a function, in a copy of the
+  // main file: the function is put at the end of the innermost namespace that
+  // the snippet is in, or at the end of the file, so that the code sees what
+  // the documented declaration sees. The copy is parsed the way the main file
+  // is, with the preamble the AST has, without the bodies of the functions of
+  // the file, and the AST that this gives is where the tokens come from. Code
+  // that is not code, or that does not parse as the body of a function, only
+  // loses tokens: its errors are not reported anywhere.
+  //===--------------------------------------------------------------------===//
+
+  /// Where the function with the code of a snippet is put: the offset of the
+  /// closing brace of the innermost namespace that the snippet is in, or the
+  /// end of the file.
+  unsigned insertionPoint(const Snippet &S) {
+    collectDeclsOnce();
+    const unsigned Begin = S.Block->Lines.front().Begin;
+    const unsigned End = S.Block->Lines.back().End;
+    unsigned At = Code.size();
+    // The entries that start later are inside the ones before them.
+    for (const DeclEntry &E : Decls)
+      if (E.Begin < Begin && End <= E.End && isa<NamespaceDecl>(E.D) &&
+          E.End < Code.size() && Code[E.End] == '}')
+        At = E.End;
+    return At;
+  }
+
+  bool inInactiveRegion(const Snippet &S) const {
+    const Position P = position(S.Block->Lines.front().Begin);
+    return llvm::any_of(AST.getMacros().SkippedRanges,
+                        [&](const Range &R) { return R.contains(P); });
+  }
+
+  void parseSnippets() {
+    // The function that holds the code returns `auto`, otherwise the parse
+    // skips its body, which needs C++14.
+    if (!LangOpts.CPlusPlus14)
+      return;
+    unsigned PreambleSize =
+        Lexer::ComputePreamble(Code, LangOpts, /*MaxLines=*/0).Size;
+    if (auto Preamble = AST.getPreamble())
+      PreambleSize =
+          std::max(PreambleSize, Preamble->Preamble.getBounds().Size);
+    struct Insertion {
+      unsigned At;
+      size_t Snippet;
+    };
+    std::vector<Insertion> Order;
+    for (size_t I = 0; I < Snippets.size(); ++I) {
+      Snippet &S = Snippets[I];
+      if (!S.Balanced || inInactiveRegion(S))
+        continue;
+      unsigned At = insertionPoint(S);
+      // The preamble is not to change, what is in it is not parsed again.
+      if (At < PreambleSize)
+        At = Code.size();
+      Order.push_back({At, I});
+    }
+    if (Order.empty())
+      return;
+    llvm::stable_sort(Order, [](const Insertion &L, const Insertion &R) {
+      return L.At < R.At;
+    });
+
+    // The copy of the main file, with the functions in it.
+    auto Job = std::make_shared<SnippetJob>();
+    std::string Text;
+    unsigned Done = 0;
+    for (const Insertion &Ins : Order) {
+      Snippet &S = Snippets[Ins.Snippet];
+      Text.append(Code.data() + Done, Ins.At - Done);
+      Done = Ins.At;
+      Text.append("\n[[maybe_unused]] auto ");
+      Text.append(SnippetFunctionPrefix);
+      Text.append(std::to_string(Ins.Snippet));
+      Text.append("() {\n");
+      std::string Body = S.Buf;
+      // The preprocessor must not see directives that are text of a doc
+      // comment: an include would pull a header into the function.
+      for (auto [DirBegin, DirEnd] : S.Directives)
+        for (unsigned I = DirBegin; I < DirEnd; ++I)
+          if (Body[I] != '\n')
+            Body[I] = ' ';
+      Job->Places.push_back({unsigned(Text.size()),
+                             unsigned(Text.size() + Body.size()), Ins.Snippet,
+                             llvm::xxh3_64bits(Body)});
+      Text.append(Body);
+      Text.append("\n}\n");
+    }
+    Text.append(Code.data() + Done, Code.size() - Done);
+
+    Job->Inputs.CompileCommand = Inputs->CompileCommand;
+    Job->Inputs.TFS = Inputs->TFS;
+    Job->Inputs.Version = "doc-snippets";
+    Job->Inputs.Opts = Inputs->Opts;
+    Job->Inputs.ModulesManager = Inputs->ModulesManager;
+    Job->Inputs.ModulesTFS = Inputs->ModulesTFS;
+    Job->Hash = llvm::xxh3_64bits(Text);
+    Job->Inputs.Contents = std::move(Text);
+    Job->File = AST.tuPath().str();
+    Job->Preamble = AST.getPreamble();
+    Job->PreambleVersion = AST.preambleVersion().value_or("");
+    Job->CopyModuleFiles = Config::current().CompileFlags.CopyModuleFiles;
+    Job->NumSnippets = Snippets.size();
+
+    if (auto Cached = snippetAnalysisCache().lookup(
+            Job->File, Job->PreambleVersion, Job->Hash)) {
+      use(std::move(*Cached));
+    } else if (Deferred) {
+      // What was found for the same code before is right unless the edit
+      // changed what the code sees. The analysis corrects it when it is done.
+      auto Known = snippetAnalysisCache().known(Job->File);
+      for (const SnippetPlace &P : Job->Places)
+        if (auto It = Known.find(P.Code); It != Known.end())
+          Snippets[P.Snippet].Parsed = It->second;
+      Deferred->defer(Job->File, [Job] {
+        bool Changed = false;
+        Job->run(&Changed);
+        return Changed;
+      });
+    } else {
+      use(Job->run());
+    }
+  }
+
+  void use(SnippetAnalysis Analysis) {
+    for (size_t I = 0; I < Snippets.size() && I < Analysis.size(); ++I)
+      Snippets[I].Parsed = std::move(Analysis[I]);
+  }
+
   HighlightingsBuilder &H;
   ParsedAST &AST;
+  const ParseInputs *Inputs;
+  DeferredSnippetAnalyses *Deferred;
   const SourceManager &SM;
   const FileID FID;
   const llvm::StringRef Code;
   const LangOptions &LangOpts;
   Preprocessor &PP;
   const IdentifierTable &Identifiers;
-  const bool ResolveLinks;
+  const Options Opts;
+  std::vector<DocBlock> Blocks;
+  std::vector<Snippet> Snippets;
   /// The declarations of the main file, sorted by where they begin.
   std::vector<DeclEntry> Decls;
   bool DeclsCollected = false;
@@ -2214,12 +3124,78 @@ private:
   std::map<std::pair<const DeclContext *, std::string>,
            std::optional<HighlightingKind>>
       LinkCache;
+  /// What the names in the main file are, by their spelling.
+  llvm::StringMap<NameInfo> Names;
 };
 
 } // namespace
 
+DeferredSnippetAnalyses::DeferredSnippetAnalyses(
+    ChangedFn Changed, std::chrono::milliseconds Pause)
+    : Changed(std::move(Changed)), Pause(Pause) {}
+
+DeferredSnippetAnalyses::~DeferredSnippetAnalyses() {
+  {
+    std::lock_guard<std::mutex> Lock(Mu);
+    Stop = true;
+  }
+  CV.notify_all();
+  if (Worker.joinable())
+    Worker.join();
+}
+
+void DeferredSnippetAnalyses::defer(PathRef File,
+                                    std::function<bool()> Analysis) {
+  std::lock_guard<std::mutex> Lock(Mu);
+  if (Stop)
+    return;
+  auto [It, Inserted] = Pending.try_emplace(File);
+  if (Inserted)
+    Order.push_back(File.str());
+  It->second = std::move(Analysis);
+  NotBefore = std::chrono::steady_clock::now() + Pause;
+  if (!Worker.joinable())
+    Worker = std::thread([this] { run(); });
+  CV.notify_all();
+}
+
+bool DeferredSnippetAnalyses::blockUntilIdle(Deadline Timeout) {
+  std::unique_lock<std::mutex> Lock(Mu);
+  return wait(Lock, CV, Timeout, [&] { return Pending.empty() && !Busy; });
+}
+
+void DeferredSnippetAnalyses::run() {
+  llvm::set_thread_priority(llvm::ThreadPriority::Low);
+  std::unique_lock<std::mutex> Lock(Mu);
+  while (true) {
+    CV.wait(Lock, [&] { return Stop || !Pending.empty(); });
+    if (Stop)
+      return;
+    // The requests have paused when no analysis came for a while.
+    if (std::chrono::steady_clock::now() < NotBefore) {
+      CV.wait_until(Lock, NotBefore);
+      continue;
+    }
+    std::string File = std::move(Order.front());
+    Order.erase(Order.begin());
+    auto It = Pending.find(File);
+    std::function<bool()> Analysis = std::move(It->second);
+    Pending.erase(It);
+    Busy = true;
+    Lock.unlock();
+    const bool Found = Analysis();
+    if (Found && Changed)
+      Changed(File);
+    Lock.lock();
+    Busy = false;
+    CV.notify_all();
+  }
+}
+
 std::vector<HighlightingToken>
-getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
+getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens,
+                         const ParseInputs *Inputs,
+                         DeferredSnippetAnalyses *Deferred) {
   auto &C = AST.getASTContext();
   HighlightingFilter Filter = HighlightingFilter::fromCurrentConfig();
   if (!IncludeInactiveRegionTokens)
@@ -2228,71 +3204,35 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
   HighlightingsBuilder Builder(AST, Filter);
   // Highlight 'decltype' and 'auto' as their underlying types.
   CollectExtraHighlightings(Builder).TraverseAST(C);
-  // Highlight doc comments and the code in them.
-  if (Config::current().SemanticTokens.CodeInComments)
-    DocCommentTokens(Builder, AST,
-                     Config::current().SemanticTokens.IntraDocLinks)
-        .run();
-  // Highlight all decls and references coming from the AST.
+  // Find the doc comments, and the code in them.
+  const Config &Cfg = Config::current();
+  std::optional<DocCommentTokens> DocComments;
+  if (Cfg.SemanticTokens.CodeInComments) {
+    DocComments.emplace(
+        Builder, AST, Inputs, Deferred,
+        DocCommentTokens::Options{Cfg.SemanticTokens.IntraDocLinks,
+                                  Cfg.SemanticTokens.SnippetNames,
+                                  Cfg.SemanticTokens.SnippetParse});
+    DocComments->prepare();
+  }
+  const bool WantNames = DocComments && DocComments->wantsNames();
+  // Add highlightings for all decls and references coming from the AST.
   findExplicitReferences(
       C,
       [&](ReferenceLoc R) {
-        for (const NamedDecl *Decl : R.Targets) {
-          if (!canHighlightName(Decl->getDeclName()))
-            continue;
-          auto Kind = kindForDecl(Decl, AST.getHeuristicResolver());
-          if (!Kind)
-            continue;
-          auto &Tok = Builder.addToken(R.NameLoc, *Kind);
-
-          // The attribute tests don't want to look at the template.
-          if (auto *TD = dyn_cast<TemplateDecl>(Decl)) {
-            if (auto *Templated = TD->getTemplatedDecl())
-              Decl = Templated;
-          }
-          if (auto Mod = scopeModifier(Decl))
-            Tok.addModifier(*Mod);
-          if (isConst(Decl))
-            Tok.addModifier(HighlightingModifier::Readonly);
-          if (isStatic(Decl))
-            Tok.addModifier(HighlightingModifier::Static);
-          if (isAbstract(Decl))
-            Tok.addModifier(HighlightingModifier::Abstract);
-          if (isVirtual(Decl))
-            Tok.addModifier(HighlightingModifier::Virtual);
-          if (isDependent(Decl))
-            Tok.addModifier(HighlightingModifier::DependentName);
-          if (isDefaultLibrary(Decl))
-            Tok.addModifier(HighlightingModifier::DefaultLibrary);
-          if (Decl->isDeprecated())
-            Tok.addModifier(HighlightingModifier::Deprecated);
-          if (isa<CXXConstructorDecl>(Decl))
-            Tok.addModifier(HighlightingModifier::ConstructorOrDestructor);
-          if (R.IsDecl) {
-            // Do not treat an UnresolvedUsingValueDecl as a declaration.
-            // It's more common to think of it as a reference to the
-            // underlying declaration.
-            if (!isa<UnresolvedUsingValueDecl>(Decl))
-              Tok.addModifier(HighlightingModifier::Declaration);
-            if (isUniqueDefinition(Decl))
-              Tok.addModifier(HighlightingModifier::Definition);
-          }
-        }
+        highlightReference(
+            Builder, R,
+            [&](const NamedDecl *D, HighlightingKind Kind, uint32_t Modifiers) {
+              if (WantNames)
+                DocComments->noteName(D, Kind, Modifiers);
+            });
       },
       AST.getHeuristicResolver());
   // Add highlightings for macro references.
-  auto AddMacro = [&](const MacroOccurrence &M) {
-    auto &T = Builder.addToken(M.toRange(C.getSourceManager()),
-                               HighlightingKind::Macro);
-    T.addModifier(HighlightingModifier::GlobalScope);
-    if (M.IsDefinition)
-      T.addModifier(HighlightingModifier::Declaration);
-  };
-  for (const auto &SIDToRefs : AST.getMacros().MacroRefs)
-    for (const auto &M : SIDToRefs.second)
-      AddMacro(M);
-  for (const auto &M : AST.getMacros().UnknownMacros)
-    AddMacro(M);
+  addMacroTokens(Builder, AST, [](const MacroOccurrence &) { return true; });
+  // The names in the code in doc comments are known from the above.
+  if (DocComments)
+    DocComments->emit();
 
   std::vector<HighlightingToken> Result = std::move(Builder).collect(AST);
 
@@ -2347,6 +3287,61 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
   }
   llvm::sort(Result);
   return Result;
+}
+
+namespace {
+/// The links of the doc comments of the main file that touch [From, To], and
+/// what they refer to: declarations, as the lookups of the main file see them.
+std::vector<DocCommentLink> docCommentLinks(ParsedAST &AST, unsigned From,
+                                            unsigned To) {
+  std::vector<DocCommentLink> Result;
+  const Config &Cfg = Config::current();
+  if (!Cfg.SemanticTokens.CodeInComments || !Cfg.SemanticTokens.IntraDocLinks)
+    return Result;
+  HighlightingFilter Filter;
+  HighlightingsBuilder Builder(AST, Filter);
+  DocCommentTokens Docs(Builder, AST, /*Inputs=*/nullptr, /*Deferred=*/nullptr,
+                        DocCommentTokens::Options{/*Links=*/true,
+                                                  /*Names=*/false,
+                                                  /*Parse=*/false});
+  std::vector<DocCommentTokens::ResolvedLink> Links;
+  Docs.collectLinks(From, To, Links);
+  const SourceManager &SM = AST.getSourceManager();
+  llvm::StringRef Code = SM.getBufferData(SM.getMainFileID());
+  for (const DocCommentTokens::ResolvedLink &Link : Links) {
+    DocCommentLink Out;
+    Out.R = Range{offsetToPosition(Code, Link.Begin),
+                  offsetToPosition(Code, Link.End)};
+    for (const NamedDecl *D : Link.Decls) {
+      // What the references to a template are of: the pattern.
+      if (auto *TD = dyn_cast<TemplateDecl>(D))
+        if (const NamedDecl *Templated = TD->getTemplatedDecl())
+          D = Templated;
+      Out.Decls.push_back(D);
+    }
+    Result.push_back(std::move(Out));
+  }
+  return Result;
+}
+} // namespace
+
+std::optional<DocCommentLink> findDocCommentLinkAt(ParsedAST &AST,
+                                                   Position Pos) {
+  const SourceManager &SM = AST.getSourceManager();
+  auto Offset = positionToOffset(SM.getBufferData(SM.getMainFileID()), Pos);
+  if (!Offset) {
+    llvm::consumeError(Offset.takeError());
+    return std::nullopt;
+  }
+  std::vector<DocCommentLink> Links = docCommentLinks(AST, *Offset, *Offset);
+  if (Links.empty())
+    return std::nullopt;
+  return std::move(Links.front());
+}
+
+std::vector<DocCommentLink> findDocCommentLinks(ParsedAST &AST) {
+  const SourceManager &SM = AST.getSourceManager();
+  return docCommentLinks(AST, 0, SM.getBufferData(SM.getMainFileID()).size());
 }
 
 llvm::raw_ostream &operator<<(llvm::raw_ostream &OS, HighlightingKind K) {

@@ -34,9 +34,16 @@
 # CHECK-NEXT:      3,
 # CHECK-NEXT:      18,
 # CHECK-NEXT:      524288,
+#                  `x`, which the code declares, is a LocalVariable (1) with
+#                  its declaration, definition and function scope,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540675,
 #                  `=` is an Operator (21),
 # CHECK-NEXT:      0,
-# CHECK-NEXT:      6,
+# CHECK-NEXT:      2,
 # CHECK-NEXT:      1,
 # CHECK-NEXT:      21,
 # CHECK-NEXT:      524288,
@@ -79,7 +86,7 @@
 # CHECK-NEXT:          262144
 # CHECK-NEXT:        ],
 # CHECK-NEXT:        "deleteCount": 0,
-# CHECK-NEXT:        "start": 30
+# CHECK-NEXT:        "start": 35
 # CHECK-NEXT:      }
 # CHECK-NEXT:    ],
 # CHECK-NEXT:    "resultId": "2"

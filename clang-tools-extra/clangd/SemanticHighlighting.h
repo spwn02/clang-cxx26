@@ -21,12 +21,24 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANGD_SEMANTICHIGHLIGHTING_H
 
 #include "Protocol.h"
+#include "support/Path.h"
+#include "support/Threading.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
 
 namespace clang {
+class NamedDecl;
 namespace clangd {
 class ParsedAST;
+struct ParseInputs;
 
 enum class HighlightingKind {
   Variable = 0,
@@ -132,10 +144,83 @@ struct HighlightingToken {
 bool operator==(const HighlightingToken &L, const HighlightingToken &R);
 bool operator<(const HighlightingToken &L, const HighlightingToken &R);
 
+/// Runs the analyses of the code in fenced code blocks of doc comments that a
+/// request for tokens does not wait for.
+///
+/// Parsing that code takes about as long as parsing the file, so a request that
+/// finds no result for the text of the file at hand hands the analysis to this,
+/// and answers with what it knows (the names looked up, and what an earlier
+/// analysis found for the same code). The analyses run one at a time, on a
+/// thread of their own, once the requests have paused, and only the latest
+/// analysis of a file is run. When one has found something new the owner is
+/// told, so that it can ask the client to request the tokens again.
+class DeferredSnippetAnalyses {
+public:
+  /// Called when an analysis of \p File found something new. It runs on the
+  /// thread of the analyses.
+  using ChangedFn = std::function<void(PathRef File)>;
+
+  explicit DeferredSnippetAnalyses(
+      ChangedFn Changed,
+      std::chrono::milliseconds Pause = std::chrono::milliseconds(300));
+  /// Stops the thread: what is not started is dropped.
+  ~DeferredSnippetAnalyses();
+  DeferredSnippetAnalyses(const DeferredSnippetAnalyses &) = delete;
+  DeferredSnippetAnalyses &operator=(const DeferredSnippetAnalyses &) = delete;
+
+  /// Runs \p Analysis later, unless a later call for the same file replaces it
+  /// first. \p Analysis returns whether it found something new.
+  void defer(PathRef File, std::function<bool()> Analysis);
+
+  /// Waits until nothing is waiting or running.
+  [[nodiscard]] bool blockUntilIdle(Deadline Timeout);
+
+private:
+  void run();
+
+  const ChangedFn Changed;
+  const std::chrono::milliseconds Pause;
+  std::mutex Mu;
+  std::condition_variable CV;
+  llvm::StringMap<std::function<bool()>> Pending;
+  /// The files in Pending, the one that came first first.
+  std::vector<std::string> Order;
+  std::chrono::steady_clock::time_point NotBefore;
+  bool Busy = false;
+  bool Stop = false;
+  std::thread Worker;
+};
+
 // Returns all HighlightingTokens from an AST. Only generates highlights for the
 // main AST.
+// The names in the code of fenced code blocks in doc comments are looked up in
+// the scope of the documented declaration. If \p Inputs, the inputs that \p AST
+// was built from, is given, that code is also parsed (as the body of a function
+// in a copy of the main file, with the preamble of \p AST) to find out what
+// the names refer to. That parse runs in the call, unless \p Deferred is given:
+// then it is left to it, and the call uses what is known until it has run.
 std::vector<HighlightingToken>
-getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens);
+getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens,
+                         const ParseInputs *Inputs = nullptr,
+                         DeferredSnippetAnalyses *Deferred = nullptr);
+
+/// A link in a doc comment ("[Name]", "[text][Name]") that refers to
+/// declarations, the way it is highlighted. Navigating from or to it follows
+/// the configuration of the highlighting (CodeInComments and IntraDocLinks).
+struct DocCommentLink {
+  /// The text of the link, including the brackets.
+  Range R;
+  /// What the link refers to: the templated declaration for a template.
+  std::vector<const NamedDecl *> Decls;
+};
+
+/// The link in a doc comment that the position is in or touches, if any.
+std::optional<DocCommentLink> findDocCommentLinkAt(ParsedAST &AST,
+                                                   Position Pos);
+
+/// All the links in the doc comments of the main file that refer to
+/// declarations.
+std::vector<DocCommentLink> findDocCommentLinks(ParsedAST &AST);
 
 std::vector<SemanticToken> toSemanticTokens(llvm::ArrayRef<HighlightingToken>,
                                             llvm::StringRef Code);

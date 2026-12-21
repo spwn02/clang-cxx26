@@ -330,6 +330,14 @@ private:
       if (auto Value = boolValue(N, "IntraDocLinks"))
         F.IntraDocLinks = *Value;
     });
+    Dict.handle("SnippetNames", [&](Node &N) {
+      if (auto Value = boolValue(N, "SnippetNames"))
+        F.SnippetNames = *Value;
+    });
+    Dict.handle("SnippetParse", [&](Node &N) {
+      if (auto Value = boolValue(N, "SnippetParse"))
+        F.SnippetParse = *Value;
+    });
     Dict.parse(N);
   }
 

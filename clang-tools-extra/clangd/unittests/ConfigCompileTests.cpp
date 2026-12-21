@@ -202,12 +202,18 @@ TEST_F(ConfigCompileTests, SemanticTokensDocComments) {
   EXPECT_TRUE(compileAndApply());
   EXPECT_TRUE(Conf.SemanticTokens.CodeInComments) << "on by default";
   EXPECT_TRUE(Conf.SemanticTokens.IntraDocLinks) << "on by default";
+  EXPECT_TRUE(Conf.SemanticTokens.SnippetNames) << "on by default";
+  EXPECT_TRUE(Conf.SemanticTokens.SnippetParse) << "on by default";
 
   Frag.SemanticTokens.CodeInComments.emplace(false);
   Frag.SemanticTokens.IntraDocLinks.emplace(false);
+  Frag.SemanticTokens.SnippetNames.emplace(false);
+  Frag.SemanticTokens.SnippetParse.emplace(false);
   EXPECT_TRUE(compileAndApply());
   EXPECT_FALSE(Conf.SemanticTokens.CodeInComments);
   EXPECT_FALSE(Conf.SemanticTokens.IntraDocLinks);
+  EXPECT_FALSE(Conf.SemanticTokens.SnippetNames);
+  EXPECT_FALSE(Conf.SemanticTokens.SnippetParse);
   EXPECT_THAT(Diags.Diagnostics, IsEmpty());
 }
 

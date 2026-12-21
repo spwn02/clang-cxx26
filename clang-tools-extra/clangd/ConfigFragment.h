@@ -413,6 +413,14 @@ struct Fragment {
     /// a declaration (`[Foo]`, `` [`Foo::bar()`] ``, `[text][Foo]`,
     /// `[struct@Foo]`) as that declaration. Defaults to true.
     std::optional<Located<bool>> IntraDocLinks;
+    /// Highlights the names in the code of fenced code blocks in doc comments
+    /// as the declarations they refer to. Defaults to true.
+    std::optional<Located<bool>> SnippetNames;
+    /// Parses the code of fenced code blocks in doc comments, as the body of a
+    /// function in the scope of the documented declaration, to find what the
+    /// names in it refer to. This takes a second parse of the main file; with
+    /// false the names are looked up by their spelling. Defaults to true.
+    std::optional<Located<bool>> SnippetParse;
   };
   SemanticTokensBlock SemanticTokens;
 
