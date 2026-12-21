@@ -237,9 +237,20 @@ public:
           CompletionTokenLoc = T.getLocation();
           break;
         }
+      // The token being replaced is the enclosing parse's current token, and
+      // it may be the code-completion token: an expansion can be built while
+      // Sema acts on the token before it (instantiating a template whose body
+      // invokes a macro). ConsumeAnyToken() would complete here, in the middle
+      // of an unrelated expression, and cut parsing off before the first token
+      // of the stream is read, leaving the stream on the preprocessor's stack
+      // with its tokens about to be freed. Step over it instead: the enclosing
+      // parse still sees it again when this scope restores SavedTok.
       P.PP.EnterTokenStream(Toks, /*DisableMacroExpansion=*/true,
                             /*IsReinject=*/true);
-      P.ConsumeAnyToken();
+      if (P.Tok.is(tok::code_completion))
+        P.ConsumeCodeCompletionToken();
+      else
+        P.ConsumeAnyToken();
     }
 
     InjectedTokenStreamScope(const InjectedTokenStreamScope &) = delete;
