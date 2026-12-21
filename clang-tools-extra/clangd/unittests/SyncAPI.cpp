@@ -98,6 +98,13 @@ runFindDocumentHighlights(ClangdServer &Server, PathRef File, Position Pos) {
   return std::move(*Result);
 }
 
+llvm::Expected<std::vector<HighlightingToken>>
+runSemanticHighlights(ClangdServer &Server, PathRef File) {
+  std::optional<llvm::Expected<std::vector<HighlightingToken>>> Result;
+  Server.semanticHighlights(File, capture(Result));
+  return std::move(*Result);
+}
+
 llvm::Expected<RenameResult> runRename(ClangdServer &Server, PathRef File,
                                        Position Pos, llvm::StringRef NewName,
                                        const RenameOptions &RenameOpts) {

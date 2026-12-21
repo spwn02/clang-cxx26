@@ -3648,13 +3648,23 @@ void use(Widget);
   const Range First{{1, 8}, {1, 16}};
   const Range Second{{1, 21}, {1, 35}};
   const Range Param{{2, 9}, {2, 15}};
-  auto Refs = [&](Position P) {
-    return findReferences(AST, P, 0, nullptr, /*AddContext=*/false).References;
+  auto Refs = [&](Position P, bool IncludeDocLinks = true) {
+    return findReferences(AST, P, 0, nullptr, /*AddContext=*/false,
+                          IncludeDocLinks)
+        .References;
   };
   for (Position P : {Position{0, 8}, Position{1, 10}, Position{1, 26}})
     EXPECT_THAT(Refs(P), UnorderedElementsAre(rangeIs(Decl), rangeIs(First),
                                               rangeIs(Second), rangeIs(Param)))
         << P.line << ":" << P.character;
+  // The links are for the references that are shown, and not for a caller that
+  // edits at them (a refactoring): it does not get them, and it does not start
+  // from one either.
+  EXPECT_THAT(findReferences(AST, Position{0, 8}, 0).References,
+              UnorderedElementsAre(rangeIs(Decl), rangeIs(Param)));
+  EXPECT_THAT(Refs(Position{0, 8}, /*IncludeDocLinks=*/false),
+              UnorderedElementsAre(rangeIs(Decl), rangeIs(Param)));
+  EXPECT_THAT(Refs(Position{1, 10}, /*IncludeDocLinks=*/false), IsEmpty());
   // Without links in the configuration the comment is not references.
   Config Cfg;
   Cfg.SemanticTokens.CodeInComments = false;

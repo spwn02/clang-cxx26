@@ -1512,8 +1512,11 @@ void ClangdLSPServer::onChangeConfiguration(
 void ClangdLSPServer::onReference(
     const ReferenceParams &Params,
     Callback<std::vector<ReferenceLocation>> Reply) {
+  // The links in doc comments are references that the user sees (and that no
+  // refactoring edits).
   Server->findReferences(Params.textDocument.uri.file(), Params.position,
                          Opts.ReferencesLimit, SupportsReferenceContainer,
+                         /*IncludeDocLinks=*/true,
                          [Reply = std::move(Reply),
                           IncludeDecl(Params.context.includeDeclaration)](
                              llvm::Expected<ReferencesResult> Refs) mutable {

@@ -1338,6 +1338,56 @@ TEST(RenameTest, PatternMatching) {
   }
 }
 
+TEST(RenameTest, DocCommentLinks) {
+  // The links in doc comments ("[Red]") name declarations, and are shown as
+  // references, but renaming does not go through them: a rename edits the
+  // code, and the text of a comment stays what its author wrote (#598).
+  llvm::StringRef Tests[] = {
+      R"cpp(
+        /// See [Red], [`Green`] and [text][Red].
+        enum Color { [[Re^d]], Green };
+        /// And [Red] again.
+        Color use() { return [[Red]]; }
+      )cpp",
+      R"cpp(
+        struct [[Wi^dget]] { void run(); };
+        /// A [Widget], a [`Widget`] and the [method][Widget::run].
+        void use([[Widget]] w);
+      )cpp",
+  };
+  llvm::StringRef NewName = "NewName";
+  for (llvm::StringRef T : Tests) {
+    SCOPED_TRACE(T);
+    Annotations Code(T);
+    auto TU = TestTU::withCode(Code.code());
+    auto AST = TU.build();
+    auto Index = TU.index();
+    auto RenameResult =
+        rename({Code.point(), NewName, AST, testPath(TU.Filename),
+                getVFSFromAST(AST), Index.get()});
+    ASSERT_TRUE(bool(RenameResult)) << RenameResult.takeError();
+    ASSERT_EQ(1u, RenameResult->GlobalChanges.size());
+    // Only the annotated ranges change: the links are text.
+    EXPECT_EQ(applyEdits(std::move(RenameResult->GlobalChanges)).front().second,
+              expectedResult(Code, NewName));
+  }
+
+  // From a link there is nothing to rename: it is not an identifier.
+  Annotations Code(R"cpp(
+    /// See [Re$link^d].
+    enum Color { Red, Green };
+  )cpp");
+  auto TU = TestTU::withCode(Code.code());
+  auto AST = TU.build();
+  auto Index = TU.index();
+  auto RenameResult =
+      rename({Code.point("link"), "NewName", AST, testPath(TU.Filename),
+              getVFSFromAST(AST), Index.get()});
+  EXPECT_FALSE(bool(RenameResult));
+  if (!RenameResult)
+    llvm::consumeError(RenameResult.takeError());
+}
+
 TEST(RenameTest, ObjCWithinFileRename) {
   struct TestCase {
     /// Annotated source code that should be renamed. Every point (indicated by

@@ -1,0 +1,295 @@
+# RUN: clangd -lit-test < %s | FileCheck -strict-whitespace %s
+# The header comment of a file, with many small tokens (`//!` lines, intra-doc links
+# and a fenced block of statements), through the full response and then through
+# the delta responses of three edits.
+#
+# A token is five numbers: the lines since the previous token; the columns since
+# the previous token, or since the start of the line if the line is another one;
+# the length; the index of the type in the legend; the bits of the modifiers.
+# Types: variable (1, a local one), class (8), type (18, a primitive), operator
+# (21), number (27), comment (31). Modifiers: declaration (1), definition (2),
+# function scope (1 << 14 = 16384), global scope (1 << 17 = 131072),
+# documentation (1 << 18 = 262144), injected (1 << 19 = 524288) and intra-doc
+# link (1 << 20 = 1048576). So 1835008 is a link in the text of a doc comment.
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"textDocument":{
+  "semanticTokens":{"dynamicRegistration":true}
+}}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri": "test:///foo.cpp",
+  "languageId": "cpp",
+  "text": "//! See [Widget] and [text][Widget].\n//!\n//! ```cpp\n//! Widget w;\n//! int n = 1;\n//! n = n + 2;\n//! ```\nstruct Widget {};\n"
+}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"test:///foo.cpp"}}}
+#      CHECK:  "id": 1,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "data": [
+#                  0:0 `//! See `: comment, documentation
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  0:8 `[Widget]`: class, documentation, injected, intraDocLink
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      1835008,
+#                  0:16 ` and `: comment, documentation
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      5,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  0:21 `[text][Widget]`: class, documentation, injected, intraDocLink
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      5,
+# CHECK-NEXT:      14,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      1835008,
+#                  0:35 `.`: comment, documentation
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      14,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  1:0 `//!`: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      3,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  2:0 `//! ```cpp`: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      10,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  3:0 `//! `: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  3:4 `Widget`: class, globalScope, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      6,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      655360,
+#                  3:11 `w`: variable (a local one), declaration, definition, functionScope, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540675,
+#                  4:0 `//! `: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  4:4 `int`: type (a primitive), injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      3,
+# CHECK-NEXT:      18,
+# CHECK-NEXT:      524288,
+#                  4:8 `n`: variable (a local one), declaration, definition, functionScope, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540675,
+#                  4:10 `=`: operator, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  4:12 `1`: number, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      27,
+# CHECK-NEXT:      524288,
+#                  5:0 `//! `: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  5:4 `n`: variable (a local one), functionScope, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      4,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540672,
+#                  5:6 `=`: operator, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  5:8 `n`: variable (a local one), functionScope, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      540672,
+#                  5:10 `+`: operator, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      21,
+# CHECK-NEXT:      524288,
+#                  5:12 `2`: number, injected
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      2,
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      27,
+# CHECK-NEXT:      524288,
+#                  6:0 `//! ````: comment, documentation
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      0,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      31,
+# CHECK-NEXT:      262144,
+#                  7:7 `Widget`: class, declaration, definition, globalScope
+# CHECK-NEXT:      1,
+# CHECK-NEXT:      7,
+# CHECK-NEXT:      6,
+# CHECK-NEXT:      8,
+# CHECK-NEXT:      131075
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "1"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+  "textDocument": {"uri":"test:///foo.cpp","version":2},
+  "contentChanges":[{"text":"//! See [Widget] and [text][Widget].\n//!\n//! ```cpp\n//! Widget w;\n//! int n = 1;\n//! n = n + 20;\n//! ```\nstruct Widget {};\n"}]
+}}
+---
+# Edit 1: `2` becomes `20` in `n = n + 2;`. Only that number changes, in its length:
+# the edit starts at token 20 (20 tokens of 5 numbers are 100 numbers before it)
+# and replaces that one token.
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full/delta","params":{
+  "textDocument": {"uri":"test:///foo.cpp"},
+  "previousResultId": "1"
+}}
+#      CHECK:  "id": 2,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "edits": [
+# CHECK-NEXT:      {
+# CHECK-NEXT:        "data": [
+#                  5:12 `20`: number, injected (its length is 2 now)
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          2,
+# CHECK-NEXT:          2,
+# CHECK-NEXT:          27,
+# CHECK-NEXT:          524288
+# CHECK-NEXT:        ],
+# CHECK-NEXT:        "deleteCount": 5,
+# CHECK-NEXT:        "start": 100
+# CHECK-NEXT:      }
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "2"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+  "textDocument": {"uri":"test:///foo.cpp","version":3},
+  "contentChanges":[{"text":"//! See [Widget] and [text][Widget].\n//!\n//! ```cpp\n//! Widget w;\n//! int n = 1;\n//! n = 3;\n//! n = n + 20;\n//! ```\nstruct Widget {};\n"}]
+}}
+---
+# Edit 2: the line `//! n = 3;` is inserted before `//! n = n + 20;`. The numbers are
+# compared and not the lines: the new line starts with the same tokens as the line
+# after it (the marker, `n` and `=`), so the edit is an insertion at token 18, of the
+# tokens that follow the common start: `3`, then the marker of the next line and its
+# `n` and `=`. What comes after (`n + 20`) is the same numbers as before.
+{"jsonrpc":"2.0","id":3,"method":"textDocument/semanticTokens/full/delta","params":{
+  "textDocument": {"uri":"test:///foo.cpp"},
+  "previousResultId": "2"
+}}
+#      CHECK:  "id": 3,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "edits": [
+# CHECK-NEXT:      {
+# CHECK-NEXT:        "data": [
+#                  5:8 `3`: number, injected
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          2,
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          27,
+# CHECK-NEXT:          524288,
+#                  6:0 `//! `: comment, documentation (at the start of a line: +1 line, column 0)
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          4,
+# CHECK-NEXT:          31,
+# CHECK-NEXT:          262144,
+#                  6:4 `n`: variable (a local one), function scope, injected
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          4,
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          540672,
+#                  6:6 `=`: operator, injected
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          2,
+# CHECK-NEXT:          1,
+# CHECK-NEXT:          21,
+# CHECK-NEXT:          524288
+# CHECK-NEXT:        ],
+# CHECK-NEXT:        "deleteCount": 0,
+# CHECK-NEXT:        "start": 90
+# CHECK-NEXT:      }
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "3"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+  "textDocument": {"uri":"test:///foo.cpp","version":4},
+  "contentChanges":[{"text":"//! See [Nothing] and [text][Widget].\n//!\n//! ```cpp\n//! Widget w;\n//! int n = 1;\n//! n = 3;\n//! n = n + 20;\n//! ```\nstruct Widget {};\n"}]
+}}
+---
+# Edit 3: `[Widget]` becomes `[Nothing]`, which names nothing: no link, and the
+# comment before it, the text of the link and the comment after it are one token.
+# The edit replaces the first four tokens (20 numbers from the start) by two.
+{"jsonrpc":"2.0","id":4,"method":"textDocument/semanticTokens/full/delta","params":{
+  "textDocument": {"uri":"test:///foo.cpp"},
+  "previousResultId": "3"
+}}
+#      CHECK:  "id": 4,
+# CHECK-NEXT:  "jsonrpc": "2.0",
+# CHECK-NEXT:  "result": {
+# CHECK-NEXT:    "edits": [
+# CHECK-NEXT:      {
+# CHECK-NEXT:        "data": [
+#                  0:0 `//! See [Nothing] and `: comment, documentation (22 chars)
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          22,
+# CHECK-NEXT:          31,
+# CHECK-NEXT:          262144,
+#                  0:22 `[text][Widget]`: class, documentation, injected, intraDocLink (+22 columns from the start of the line)
+# CHECK-NEXT:          0,
+# CHECK-NEXT:          22,
+# CHECK-NEXT:          14,
+# CHECK-NEXT:          8,
+# CHECK-NEXT:          1835008
+# CHECK-NEXT:        ],
+# CHECK-NEXT:        "deleteCount": 20,
+# CHECK-NEXT:        "start": 0
+# CHECK-NEXT:      }
+# CHECK-NEXT:    ],
+# CHECK-NEXT:    "resultId": "4"
+# CHECK-NEXT:  }
+---
+{"jsonrpc":"2.0","id":5,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}

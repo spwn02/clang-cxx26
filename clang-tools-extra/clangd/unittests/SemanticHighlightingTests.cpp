@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Annotations.h"
+#include "ClangdServer.h"
 #include "Compiler.h"
 #include "Config.h"
 #include "Diagnostics.h"
@@ -15,6 +16,7 @@
 #include "Protocol.h"
 #include "SemanticHighlighting.h"
 #include "SourceCode.h"
+#include "SyncAPI.h"
 #include "TestFS.h"
 #include "TestTU.h"
 #include "support/Threading.h"
@@ -28,7 +30,11 @@
 #include "gmock/gmock.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <future>
 #include <map>
+#include <mutex>
 #include <set>
 #include <tuple>
 
@@ -2933,6 +2939,42 @@ void $Function_decl[[doc]]();
 )cpp");
 }
 
+/// Keeps the thread of the analyses busy with an analysis until it is
+/// released: what is deferred meanwhile is queued, and how it is queued does
+/// not depend on how long the calls take (no pause is relied upon).
+class HeldAnalysis {
+public:
+  /// The analysis to defer. It returns \p Found when it is released.
+  std::function<bool()> analysis(bool Found = false) {
+    return [this, Found] {
+      std::unique_lock<std::mutex> Lock(Mu);
+      Entered = true;
+      CV.notify_all();
+      CV.wait(Lock, [&] { return Released; });
+      return Found;
+    };
+  }
+
+  /// Waits until the analysis is running (and nothing else can start).
+  void waitUntilRunning() {
+    std::unique_lock<std::mutex> Lock(Mu);
+    ASSERT_TRUE(
+        CV.wait_for(Lock, std::chrono::seconds(30), [&] { return Entered; }));
+  }
+
+  void release() {
+    std::lock_guard<std::mutex> Lock(Mu);
+    Released = true;
+    CV.notify_all();
+  }
+
+private:
+  std::mutex Mu;
+  std::condition_variable CV;
+  bool Entered = false;
+  bool Released = false;
+};
+
 TEST(DeferredSnippetAnalyses, OnlyTheLatestAnalysisOfAFileRuns) {
   std::mutex Mu;
   std::vector<std::string> Ran, Told;
@@ -2942,7 +2984,7 @@ TEST(DeferredSnippetAnalyses, OnlyTheLatestAnalysisOfAFileRuns) {
           std::lock_guard<std::mutex> Lock(Mu);
           Told.push_back(File.str());
         },
-        std::chrono::milliseconds(50));
+        std::chrono::milliseconds(0));
     auto Run = [&](std::string Name, bool Found) {
       return [&Mu, &Ran, Name, Found] {
         std::lock_guard<std::mutex> Lock(Mu);
@@ -2950,15 +2992,62 @@ TEST(DeferredSnippetAnalyses, OnlyTheLatestAnalysisOfAFileRuns) {
         return Found;
       };
     };
+    HeldAnalysis Held;
+    Deferred.defer("held.cpp", Held.analysis());
+    Held.waitUntilRunning();
+    // Nothing starts while the analysis is held: the second analysis of a.cpp
+    // comes before any of them could.
     Deferred.defer("a.cpp", Run("a1", true));
     Deferred.defer("a.cpp", Run("a2", false));
     Deferred.defer("b.cpp", Run("b", true));
-    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(10)));
+    Held.release();
+    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(30)));
   }
   // The first analysis of a.cpp was replaced, and the owner is told about what
   // found something only.
   EXPECT_THAT(Ran, ElementsAre("a2", "b"));
   EXPECT_THAT(Told, ElementsAre("b.cpp"));
+}
+
+TEST(DeferredSnippetAnalyses, ForgottenFilesAreNotAnalysedNorReported) {
+  std::mutex Mu;
+  std::vector<std::string> Ran, Told;
+  {
+    DeferredSnippetAnalyses Deferred(
+        [&](PathRef File) {
+          std::lock_guard<std::mutex> Lock(Mu);
+          Told.push_back(File.str());
+        },
+        std::chrono::milliseconds(0));
+    auto Run = [&](std::string Name) {
+      return [&Mu, &Ran, Name] {
+        std::lock_guard<std::mutex> Lock(Mu);
+        Ran.push_back(Name);
+        return true;
+      };
+    };
+    // What has not started is dropped, and what is not known is ignored.
+    HeldAnalysis Held;
+    Deferred.defer("a.cpp", Held.analysis(/*Found=*/true));
+    Held.waitUntilRunning();
+    Deferred.defer("b.cpp", Run("b"));
+    Deferred.defer("c.cpp", Run("c"));
+    Deferred.forget("b.cpp");
+    Deferred.forget("unknown.cpp");
+    // The analysis that is running goes on, but nobody is told about what it
+    // found: the file is closed.
+    Deferred.forget("a.cpp");
+    Held.release();
+    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(30)));
+    EXPECT_THAT(Ran, ElementsAre("c"));
+    EXPECT_THAT(Told, ElementsAre("c.cpp"));
+
+    // A file that is opened again is analysed and reported again.
+    Deferred.defer("a.cpp", Run("a"));
+    ASSERT_TRUE(Deferred.blockUntilIdle(timeoutSeconds(30)));
+  }
+  EXPECT_THAT(Ran, ElementsAre("c", "a"));
+  EXPECT_THAT(Told, ElementsAre("c.cpp", "a.cpp"));
 }
 
 TEST(DeferredSnippetAnalyses, WhatHasNotStartedIsDropped) {
@@ -3071,6 +3160,216 @@ TEST(SemanticHighlighting, DocNamesFromTheHeaders) {
   EXPECT_EQ(KindAt(0, 6), HighlightingKind::Class);
   EXPECT_EQ(KindAt(0, 23), HighlightingKind::Function);
   EXPECT_EQ(KindAt(2, 4), HighlightingKind::Class);
+}
+
+TEST(SemanticHighlighting, DocCommentLinkLongLines) {
+  // The links of a line are found in time linear to its length, and a line of
+  // more than MaxDocLinkLineLength characters has none: text like `[[[[` or
+  // `[`a [`a ` took minutes (the search for the end of every bracket and code
+  // span went to the end of the line) and the request waited for them.
+  auto Repeat = [](llvm::StringRef Unit, size_t Count) {
+    std::string Result;
+    Result.reserve(Unit.size() * Count);
+    for (size_t I = 0; I < Count; ++I)
+      Result += Unit;
+    return Result;
+  };
+  const size_t Cap = MaxDocLinkLineLength;
+  struct Line {
+    std::string Text;
+    /// How many links there are in it.
+    unsigned Links;
+  };
+  const std::vector<Line> Lines = {
+      // The text that the search looks at: as long as it can be, and one more.
+      {std::string(Cap - 8, 'x') + "[Widget]", 1},
+      {std::string(Cap - 7, 'x') + "[Widget]", 0},
+      // Hostile lines that are looked at: the link that ends each is found.
+      {Repeat("[", 2000) + "[Widget]", 1},
+      {Repeat("[`a ", 800) + "[Widget]", 1},
+      // (Not at the start of the line: that would be the fence of a code
+      // block.)
+      {"x" + Repeat("`", 2000) + "[Widget]", 1},
+      {Repeat("<a ", 1300) + "[Widget]", 1},
+      {Repeat("\\[", 1000) + "[Widget]", 1},
+      {Repeat("[", 1000) + "[Widget]" + Repeat("]", 1000), 1},
+      {Repeat("[x][", 400) + "[Widget]", 1},
+      {Repeat("[x]: ", 500) + "[Widget]", 1},
+      // Hostile lines that are not: nothing is waited for.
+      {Repeat("[", 100000), 0},
+      {Repeat("[`a ", 60000), 0},
+      {Repeat("<a ", 100000) + "[Widget]", 0},
+      {Repeat("[", 50000) + "[Widget]" + Repeat("]", 50000), 0},
+      {Repeat("`[", 100000), 0},
+      {Repeat("[x][", 50000), 0},
+  };
+  std::string Code = "struct Widget {};\n";
+  for (const Line &L : Lines)
+    Code += "/// " + L.Text + "\n";
+  Code += "void doc();\n";
+  auto AST = TestTU::withCode(Code).build();
+
+  auto Start = std::chrono::steady_clock::now();
+  auto Tokens =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto Elapsed = std::chrono::steady_clock::now() - Start;
+
+  std::map<int, unsigned> LinksOnLine;
+  for (const HighlightingToken &T : Tokens)
+    if (T.Modifiers & (1u << unsigned(HighlightingModifier::IntraDocLink)))
+      ++LinksOnLine[T.R.start.line];
+  for (size_t I = 0; I < Lines.size(); ++I)
+    EXPECT_EQ(LinksOnLine[I + 1], Lines[I].Links)
+        << "line " << I << ": " << Lines[I].Text.substr(0, 20) << "...";
+  // It takes milliseconds. (Before, minutes: the limit is far from both.)
+  EXPECT_LT(Elapsed, std::chrono::seconds(5));
+}
+
+/// What a ClangdServer is told about the semantics of files.
+class SemanticsRecorder : public ClangdServer::Callbacks {
+public:
+  void onSemanticsMaybeChanged(PathRef File) override {
+    std::lock_guard<std::mutex> Lock(Mu);
+    Files.push_back(File.str());
+  }
+  std::vector<std::string> files() {
+    std::lock_guard<std::mutex> Lock(Mu);
+    return Files;
+  }
+
+private:
+  std::mutex Mu;
+  std::vector<std::string> Files;
+};
+
+/// The code of a file with a snippet in a doc comment (`Widget w<N>;` on line
+/// 2, the name starts at column 11), different from the one of any other test
+/// and of an earlier run: what is found for the code of a snippet is remembered
+/// by the text of the file and by the code.
+std::string uniqueSnippetCode() {
+  static std::atomic<int> Counter{0};
+  return "struct Widget {};\n/// ```cpp\n/// Widget w" +
+         std::to_string(++Counter) + ";\n/// ```\nvoid doc();\n";
+}
+
+std::optional<HighlightingKind> kindAt(llvm::ArrayRef<HighlightingToken> Tokens,
+                                       int Line, int Column) {
+  for (const HighlightingToken &T : Tokens)
+    if (T.R.start.line == Line && T.R.start.character == Column)
+      return T.Kind;
+  return std::nullopt;
+}
+
+TEST(ClangdServerSemanticTokens, SnippetsAreAnalysedAfterTheRequest) {
+  // ClangdServer, the request for the tokens, the analysis that runs after it
+  // and the notification, end to end: the name that the code declares is not
+  // known when the request answers, the analysis finds it, and the client is
+  // told once, for the file, to ask again.
+  MockFS FS;
+  MockCompilationDatabase CDB;
+  CDB.ExtraClangFlags.push_back("-std=c++20");
+  SemanticsRecorder Callbacks;
+  auto Opts = ClangdServer::optsForTest();
+  Opts.SnippetAnalysisPause = std::chrono::milliseconds(0);
+  ClangdServer Server(CDB, FS, Opts, &Callbacks);
+  const std::string File = testPath("doc-snippets-server.cpp");
+  const std::string Code = uniqueSnippetCode();
+  runAddDocument(Server, File, Code);
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  // The publication of the preamble tells as well.
+  const size_t Before = Callbacks.files().size();
+
+  auto First = runSemanticHighlights(Server, File);
+  ASSERT_TRUE(bool(First)) << First.takeError();
+  // The name of the type is looked up, `w` is the code's own.
+  EXPECT_EQ(kindAt(*First, 2, 4), HighlightingKind::Class);
+  EXPECT_EQ(kindAt(*First, 2, 11), std::nullopt);
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  EXPECT_THAT(Callbacks.files(), SizeIs(Before + 1));
+  EXPECT_EQ(Callbacks.files().back(), File);
+
+  auto Second = runSemanticHighlights(Server, File);
+  ASSERT_TRUE(bool(Second)) << Second.takeError();
+  EXPECT_EQ(kindAt(*Second, 2, 11), HighlightingKind::LocalVariable);
+  // Nothing new was found, nobody is told.
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  EXPECT_THAT(Callbacks.files(), SizeIs(Before + 1));
+
+  // An edit elsewhere: the code is analysed again for the new text, finds what
+  // it found before (which the request answers with meanwhile), and nobody is
+  // told.
+  runAddDocument(Server, File, Code + "int unrelated;\n");
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  const size_t AfterEdit = Callbacks.files().size();
+  auto Third = runSemanticHighlights(Server, File);
+  ASSERT_TRUE(bool(Third)) << Third.takeError();
+  EXPECT_EQ(kindAt(*Third, 2, 11), HighlightingKind::LocalVariable);
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  EXPECT_THAT(Callbacks.files(), SizeIs(AfterEdit));
+}
+
+TEST(ClangdServerSemanticTokens, NothingIsReportedForAClosedFile) {
+  MockFS FS;
+  MockCompilationDatabase CDB;
+  CDB.ExtraClangFlags.push_back("-std=c++20");
+  SemanticsRecorder Callbacks;
+  auto Opts = ClangdServer::optsForTest();
+  // The analysis would not start before the file is closed.
+  Opts.SnippetAnalysisPause = std::chrono::minutes(1);
+  ClangdServer Server(CDB, FS, Opts, &Callbacks);
+  const std::string File = testPath("doc-snippets-closed.cpp");
+  runAddDocument(Server, File, uniqueSnippetCode());
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  const size_t Before = Callbacks.files().size();
+
+  ASSERT_TRUE(bool(runSemanticHighlights(Server, File)));
+  Server.removeDocument(File);
+  // The analysis that was waiting is gone: the server is idle at once (it
+  // waits for the pause of a minute otherwise).
+  ASSERT_TRUE(Server.blockUntilIdleForTest(/*TimeoutSeconds=*/10));
+  EXPECT_THAT(Callbacks.files(), SizeIs(Before));
+}
+
+TEST(ClangdServerSemanticTokens, RequestAfterTheFileWasClosed) {
+  // A request that was queued before the file was closed runs after it, and
+  // must not start an analysis for a file that is not open.
+  MockFS FS;
+  MockCompilationDatabase CDB;
+  CDB.ExtraClangFlags.push_back("-std=c++20");
+  SemanticsRecorder Callbacks;
+  auto Opts = ClangdServer::optsForTest();
+  Opts.SnippetAnalysisPause = std::chrono::minutes(1);
+  ClangdServer Server(CDB, FS, Opts, &Callbacks);
+  const std::string File = testPath("doc-snippets-queued.cpp");
+  runAddDocument(Server, File, uniqueSnippetCode());
+  ASSERT_TRUE(Server.blockUntilIdleForTest());
+  const size_t Before = Callbacks.files().size();
+
+  // Holds the worker of the file, so that the request waits behind it.
+  HeldAnalysis Held;
+  auto Hold = Held.analysis();
+  Server.customAction(File, "Hold", [&](llvm::Expected<InputsAndAST> AST) {
+    EXPECT_TRUE(bool(AST));
+    if (!AST)
+      llvm::consumeError(AST.takeError());
+    Hold();
+  });
+  Held.waitUntilRunning();
+  std::promise<bool> Answered;
+  Server.semanticHighlights(
+      File, [&](llvm::Expected<std::vector<HighlightingToken>> Tokens) {
+        const bool Ok = bool(Tokens);
+        if (!Ok)
+          llvm::consumeError(Tokens.takeError());
+        Answered.set_value(Ok);
+      });
+  Server.removeDocument(File);
+  Held.release();
+  auto Future = Answered.get_future();
+  ASSERT_EQ(Future.wait_for(std::chrono::seconds(30)),
+            std::future_status::ready);
+  ASSERT_TRUE(Server.blockUntilIdleForTest(/*TimeoutSeconds=*/10));
+  EXPECT_THAT(Callbacks.files(), SizeIs(Before));
 }
 
 } // namespace

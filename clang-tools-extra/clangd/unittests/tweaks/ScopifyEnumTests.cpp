@@ -110,5 +110,35 @@ E func(E in)
   EXPECT_EQ(apply(Original), Expected);
 }
 
+TEST_F(ScopifyEnumTest, DocCommentLinksAreNotEdited) {
+  // The links in a doc comment ("[V1]") are references to the enumerators for
+  // the user to see, but the scope is not written into a comment (#598).
+  std::string Original = R"cpp(
+/// The values are [V1], [`V2`] and [text][V3]; see also [E].
+enum ^E { V1, V2, V3 };
+E func(E in)
+{
+  E out = V1;
+  if (in == V2)
+    out = V3;
+  return out;
+}
+)cpp";
+  std::string Expected = R"cpp(
+/// The values are [V1], [`V2`] and [text][V3]; see also [E].
+enum class E { V1, V2, V3 };
+E func(E in)
+{
+  E out = E::V1;
+  if (in == E::V2)
+    out = E::V3;
+  return out;
+}
+)cpp";
+  FileName = "Test.cpp";
+  SCOPED_TRACE(Original);
+  EXPECT_EQ(apply(Original), Expected);
+}
+
 } // namespace
 } // namespace clang::clangd

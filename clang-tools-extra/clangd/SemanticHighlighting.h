@@ -172,6 +172,10 @@ public:
   /// first. \p Analysis returns whether it found something new.
   void defer(PathRef File, std::function<bool()> Analysis);
 
+  /// Drops the analysis of \p File that has not started, and does not tell
+  /// about what the one that is running for it finds (the file is closed).
+  void forget(PathRef File);
+
   /// Waits until nothing is waiting or running.
   [[nodiscard]] bool blockUntilIdle(Deadline Timeout);
 
@@ -187,6 +191,9 @@ private:
   std::vector<std::string> Order;
   std::chrono::steady_clock::time_point NotBefore;
   bool Busy = false;
+  /// The file of the analysis that is running, and whether it was forgotten.
+  std::string Running;
+  bool RunningForgotten = false;
   bool Stop = false;
   std::thread Worker;
 };
@@ -203,6 +210,13 @@ std::vector<HighlightingToken>
 getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens,
                          const ParseInputs *Inputs = nullptr,
                          DeferredSnippetAnalyses *Deferred = nullptr);
+
+/// The links in doc comments are looked for in the lines of at most this many
+/// characters (what follows the comment marker). The search takes time linear
+/// in the length of the line, but nobody writes a link in a text of that
+/// length, and a request should not wait for a generated or hostile line of
+/// 200,000 brackets: in a longer line there are no links.
+constexpr size_t MaxDocLinkLineLength = 4096;
 
 /// A link in a doc comment ("[Name]", "[text][Name]") that refers to
 /// declarations, the way it is highlighted. Navigating from or to it follows

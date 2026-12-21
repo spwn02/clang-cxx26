@@ -233,12 +233,13 @@ ClangdServer::ClangdServer(const GlobalCompilationDatabase &CDB,
       DirtyFS(std::make_unique<DraftStoreFS>(TFS, DraftMgr)) {
   if (Opts.AsyncThreadsCount != 0) {
     IndexTasks.emplace();
-    SnippetTasks =
-        std::make_unique<DeferredSnippetAnalyses>([Callbacks](PathRef File) {
+    SnippetTasks = std::make_unique<DeferredSnippetAnalyses>(
+        [Callbacks](PathRef File) {
           // What the tokens of the code in doc comments are is known better.
           if (Callbacks)
             Callbacks->onSemanticsMaybeChanged(File);
-        });
+        },
+        Opts.SnippetAnalysisPause);
   }
   // Pass a callback into `WorkScheduler` to extract symbols from a newly
   // parsed file and rebuild the file index synchronously each time an AST
@@ -453,6 +454,9 @@ ClangdServer::createConfiguredContextProvider(const config::Provider *Provider,
 void ClangdServer::removeDocument(PathRef File) {
   DraftMgr.removeDraft(File);
   WorkScheduler->remove(File);
+  // Nobody wants to know more about the tokens of a closed file.
+  if (SnippetTasks)
+    SnippetTasks->forget(File);
 }
 
 namespace {
@@ -1324,13 +1328,14 @@ void ClangdServer::findImplementations(
 }
 
 void ClangdServer::findReferences(PathRef File, Position Pos, uint32_t Limit,
-                                  bool AddContainer,
+                                  bool AddContainer, bool IncludeDocLinks,
                                   Callback<ReferencesResult> CB) {
-  auto Action = [Pos, Limit, AddContainer, CB = std::move(CB),
+  auto Action = [Pos, Limit, AddContainer, IncludeDocLinks, CB = std::move(CB),
                  this](llvm::Expected<InputsAndAST> InpAST) mutable {
     if (!InpAST)
       return CB(InpAST.takeError());
-    CB(clangd::findReferences(InpAST->AST, Pos, Limit, Index, AddContainer));
+    CB(clangd::findReferences(InpAST->AST, Pos, Limit, Index, AddContainer,
+                              IncludeDocLinks));
   };
 
   WorkScheduler->runWithAST("References", File, std::move(Action));
@@ -1384,15 +1389,19 @@ void ClangdServer::semanticHighlights(
 
   auto Action = [CB = std::move(CB),
                  PublishInactiveRegions = PublishInactiveRegions,
-                 Deferred = SnippetTasks.get()](
-                    llvm::Expected<InputsAndAST> InpAST) mutable {
+                 Deferred = SnippetTasks.get(), File = File.str(),
+                 this](llvm::Expected<InputsAndAST> InpAST) mutable {
     if (!InpAST)
       return CB(InpAST.takeError());
+    // A request that was queued before the file was closed runs after it: the
+    // code in doc comments of a file that is not open is not parsed later.
+    const bool Open = getDraft(File) != nullptr;
     // Include inactive regions in semantic highlighting tokens only if the
     // client doesn't support a dedicated protocol for being informed about
     // them.
     CB(clangd::getSemanticHighlightings(InpAST->AST, !PublishInactiveRegions,
-                                        &InpAST->Inputs, Deferred));
+                                        Open ? &InpAST->Inputs : nullptr,
+                                        Open ? Deferred : nullptr));
   };
   WorkScheduler->runWithAST("SemanticHighlights", File, std::move(Action),
                             Transient);

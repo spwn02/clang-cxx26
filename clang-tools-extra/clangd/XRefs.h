@@ -112,9 +112,15 @@ std::vector<LocatedSymbol> findType(ParsedAST &AST, Position Pos,
 
 /// Returns references of the symbol at a specified \p Pos.
 /// \p Limit limits the number of results returned (0 means no limit).
+/// \p IncludeDocLinks asks for the links in doc comments ("[Name]") that name
+/// the symbol as references too, and lets \p Pos be on one of them. Only the
+/// references that are shown to the user want that: a caller that edits at the
+/// references (a refactoring) must not get a range in a comment, so it is off
+/// by default.
 ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
                                 const SymbolIndex *Index = nullptr,
-                                bool AddContext = false);
+                                bool AddContext = false,
+                                bool IncludeDocLinks = false);
 
 /// Get info about symbols at \p Pos.
 std::vector<SymbolDetails> getSymbolInfo(ParsedAST &AST, Position Pos);

@@ -199,6 +199,12 @@ public:
     /// regions in the document.
     bool PublishInactiveRegions = false;
 
+    /// How long the requests for semantic tokens have to pause before the code
+    /// in doc comments is parsed (to know what its names refer to), which
+    /// costs about as much as parsing the file. See DeferredSnippetAnalyses.
+    std::chrono::milliseconds SnippetAnalysisPause =
+        std::chrono::milliseconds(300);
+
     explicit operator TUScheduler::Options() const;
   };
   // Sensible default options for use in tests.
@@ -329,9 +335,12 @@ public:
   void findType(PathRef File, Position Pos,
                 Callback<std::vector<LocatedSymbol>> CB);
 
-  /// Retrieve locations for symbol references.
+  /// Retrieve locations for symbol references. \p IncludeDocLinks adds the
+  /// links in doc comments that name the symbol, which are for display: leave
+  /// them out when the result is used to edit the references.
   void findReferences(PathRef File, Position Pos, uint32_t Limit,
-                      bool AddContainer, Callback<ReferencesResult> CB);
+                      bool AddContainer, bool IncludeDocLinks,
+                      Callback<ReferencesResult> CB);
 
   /// Run formatting for the \p File with content \p Code.
   /// If \p Rng is non-empty, formats only those regions.

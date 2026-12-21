@@ -1721,45 +1721,82 @@ bool isIdentifier(llvm::StringRef Name) {
                       [](char C) { return llvm::isAlnum(C) || C == '_'; });
 }
 
-/// The index after the code span (backticks, text and as many backticks) at
-/// Text[I], or after its opening backticks if it is not closed.
-size_t skipCodeSpan(llvm::StringRef Text, size_t I) {
-  size_t Open = std::min(Text.find_first_not_of('`', I), Text.size()) - I;
-  for (size_t J = I + Open; J < Text.size();) {
-    J = Text.find('`', J);
-    if (J == llvm::StringRef::npos)
-      break;
-    size_t Close = std::min(Text.find_first_not_of('`', J), Text.size()) - J;
-    if (Close == Open)
-      return J + Close;
-    J += Close;
-  }
-  return I + Open;
-}
+/// The longest name that a link can have (the name, with its scope, and the
+/// backticks around it): a text between brackets that is longer is not looked
+/// at, so that text with many brackets inside brackets stays fast.
+constexpr size_t MaxDocLinkTargetLength = 512;
 
-/// The index of the bracket that closes the one at Text[Open]. Brackets in
-/// code spans and escaped ones do not count.
-size_t findClosingBracket(llvm::StringRef Text, size_t Open) {
-  unsigned Depth = 0;
-  for (size_t I = Open; I < Text.size();) {
-    char C = Text[I];
-    if (C == '\\') {
-      I += 2;
-    } else if (C == '`') {
-      I = skipCodeSpan(Text, I);
-    } else {
+/// The code spans and the brackets of a line of a doc comment, found in one
+/// pass, so that finding the links stays linear in the length of the line: what
+/// a code span or a bracket does is looked up, and not scanned for to the end
+/// of the line. That is quadratic (or worse) for many opening brackets and for
+/// backticks that do not pair.
+class DocLineMarkup {
+public:
+  explicit DocLineMarkup(llvm::StringRef Text) : Text(Text) {
+    // The runs of backticks, by their length: where a code span can end.
+    for (size_t I = 0; I < Text.size();) {
+      if (Text[I] != '`') {
+        ++I;
+        continue;
+      }
+      size_t End = std::min(Text.find_first_not_of('`', I), Text.size());
+      RunsByLength[End - I].push_back(I);
+      I = End;
+    }
+    // The brackets that close one. As in Markdown, brackets in code spans and
+    // escaped ones do not count.
+    llvm::SmallVector<size_t, 16> Open;
+    for (size_t I = 0; I < Text.size();) {
+      const char C = Text[I];
+      if (C == '\\') {
+        I += 2;
+        continue;
+      }
+      if (C == '`') {
+        I = skipCodeSpan(I);
+        continue;
+      }
       if (C == '[')
-        ++Depth;
-      else if (C == ']' && --Depth == 0)
-        return I;
+        Open.push_back(I);
+      else if (C == ']' && !Open.empty())
+        Closing[Open.pop_back_val()] = I;
       ++I;
     }
   }
-  return llvm::StringRef::npos;
-}
+
+  /// The index after the code span (backticks, text and as many backticks) at
+  /// Text[I], or after its opening backticks if it is not closed.
+  size_t skipCodeSpan(size_t I) const {
+    const size_t Open =
+        std::min(Text.find_first_not_of('`', I), Text.size()) - I;
+    auto Runs = RunsByLength.find(Open);
+    if (Runs != RunsByLength.end()) {
+      // The first run of that length after the opening one closes the span.
+      auto Close = llvm::lower_bound(Runs->second, I + Open);
+      if (Close != Runs->second.end())
+        return *Close + Open;
+    }
+    return I + Open;
+  }
+
+  /// The index of the bracket that closes the one at Text[I], or npos.
+  size_t closingBracket(size_t I) const {
+    auto It = Closing.find(I);
+    return It == Closing.end() ? llvm::StringRef::npos : It->second;
+  }
+
+private:
+  const llvm::StringRef Text;
+  llvm::DenseMap<size_t, llvm::SmallVector<size_t, 4>> RunsByLength;
+  llvm::DenseMap<size_t, size_t> Closing;
+};
 
 /// Parses `x`, `` `x` ``, `kind@x`, `x()`, `a::b` and `::a` into L.
 bool parseLinkTarget(llvm::StringRef Target, DocLink &L) {
+  // Not a name, and no work for what encloses many brackets.
+  if (Target.size() > MaxDocLinkTargetLength)
+    return false;
   Target = Target.trim();
   size_t Ticks = Target.size() - Target.ltrim('`').size();
   if (Ticks) {
@@ -1792,10 +1829,18 @@ bool parseLinkTarget(llvm::StringRef Target, DocLink &L) {
 /// Finds the links in the text [Begin, End) of a line of a doc comment. This is
 /// no Markdown parser, but it follows its rules where it matters: no links in
 /// code spans and HTML tags, and not in the definition `[x]: url` of a link or
-/// in `[text](url)` and images.
+/// in `[text](url)` and images. The time it takes is linear in the length of
+/// the line, and a line that is longer than MaxDocLinkLineLength has no links.
 void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
                   llvm::SmallVectorImpl<DocLink> &Links) {
+  if (End - Begin > MaxDocLinkLineLength)
+    return;
   llvm::StringRef Text = Code.slice(Begin, End);
+  const DocLineMarkup Markup(Text);
+  // Where the text of the line starts: `[x]: url` is a definition only there.
+  const size_t Indent = Text.find_first_not_of(" \t\n\v\f\r");
+  // No tag is closed after one that is not (searching again is quadratic).
+  bool NoTagEnds = false;
   for (size_t I = 0; I < Text.size();) {
     const char C = Text[I];
     if (C == '\\') {
@@ -1803,10 +1848,10 @@ void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
       continue;
     }
     if (C == '`') {
-      I = skipCodeSpan(Text, I);
+      I = Markup.skipCodeSpan(I);
       continue;
     }
-    if (C == '<' && I + 1 < Text.size() &&
+    if (C == '<' && !NoTagEnds && I + 1 < Text.size() &&
         (llvm::isAlpha(Text[I + 1]) || Text[I + 1] == '/' ||
          Text[I + 1] == '!')) {
       // An HTML tag or an autolink.
@@ -1815,12 +1860,13 @@ void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
         I = Close + 1;
         continue;
       }
+      NoTagEnds = true;
     }
     if (C != '[' || (I > 0 && Text[I - 1] == '!')) {
       ++I;
       continue;
     }
-    size_t Close = findClosingBracket(Text, I);
+    size_t Close = Markup.closingBracket(I);
     if (Close == llvm::StringRef::npos) {
       ++I;
       continue;
@@ -1830,8 +1876,7 @@ void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
       ++I;
       continue;
     }
-    if (After < Text.size() && Text[After] == ':' &&
-        Text.take_front(I).trim().empty()) {
+    if (After < Text.size() && Text[After] == ':' && Indent >= I) {
       // [x]: the definition of a reference.
       I = After;
       continue;
@@ -1839,7 +1884,7 @@ void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
     llvm::StringRef Target = Text.slice(I + 1, Close);
     if (After < Text.size() && Text[After] == '[') {
       // [text][x]
-      size_t Close2 = findClosingBracket(Text, After);
+      size_t Close2 = Markup.closingBracket(After);
       if (Close2 != llvm::StringRef::npos) {
         llvm::StringRef Ref = Text.slice(After + 1, Close2);
         if (!Ref.trim().empty())
@@ -3159,6 +3204,16 @@ void DeferredSnippetAnalyses::defer(PathRef File,
   CV.notify_all();
 }
 
+void DeferredSnippetAnalyses::forget(PathRef File) {
+  std::lock_guard<std::mutex> Lock(Mu);
+  if (Pending.erase(File))
+    llvm::erase(Order, File);
+  if (Busy && Running == File)
+    RunningForgotten = true;
+  // Something may be waiting for the queue to be empty.
+  CV.notify_all();
+}
+
 bool DeferredSnippetAnalyses::blockUntilIdle(Deadline Timeout) {
   std::unique_lock<std::mutex> Lock(Mu);
   return wait(Lock, CV, Timeout, [&] { return Pending.empty() && !Busy; });
@@ -3182,12 +3237,19 @@ void DeferredSnippetAnalyses::run() {
     std::function<bool()> Analysis = std::move(It->second);
     Pending.erase(It);
     Busy = true;
+    Running = File;
+    RunningForgotten = false;
     Lock.unlock();
     const bool Found = Analysis();
-    if (Found && Changed)
+    Lock.lock();
+    // A file that was closed meanwhile is not told about.
+    const bool Tell = Found && Changed && !RunningForgotten;
+    Lock.unlock();
+    if (Tell)
       Changed(File);
     Lock.lock();
     Busy = false;
+    Running.clear();
     CV.notify_all();
   }
 }

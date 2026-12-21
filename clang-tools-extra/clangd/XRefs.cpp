@@ -1635,7 +1635,8 @@ maybeFindIncludeReferences(ParsedAST &AST, Position Pos,
 } // namespace
 
 ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
-                                const SymbolIndex *Index, bool AddContext) {
+                                const SymbolIndex *Index, bool AddContext,
+                                bool IncludeDocLinks) {
   ReferencesResult Results;
   const SourceManager &SM = AST.getSourceManager();
   auto MainFilePath = AST.tuPath();
@@ -1686,7 +1687,7 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
     std::vector<const NamedDecl *> Decls =
         getDeclAtPosition(AST, *CurLoc, Relations);
     // A link in a doc comment refers to what it names.
-    if (Decls.empty() && !IdentifierAtCursor)
+    if (IncludeDocLinks && Decls.empty() && !IdentifierAtCursor)
       if (auto Link = findDocCommentLinkAt(AST, Pos))
         Decls = std::move(Link->Decls);
     llvm::SmallVector<const NamedDecl *> TargetsInMainFile;
@@ -1771,8 +1772,9 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
         Results.References.push_back(std::move(Result));
       }
     }
-    // The links in doc comments refer to the declarations as well.
-    if (!TargetsInMainFile.empty()) {
+    // The links in doc comments refer to the declarations as well. Not for a
+    // caller that edits at the references: they are not code.
+    if (IncludeDocLinks && !TargetsInMainFile.empty()) {
       llvm::DenseSet<SymbolID> TargetIDs;
       for (const NamedDecl *D : TargetsInMainFile)
         TargetIDs.insert(getSymbolID(D));
