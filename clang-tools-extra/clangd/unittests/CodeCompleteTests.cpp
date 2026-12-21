@@ -4164,6 +4164,54 @@ TEST(CompletionTest, InlineNamespaceWithReExports) {
   EXPECT_THAT(R.Completions, Contains(AllOf(qualifier(""), named("info"))));
 }
 
+// Sema qualifies an enumerator of a scoped enum that is not in scope, and
+// that qualifier is typed into the user's file. The inline namespaces between
+// the user's scope and the enum are not part of it.
+TEST(CompletionTest, QualifierSkipsInlineNamespaces) {
+  auto Results = completions(R"cpp(
+    namespace std {
+    inline namespace __1 {
+    namespace meta {
+    inline namespace __reflection_v2 {
+    enum class punctuator { left_brace, left_paren, right_brace };
+    } // namespace __reflection_v2
+    } // namespace meta
+    } // namespace __1
+    } // namespace std
+    using namespace std::meta;
+    void is(punctuator);
+    void f() { is(left^); }
+  )cpp");
+  CodeCompleteOptions Opts;
+  Opts.EnableSnippets = false;
+  Opts.IncludeIndicator.NoInsert = "";
+  std::vector<std::string> Labels, Inserted;
+  for (const CodeCompletion &C : Results.Completions) {
+    CompletionItem Item = C.render(Opts);
+    EXPECT_EQ(C.RequiredQualifier, "std::meta::punctuator::");
+    Labels.push_back(Item.label);
+    Inserted.push_back(Item.textEdit ? Item.textEdit->newText : "");
+  }
+  EXPECT_THAT(Labels, UnorderedElementsAre("std::meta::punctuator::left_brace",
+                                           "std::meta::punctuator::left_paren"));
+  EXPECT_THAT(Inserted,
+              UnorderedElementsAre("std::meta::punctuator::left_brace",
+                                   "std::meta::punctuator::left_paren"));
+}
+
+TEST(CompletionTest, QualifierOfHiddenNameSkipsInlineNamespaces) {
+  // A name that a closer one hides is offered with the qualifier that finds it.
+  auto Results = completions(R"cpp(
+    namespace N { inline namespace I { int shadowed; } }
+    using namespace N;
+    void f() { int shadowed; shad^ }
+  )cpp");
+  EXPECT_THAT(Results.Completions,
+              Contains(AllOf(named("shadowed"), qualifier("N::"))));
+  EXPECT_THAT(Results.Completions,
+              Not(Contains(AllOf(named("shadowed"), qualifier("N::I::")))));
+}
+
 TEST(CompletionTest, Enums) {
   const char *Header(R"cpp(
     namespace ns {

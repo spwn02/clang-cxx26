@@ -753,6 +753,11 @@ getRequiredQualification(ASTContext &Context, const DeclContext *CurContext,
         CommonAncestor->isFunctionOrMethod())
       continue;
 
+    // An anonymous namespace has no name to spell.
+    if (const auto *Namespace = dyn_cast<NamespaceDecl>(CommonAncestor))
+      if (!Namespace->getIdentifier())
+        continue;
+
     TargetParents.push_back(CommonAncestor);
   }
 
@@ -761,7 +766,12 @@ getRequiredQualification(ASTContext &Context, const DeclContext *CurContext,
     const DeclContext *Parent = TargetParents.pop_back_val();
 
     if (const auto *Namespace = dyn_cast<NamespaceDecl>(Parent)) {
-      if (!Namespace->getIdentifier())
+      // The members of an inline namespace are found through the enclosing
+      // namespace, so a shorter spelling is valid and is the one the user
+      // expects (std::meta::X, not std::__1::meta::__reflection_v2::X). An
+      // inline namespace is only spelled when it is all that is left to
+      // spell, so that a name hidden by a closer one still gets a qualifier.
+      if (Namespace->isInline() && (Result || !TargetParents.empty()))
         continue;
 
       Result = NestedNameSpecifier(Context, Namespace, Result);
