@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "StdLookup.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -1181,7 +1182,7 @@ static QualType getStdTrait(Sema &S, SourceLocation Loc, StringRef Trait,
   // standard library implementation in use.
   LookupResult Result(S, &S.PP.getIdentifierTable().get(Trait), Loc,
                       Sema::LookupOrdinaryName);
-  if (!S.LookupQualifiedName(Result, Std))
+  if (!lookupStdQualifiedName(S, Result, Std))
     return DiagnoseMissing();
   if (Result.isAmbiguous())
     return QualType();
@@ -13031,7 +13032,7 @@ NamespaceDecl *Sema::lookupStdMetaNamespace() {
     if (NamespaceDecl *Std = getStdNamespace()) {
       LookupResult Result(*this, &PP.getIdentifierTable().get("meta"),
                           SourceLocation(), LookupNamespaceName);
-      if (!LookupQualifiedName(Result, Std) ||
+      if (!lookupStdQualifiedName(*this, Result, Std) ||
           !(StdMetaNamespace = Result.getAsSingle<NamespaceDecl>()))
       Result.suppressDiagnostics();
     }
@@ -13160,6 +13161,8 @@ static ClassTemplateDecl *LookupStdClassTemplate(Sema &S, SourceLocation Loc,
 
   LookupResult Result(S, &S.PP.getIdentifierTable().get(ClassName), Loc,
                       Sema::LookupOrdinaryName);
+  // Not lookupStdQualifiedName: std::initializer_list (and std::type_identity)
+  // must be visible, not just reachable (clang/test/Modules/pr60775.cppm).
   if (!S.LookupQualifiedName(Result, S.getStdNamespace()))
     return nullptr;
 

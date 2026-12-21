@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineStmtBuilder.h"
+#include "StdLookup.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -142,7 +143,7 @@ static QualType lookupCoroutineHandleType(Sema &S, QualType PromiseType,
 
   LookupResult Result(S, &S.PP.getIdentifierTable().get("coroutine_handle"),
                       Loc, Sema::LookupOrdinaryName);
-  if (!S.LookupQualifiedName(Result, CoroNamespace)) {
+  if (!lookupStdQualifiedName(S, Result, CoroNamespace)) {
     S.Diag(Loc, diag::err_implied_coroutine_type_not_found)
         << "std::coroutine_handle";
     return QualType();
@@ -1114,7 +1115,7 @@ static Expr *buildStdNoThrowDeclRef(Sema &S, SourceLocation Loc) {
 
   LookupResult Result(S, &S.PP.getIdentifierTable().get("nothrow"), Loc,
                       Sema::LookupOrdinaryName);
-  if (!S.LookupQualifiedName(Result, Std)) {
+  if (!lookupStdQualifiedName(S, Result, Std)) {
     // <coroutine> is not requred to include <new>, so we couldn't omit
     // the check here.
     S.Diag(Loc, diag::err_implicit_coroutine_std_nothrow_type_not_found);
@@ -2085,7 +2086,7 @@ ClassTemplateDecl *Sema::lookupCoroutineTraits(SourceLocation KwLoc,
 
   NamespaceDecl *StdSpace = getStdNamespace();
   LookupResult Result(*this, &TraitIdent, FuncLoc, LookupOrdinaryName);
-  bool Found = StdSpace && LookupQualifiedName(Result, StdSpace);
+  bool Found = StdSpace && lookupStdQualifiedName(*this, Result, StdSpace);
 
   if (!Found) {
     // The goggles, we found nothing!

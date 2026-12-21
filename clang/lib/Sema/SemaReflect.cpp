@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "StdLookup.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
@@ -217,7 +218,7 @@ public:
 
     LookupResult MetaLookup(S, &S.PP.getIdentifierTable().get("meta"),
                             From->getExprLoc(), Sema::LookupNamespaceName);
-    if (!S.LookupQualifiedName(MetaLookup, Std))
+    if (!lookupStdQualifiedName(S, MetaLookup, Std))
       return nullptr;
     auto *Meta = MetaLookup.getAsSingle<NamespaceDecl>();
     if (!Meta)
@@ -226,7 +227,7 @@ public:
     LookupResult FactoryLookup(
         S, &S.PP.getIdentifierTable().get("__make_exception"),
         From->getExprLoc(), Sema::LookupOrdinaryName);
-    if (!S.LookupQualifiedName(FactoryLookup, Meta))
+    if (!lookupStdQualifiedName(S, FactoryLookup, Meta))
       return nullptr;
     auto *Factory = FactoryLookup.getAsSingle<FunctionDecl>();
     if (!Factory)
@@ -1320,7 +1321,7 @@ QualType Sema::getStdMetaTokenSequenceType() {
   LookupResult R(*this, &PP.getIdentifierTable().get("token_sequence"),
                  SourceLocation(), LookupOrdinaryName);
   R.suppressDiagnostics();
-  if (!LookupQualifiedName(R, Meta) || !R.isSingleResult())
+  if (!lookupStdQualifiedName(*this, R, Meta) || !R.isSingleResult())
     return QualType();
   auto *RD = dyn_cast<CXXRecordDecl>(R.getFoundDecl());
   if (!RD || !RD->isCompleteDefinition())
@@ -1464,12 +1465,12 @@ ExprResult Sema::ActOnTokenSequenceInterpolation(Expr *E) {
     LookupResult DR(*this, &PP.getIdentifierTable().get("__detail"),
                     E->getBeginLoc(), LookupNamespaceName);
     DR.suppressDiagnostics();
-    if (LookupQualifiedName(DR, Meta) && !DR.empty())
+    if (lookupStdQualifiedName(*this, DR, Meta) && !DR.empty())
       if (auto *Detail = dyn_cast<NamespaceDecl>(DR.getRepresentativeDecl())) {
         LookupResult R(*this, &PP.getIdentifierTable().get("__tokens_of_range"),
                        E->getBeginLoc(), LookupOrdinaryName);
         R.suppressDiagnostics();
-        if (LookupQualifiedName(R, Detail) && !R.empty()) {
+        if (lookupStdQualifiedName(*this, R, Detail) && !R.empty()) {
           UnresolvedSet<4> Fns;
           for (NamedDecl *D : R)
             Fns.addDecl(D);

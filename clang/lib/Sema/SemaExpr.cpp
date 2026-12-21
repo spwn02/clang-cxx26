@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CheckExprLifetime.h"
+#include "StdLookup.h"
 #include "TreeTransform.h"
 #include "UsedDeclVisitor.h"
 #include "clang/AST/ASTConsumer.h"
@@ -19118,7 +19119,7 @@ RecordDecl *Sema::lookupStdSourceLocationImpl(SourceLocation Loc) {
     LookupResult ResultSL(*this,
                           &PP.getIdentifierTable().get("source_location"), Loc,
                           Sema::LookupOrdinaryName);
-    if (LookupQualifiedName(ResultSL, Std)) {
+    if (lookupStdQualifiedName(*this, ResultSL, Std)) {
       if (auto *SLDecl = ResultSL.getAsSingle<RecordDecl>()) {
         LookupResult ResultImpl(*this, &PP.getIdentifierTable().get("__impl"),
                                 Loc, Sema::LookupOrdinaryName);

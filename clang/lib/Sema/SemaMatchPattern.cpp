@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CheckExprLifetime.h"
+#include "StdLookup.h"
 #include "TreeTransform.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/ExprCXX.h"
@@ -268,17 +269,11 @@ static bool lookupStdTypeTraitMember(Sema &S, LookupResult &TraitMemberLookup,
   // standard library implementation in use.
   LookupResult Result(S, &S.PP.getIdentifierTable().get(Trait), Loc,
                       Sema::LookupOrdinaryName);
-  bool FoundHidden = false;
-  if (!S.LookupQualifiedName(Result, Std)) {
-    // A module that imports 'std' privately makes the trait reachable but not
-    // visible in its consumers, and the specialization it defines is found
-    // through the reachable declaration. Retry allowing hidden declarations.
-    Result.clear();
-    Result.setAllowHidden(true);
-    if (!S.LookupQualifiedName(Result, Std))
-      return DiagnoseMissing();
-    FoundHidden = true;
-  }
+  // A module that imports 'std' privately makes the trait reachable but not
+  // visible in its consumers, and the specialization it defines is found
+  // through the reachable declaration.
+  if (!lookupStdQualifiedName(S, Result, Std))
+    return DiagnoseMissing();
   if (Result.isAmbiguous())
     return true;
 
@@ -290,9 +285,6 @@ static bool lookupStdTypeTraitMember(Sema &S, LookupResult &TraitMemberLookup,
     S.Diag(Found->getLocation(), diag::note_declared_at);
     return true;
   }
-  // Hidden lookup also admits declarations that are not reachable.
-  if (FoundHidden && !S.hasReachableDeclaration(TraitTD))
-    return DiagnoseMissing();
 
   // Build the template-id.
   QualType TraitTy = S.CheckTemplateIdType(
