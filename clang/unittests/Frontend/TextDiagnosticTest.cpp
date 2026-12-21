@@ -10,6 +10,7 @@
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SmallVectorMemoryBuffer.h"
 #include "gtest/gtest.h"
 
@@ -20,7 +21,8 @@ namespace {
 
 /// Prints a diagnostic with the given DiagnosticOptions and the given
 /// SourceLocation and returns the printed diagnostic text.
-static std::string PrintDiag(DiagnosticOptions &Opts, FullSourceLoc Loc) {
+static std::string PrintDiag(DiagnosticOptions &Opts, FullSourceLoc Loc,
+                             ArrayRef<CharSourceRange> Ranges = {}) {
   std::string Out;
   llvm::raw_string_ostream OS(Out);
   clang::LangOptions LangOpts;
@@ -28,7 +30,7 @@ static std::string PrintDiag(DiagnosticOptions &Opts, FullSourceLoc Loc) {
   TextDiagnostic Diag(OS, LangOpts, Opts);
   // Emit a dummy diagnostic that is just 'message'.
   Diag.emitDiagnostic(Loc, DiagnosticsEngine::Level::Warning, "message",
-                      /*Ranges=*/{}, /*FixItHints=*/{});
+                      Ranges, /*FixItHints=*/{});
   return Out;
 }
 
@@ -93,6 +95,44 @@ TEST(TextDiagnostic, ShowLine) {
   DiagOpts.ShowLine = true;
   DiagOpts.ShowColumn = false;
   EXPECT_EQ("main.cpp:1: warning: message\n", PrintDiag(DiagOpts, Loc));
+}
+
+TEST(TextDiagnostic, CharRangeInfo) {
+  FileSystemOptions FSOpts;
+  FileManager FileMgr(FSOpts);
+  DiagnosticOptions DiagEngineOpts;
+  DiagnosticsEngine DiagEngine(DiagnosticIDs::create(), DiagEngineOpts,
+                               new IgnoringDiagConsumer());
+  SourceManager SrcMgr(DiagEngine, FileMgr);
+
+  const llvm::StringRef file_path = "main.cpp";
+  const llvm::StringRef main_file_contents = "some\nsource\ncode\n";
+  const clang::FileEntryRef fe = FileMgr.getVirtualFileRef(
+      file_path,
+      /*Size=*/static_cast<off_t>(main_file_contents.size()),
+      /*ModificationTime=*/0);
+
+  // Null-terminated, so the printer may lex at the end of a range.
+  SrcMgr.overrideFileContents(
+      fe, llvm::MemoryBuffer::getMemBufferCopy(main_file_contents, file_path));
+
+  clang::FileID fid =
+      SrcMgr.createFileID(fe, SourceLocation(), clang::SrcMgr::C_User);
+  SrcMgr.setMainFileID(fid);
+
+  SourceLocation Col2 = SrcMgr.translateLineCol(fid, /*Line=*/1, /*Col=*/2);
+  SourceLocation Col4 = SrcMgr.translateLineCol(fid, /*Line=*/1, /*Col=*/4);
+  FullSourceLoc Loc(Col2, SrcMgr);
+
+  DiagnosticOptions DiagOpts;
+  DiagOpts.ShowSourceRanges = true;
+  DiagOpts.ShowCarets = false;
+  // A char range's end is printed as is: an empty range [1:2, 1:2) and the
+  // range [1:2, 1:4) do not grow by the length of the token at their end.
+  CharSourceRange Ranges[] = {CharSourceRange::getCharRange(Col2, Col2),
+                              CharSourceRange::getCharRange(Col2, Col4)};
+  EXPECT_EQ("main.cpp:1:2:{1:2-1:2}{1:2-1:4}: warning: message\n",
+            PrintDiag(DiagOpts, Loc, Ranges));
 }
 
 } // anonymous namespace

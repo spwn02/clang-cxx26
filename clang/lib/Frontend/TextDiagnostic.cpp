@@ -934,9 +934,9 @@ void TextDiagnostic::emitDiagnosticLoc(FullSourceLoc Loc, PresumedLoc PLoc,
         continue;
 
       // Add in the length of the token, so that we cover multi-char
-      // tokens.
+      // tokens. A char range's end is printed as is.
       unsigned TokSize = 0;
-      if (ERange.isTokenRange())
+      if (R.isTokenRange() && ERange.isTokenRange())
         TokSize = Lexer::MeasureTokenLength(E, SM, LangOpts);
 
       FullSourceLoc BF(B, SM), EF(E, SM);
