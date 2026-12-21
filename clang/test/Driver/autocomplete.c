@@ -110,6 +110,7 @@
 // MRELOCMODELALL-NEXT: static
 // RUN: %clang --autocomplete=-Wma | FileCheck %s -check-prefix=WARNING
 // WARNING: -Wmacro-located-diagnostics
+// WARNING-NEXT: -Wmacro-record
 // WARNING-NEXT: -Wmacro-redefined
 // WARNING-NEXT: -Wmacro-role
 // WARNING-NEXT: -Wmain

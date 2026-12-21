@@ -1248,6 +1248,69 @@ bool Metafunction::Lookup(unsigned ID, const Metafunction *&result) {
   return false;
 }
 
+MacroRecordKind getMacroRecordKind(unsigned DiagID) {
+  switch (DiagID) {
+  case diag::remark_macro_role:
+    return MacroRecordKind::Role;
+  case diag::remark_macro_completion:
+    return MacroRecordKind::Completion;
+  case diag::remark_macro_invocation:
+    return MacroRecordKind::Invocation;
+  case diag::remark_macro_reference:
+    return MacroRecordKind::Reference;
+  case diag::remark_macro_hover:
+    return MacroRecordKind::Hover;
+  case diag::remark_macro_link:
+    return MacroRecordKind::Link;
+  default:
+    return MacroRecordKind::None;
+  }
+}
+
+bool isExpressionMacroRecordDiag(unsigned DiagID) {
+  return getMacroRecordKind(DiagID) != MacroRecordKind::None;
+}
+
+std::optional<CharSourceRange> mapRecordRange(const SourceManager &SM,
+                                              const LangOptions &LangOpts,
+                                              SourceLocation First,
+                                              SourceLocation Last) {
+  if (First.isInvalid() || Last.isInvalid())
+    return std::nullopt;
+  // Peel both ends through macro-argument expansions together, one level at
+  // a time. At each level both must come from one use of one parameter (the
+  // same immediate expansion location). The FileIDs of the argument entries
+  // are not compared: one argument's tokens can span several entries.
+  while (true) {
+    SourceLocation FirstUse, LastUse;
+    bool FirstIsArg =
+        First.isMacroID() && SM.isMacroArgExpansion(First, &FirstUse);
+    bool LastIsArg =
+        Last.isMacroID() && SM.isMacroArgExpansion(Last, &LastUse);
+    if (FirstIsArg != LastIsArg)
+      return std::nullopt;
+    if (!FirstIsArg)
+      break;
+    if (FirstUse != LastUse)
+      return std::nullopt;
+    First = SM.getImmediateSpellingLoc(First);
+    Last = SM.getImmediateSpellingLoc(Last);
+  }
+  // What is left must be written in a file: not in a macro body, not in
+  // scratch space.
+  if (!First.isFileID() || !Last.isFileID() ||
+      SM.isWrittenInScratchSpace(First) || SM.isWrittenInScratchSpace(Last))
+    return std::nullopt;
+  FileID FID = SM.getFileID(First);
+  if (FID != SM.getFileID(Last) ||
+      SM.getFileOffset(Last) < SM.getFileOffset(First))
+    return std::nullopt;
+  SourceLocation End = Lexer::getLocForEndOfToken(Last, 0, SM, LangOpts);
+  if (End.isInvalid())
+    return std::nullopt;
+  return CharSourceRange::getCharRange(First, End);
+}
+
 
 // -----------------------------------------------------------------------------
 // Metafunction helper functions
@@ -3039,7 +3102,8 @@ static size_t utf8PrefixLength(StringRef Text, size_t Limit) {
 
 static void diagnoseMacroCompletionLimit(DiagFn Diagnoser, SourceLocation Loc) {
   PartialDiagnostic &PD = Diagnoser(Loc, diag::remark_macro_completion);
-  PD << 255u << StringRef() << StringRef() << StringRef() << StringRef();
+  PD << 255u << StringRef() << StringRef() << StringRef() << StringRef()
+     << 0u;
 }
 
 static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
@@ -3106,7 +3170,7 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
   PartialDiagnostic &PD =
       Diagnoser(Tok->getLocation(), diag::remark_macro_completion);
   PD << static_cast<unsigned>(Kind) << StringRef(Label) << StringRef(Insert)
-     << StringRef(Detail) << StringRef(Documentation);
+     << StringRef(Detail) << StringRef(Documentation) << 0u;
   if (Truncated)
     diagnoseMacroCompletionLimit(Diagnoser, Tok->getLocation());
   return SetAndSucceed(Result, makeBool(C, true));

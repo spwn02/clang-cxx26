@@ -1113,8 +1113,12 @@ namespace {
     /// the expansion then fails and produces no tokens.
     SmallVector<PartialDiagnosticAt, 4> MacroReportedMessages;
     bool MacroReportedError = false;
-    SmallVector<PartialDiagnosticAt, 4> MacroRoleDiagnostics;
-    SmallVector<PartialDiagnosticAt, 4> MacroCompletionDiagnostics;
+    /// The macro record remarks (roles, completions, invocations, references,
+    /// hovers, links) of the body being evaluated, every kind in arrival
+    /// order, and how many of each kind were buffered (indexed by
+    /// MacroRecordKind).
+    SmallVector<PartialDiagnosticAt, 4> MacroRecordDiagnostics;
+    unsigned MacroRecordCounts[7] = {};
 
     /// The recovery expansion (a token sequence) the macro body being
     /// evaluated last recorded with std::meta::__x::__recover.
@@ -12053,27 +12057,48 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
   };
 
   std::vector<PartialDiagnosticAt> Diagnostics;
-  PartialDiagnostic MacroCompletionOverflowDiagnostic(
+  PartialDiagnostic MacroRecordOverflowDiagnostic(
       diag::remark_macro_completion,
       std::ref(Info.Ctx.getDiagAllocator()));
   bool LocatedDiagnosticMisuse = false;
   auto Diagnoser = [&](SourceLocation Loc,
                            diag::kind DiagID) -> PartialDiagnostic & {
-    const bool IsRole = DiagID == diag::remark_macro_role;
-    const bool IsCompletion = DiagID == diag::remark_macro_completion;
-    if (IsRole || IsCompletion || DiagID == diag::err_macro_located_error ||
+    const MacroRecordKind RecordKind = getMacroRecordKind(DiagID);
+    const bool IsRecord = RecordKind != MacroRecordKind::None;
+    if (IsRecord || DiagID == diag::err_macro_located_error ||
         DiagID == diag::warn_macro_located_warning ||
         DiagID == diag::note_macro_located_note) {
       if (Info.EvaluatingMacroBody) {
         if (!Info.checkingPotentialConstantExpression() &&
             Info.SpeculativeEvaluationDepth == 0) {
-          if (IsCompletion && Info.MacroCompletionDiagnostics.size() >= 129) {
-            MacroCompletionOverflowDiagnostic.Reset(DiagID);
-            return MacroCompletionOverflowDiagnostic;
+          if (IsRecord) {
+            // Each kind keeps at most its cap plus one record, so Sema can
+            // tell that records were dropped. Roles are not capped.
+            unsigned Limit = ~0u;
+            switch (RecordKind) {
+            case MacroRecordKind::Completion:
+              Limit = 129;
+              break;
+            case MacroRecordKind::Reference:
+            case MacroRecordKind::Link:
+              Limit = 4097;
+              break;
+            case MacroRecordKind::Hover:
+              Limit = 1025;
+              break;
+            default:
+              break;
+            }
+            unsigned &Count =
+                Info.MacroRecordCounts[static_cast<unsigned>(RecordKind)];
+            if (Count >= Limit) {
+              MacroRecordOverflowDiagnostic.Reset(DiagID);
+              return MacroRecordOverflowDiagnostic;
+            }
+            ++Count;
           }
-          auto &Buffer = IsRole         ? Info.MacroRoleDiagnostics
-                         : IsCompletion ? Info.MacroCompletionDiagnostics
-                                        : Info.MacroLocatedDiagnostics;
+          auto &Buffer = IsRecord ? Info.MacroRecordDiagnostics
+                                  : Info.MacroLocatedDiagnostics;
           auto &D = Buffer.emplace_back(
               std::piecewise_construct, std::make_tuple(Loc),
               std::make_tuple(DiagID,
@@ -28158,11 +28183,8 @@ bool Expr::EvaluateMacroBody(const FunctionDecl *Macro,
   auto FlushMacroLocatedDiagnostics = llvm::make_scope_exit([&] {
     Diags.append(std::make_move_iterator(Info.MacroLocatedDiagnostics.begin()),
                  std::make_move_iterator(Info.MacroLocatedDiagnostics.end()));
-    Diags.append(std::make_move_iterator(Info.MacroRoleDiagnostics.begin()),
-                 std::make_move_iterator(Info.MacroRoleDiagnostics.end()));
-    Diags.append(
-        std::make_move_iterator(Info.MacroCompletionDiagnostics.begin()),
-        std::make_move_iterator(Info.MacroCompletionDiagnostics.end()));
+    Diags.append(std::make_move_iterator(Info.MacroRecordDiagnostics.begin()),
+                 std::make_move_iterator(Info.MacroRecordDiagnostics.end()));
   });
   Info.InConstantContext = true;
   Info.EvaluatingMacroBody = true;

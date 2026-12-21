@@ -74,4 +74,4 @@ void completion_site() { complete!(hx_); }
 // FIXIT: fix-it:"{{.*}}expression-macro-computed-strings.cpp":{50:{{[0-9]+}}-50:{{[0-9]+}}}:"computed_replacement"
 // FIXIT: fix-it:"{{.*}}expression-macro-computed-strings.cpp":{58:{{[0-9]+}}-58:{{[0-9]+}}}:"computed_insertion"
 // DIAG: {{.*}}expression-macro-computed-strings.cpp:21:22: error: heap computed message
-// COMPLETE: remark: macro completion kind=2 label=hx_computed insert=insert detail=detail documentation=documentation
+// COMPLETE: remark: macro completion kind=2 label=hx_computed insert=insert detail=detail documentation=documentation snippet=0 [-Rmacro-role]

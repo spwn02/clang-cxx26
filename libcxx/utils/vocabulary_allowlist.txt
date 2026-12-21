@@ -42,6 +42,7 @@ extension-name std::meta::__x::__completion_kind
 extension-name std::meta::__x::__complete
 extension-option -Wmacro-located-diagnostics
 extension-option -Rmacro-role
+extension-option -Rmacro-record
 
 # C++29 additions on the cxx29 line, newer than the n5050 draft the release gate reads (each is the C++29
 # prototype of a paper; the cxx26 line has none of them).

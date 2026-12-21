@@ -1822,3 +1822,4 @@ def ReflexingParse : DiagGroup<"reflexing-parse">;
 
 def MacroLocatedDiagnostics : DiagGroup<"macro-located-diagnostics">;
 def MacroRole : DiagGroup<"macro-role">;
+def MacroRecord : DiagGroup<"macro-record">;

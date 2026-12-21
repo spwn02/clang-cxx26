@@ -1420,12 +1420,13 @@ public:
       IgnoreDiagnostics::HandleDiagnostic(Level, Info);
       return;
     }
-    if (!Candidates || !Info.hasSourceManager() || Info.getNumArgs() != 5 ||
+    if (!Candidates || !Info.hasSourceManager() || Info.getNumArgs() != 6 ||
         Info.getArgKind(0) != DiagnosticsEngine::ak_uint ||
         Info.getArgKind(1) != DiagnosticsEngine::ak_std_string ||
         Info.getArgKind(2) != DiagnosticsEngine::ak_std_string ||
         Info.getArgKind(3) != DiagnosticsEngine::ak_std_string ||
-        Info.getArgKind(4) != DiagnosticsEngine::ak_std_string)
+        Info.getArgKind(4) != DiagnosticsEngine::ak_std_string ||
+        Info.getArgKind(5) != DiagnosticsEngine::ak_uint)
       return;
 
     const SourceManager &SM = Info.getSourceManager();
@@ -1457,6 +1458,8 @@ public:
     std::string Insert = Info.getArgStdStr(2);
     std::string Detail = Info.getArgStdStr(3);
     std::string Documentation = Info.getArgStdStr(4);
+    // Whether the insert text is a snippet; not used yet.
+    [[maybe_unused]] bool Snippet = Info.getArgUInt(5) != 0;
     if (Kind > 7) {
       if (LimitHit)
         *LimitHit = true;

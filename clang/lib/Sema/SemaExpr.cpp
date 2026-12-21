@@ -32,6 +32,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/MangleNumberingContext.h"
+#include "clang/AST/Metafunction.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypeLoc.h"
@@ -8520,8 +8521,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       // evaluation record once and do not add a generic call-site cascade.
       for (const PartialDiagnosticAt &PD : Notes) {
         diag::kind ID = PD.second.getDiagID();
-        if (ID == diag::remark_macro_role ||
-            ID == diag::remark_macro_completion)
+        if (getMacroRecordKind(ID) != MacroRecordKind::None)
           continue;
         bool IsLocated = ID == diag::err_macro_located_error ||
                          ID == diag::warn_macro_located_warning ||
@@ -8536,7 +8536,8 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       // diagnostics. Completion candidates of a failed expansion are not.
       if (Result.isTokenSequence())
         for (const PartialDiagnosticAt &PD : Notes)
-          if (PD.second.getDiagID() == diag::remark_macro_role)
+          if (getMacroRecordKind(PD.second.getDiagID()) ==
+              MacroRecordKind::Role)
             Diag(PD.first, PD.second) << MacroRoleExpansionID;
       // A recovery expansion the body recorded stands in for the failed one,
       // for a caller that can use it. The program stays ill-formed: the
@@ -8559,8 +8560,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
                              : diag::err_macro_evaluation_failed)
         << Macro;
     for (const PartialDiagnosticAt &PD : Notes) {
-      if (PD.second.getDiagID() == diag::remark_macro_role ||
-          PD.second.getDiagID() == diag::remark_macro_completion)
+      if (getMacroRecordKind(PD.second.getDiagID()) != MacroRecordKind::None)
         continue;
       Diag(PD.first, PD.second);
     }
@@ -8580,12 +8580,13 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
   // Keep role remarks after every located warning/note pair. Remark diagnostics
   // are ignored by default, and must not interrupt the warning/note parentage.
   for (const PartialDiagnosticAt &PD : Notes)
-    if (PD.second.getDiagID() == diag::remark_macro_role)
+    if (getMacroRecordKind(PD.second.getDiagID()) == MacroRecordKind::Role)
       Diag(PD.first, PD.second) << MacroRoleExpansionID;
   unsigned MacroCompletionCount = 0;
   bool MacroCompletionOverflow = false;
   for (const PartialDiagnosticAt &PD : Notes)
-    if (PD.second.getDiagID() == diag::remark_macro_completion) {
+    if (getMacroRecordKind(PD.second.getDiagID()) ==
+        MacroRecordKind::Completion) {
       if (MacroCompletionCount++ < 128)
         Diag(PD.first, PD.second);
       else
@@ -8593,7 +8594,8 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     }
   if (MacroCompletionOverflow)
     Diag(LParenLoc, diag::remark_macro_completion)
-        << 255u << StringRef() << StringRef() << StringRef() << StringRef();
+        << 255u << StringRef() << StringRef() << StringRef() << StringRef()
+        << 0u;
   Expansion = Result.getTokenSequence();
   return false;
 }

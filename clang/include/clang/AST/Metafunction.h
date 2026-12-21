@@ -20,7 +20,9 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MetaActions.h"
 #include "clang/AST/Type.h"
+#include "clang/Basic/SourceLocation.h"
 #include <functional>
+#include <optional>
 
 
 namespace clang {
@@ -126,6 +128,43 @@ public:
   // Returns true in the case of error (i.e., no such metafunction exists).
   static bool Lookup(unsigned ID, const Metafunction *&result);
 };
+
+/// The kinds of macro record remark an expression-macro expansion carries
+/// (-Rmacro-role and -Rmacro-record): private transport from the evaluator
+/// through Sema to tools.
+enum class MacroRecordKind {
+  None,
+  Role,
+  Completion,
+  Invocation,
+  Reference,
+  Hover,
+  Link
+};
+
+/// The record kind of a diagnostic ID; None for every other ID.
+MacroRecordKind getMacroRecordKind(unsigned DiagID);
+
+/// True for every macro record remark: role, completion, invocation,
+/// reference, hover, link. clangd swallows these; the evaluator buffers them.
+bool isExpressionMacroRecordDiag(unsigned DiagID);
+
+/// Maps the tokens First..Last to one character range in one file:
+/// [begin of First, end of Last). Each end is peeled through
+/// macro-argument expansions level by level (getImmediateSpellingLoc while
+/// isMacroArgExpansion). At every level both ends must be macro-argument
+/// expansions with the same immediate expansion location (one use of one
+/// parameter), or both file locations; the FileID of the macro-argument
+/// SLocEntry is not compared, because updateConsecutiveMacroArgTokens
+/// splits one argument's tokens into several entries (a gap over 50 bytes).
+/// After peeling, both ends must be in the same FileID. Returns
+/// std::nullopt for an invalid, scratch-space or macro-body location, for
+/// ends in different files or arguments, and when Last begins before First.
+/// The end is Lexer::getLocForEndOfToken of Last.
+std::optional<CharSourceRange> mapRecordRange(const SourceManager &SM,
+                                              const LangOptions &LangOpts,
+                                              SourceLocation First,
+                                              SourceLocation Last);
 
 } // namespace clang
 
