@@ -5483,6 +5483,20 @@ bool RecordDecl::isConstevalOnly() const {
   if (hasExternalLexicalStorage() && !hasLoadedFieldsFromExternalStorage())
     return false;
 
+  // The flags above are cleared when the load of the declarations of a record
+  // from a PCH or module starts (of all of them, or of its fields only by
+  // LoadFieldsFromExternalStorage), but the declarations are chained into the
+  // record only once all of them have been read. Reading one of them can ask
+  // this question about this very record (a member that mentions the type of
+  // the record creates a type node, which asks), and then the record is
+  // complete and has no fields yet. That empty answer is not final, and
+  // caching it would make the record never consteval-only again, for instance
+  // std::meta::token_sequence, whose only member is the hidden consteval-only
+  // one. A class that has been loaded has at least the injected-class-name
+  // among its members.
+  if (isFromASTFile() && noload_decls_begin() == noload_decls_end())
+    return false;
+
   // Guard against a pointer/reference cycle between two record types (e.g.
   // `struct A { B *b; }; struct B { A *a; };`) by caching a provisional
   // false before recursing, so re-entrant queries for this same record
