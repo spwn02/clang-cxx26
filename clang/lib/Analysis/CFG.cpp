@@ -493,6 +493,17 @@ reverse_children::reverse_children(Stmt *S, ASTContext &Ctx) {
 
 namespace {
 
+/// A variable that an arm of a match initializes once its pattern matched.
+struct MatchPatternDecl {
+  VarDecl *Decl;
+  /// Whether the initializer is evaluated. The result of an alternative or of
+  /// a cast is not: it is only valid where the test that selects it succeeded,
+  /// the test is not modeled, and evaluating it where it failed would use a
+  /// value that does not exist (a pointer from a failed cast, an alternative
+  /// that is not active). The variable then holds an unknown value.
+  bool EvaluateInit;
+};
+
 /// CFGBuilder - This class implements CFG construction from an AST.
 ///   The builder is stateful: an instance of the builder should be used to only
 ///   construct a single CFG.
@@ -573,6 +584,13 @@ class CFGBuilder {
   /// initialization loop): their source expressions are visited by the owner.
   llvm::SmallPtrSet<const OpaqueValueExpr *, 8> OwnerBoundValues;
 
+  // The statements of the declarations that the arms of a match initialize,
+  // and the number of the arms that needed a marker (addMatchPatternDecls).
+  llvm::SmallPtrSet<const Stmt *, 32> MatchPatternStmts;
+  unsigned NumMatchArmMarkers = 0;
+  // The declarations of the variables whose initializers are not evaluated.
+  llvm::SmallPtrSet<const DeclStmt *, 8> UnevaluatedInitDeclStmts;
+
   // Caches boolean evaluations of expressions to avoid multiple re-evaluations
   // during construction of branches for chained logical operators.
   using CachedBoolEvalsTy = llvm::DenseMap<Expr *, TryResult>;
@@ -603,6 +621,8 @@ private:
                                      AddStmtChoice asc);
   CFGBlock *VisitMatchTestExpr(MatchTestExpr *E, AddStmtChoice asc);
   DeclStmt *makeHoldingVarDeclStmt(VarDecl *HoldingVar);
+  CFGBlock *addMatchPatternDecls(ArrayRef<MatchPatternDecl> Decls,
+                                 CFGBlock *Success);
   std::pair<CFGBlock *, CFGBlock *> VisitMatchTestExpr(MatchTestExpr *E,
                                                        Stmt *Term,
                                                        CFGBlock *TrueBlock,
@@ -3121,14 +3141,40 @@ CFGBlock *CFGBuilder::VisitConditionalOperator(AbstractConditionalOperator *C,
   return addStmt(condExpr);
 }
 
-static SmallVector<VarDecl *, 4>
+/// Collect the variables an arm initializes when its pattern matched, in the
+/// order of their initialization: the variables of the projections that the
+/// pattern's variables are initialized from (the decomposition declaration
+/// whose bindings the sub-patterns read, the projected variable of an
+/// alternative or a cast), then the variables the pattern declares. A
+/// projection is shared by every pattern that projects the same subject, so a
+/// variable is reported once; a projection that no variable reads is not
+/// reported, because nothing in the arm uses it.
+static SmallVector<MatchPatternDecl, 8>
 collectMatchPatternDecls(MatchPattern *Pattern,
                          MatchPatternInstantiation *Instantiation) {
-  SmallVector<VarDecl *, 4> Decls;
+  SmallVector<MatchPatternDecl, 4> Projections;
+  SmallVector<VarDecl *, 4> Declared;
+  llvm::SmallPtrSet<const VarDecl *, 8> Seen;
+  auto AddProjection = [&](VarDecl *D, bool EvaluateInit) {
+    if (D && Seen.insert(D).second)
+      Projections.push_back({D, EvaluateInit});
+  };
   auto Collect = [&](MatchPattern *P, auto &Recurse) -> void {
+    if (Instantiation)
+      if (const MatchPatternInfo *Info = Instantiation->find(P);
+          Info && Info->Projection) {
+        AddProjection(Info->Projection->getProjectedVar(),
+                      /*EvaluateInit=*/false);
+        AddProjection(Info->Projection->getDecomposedDecl(),
+                      /*EvaluateInit=*/true);
+      }
     if (auto *Declaration = dyn_cast<DeclarationPattern>(P))
-      Decls.push_back(Declaration->getDeclaration());
-    if (auto *Decomposition = dyn_cast<DecompositionPattern>(P)) {
+      Declared.push_back(Declaration->getDeclaration());
+    if (auto *Alternative = dyn_cast<AlternativePattern>(P))
+      if (MatchPattern *Selector = Alternative->getSelector())
+        Recurse(Selector, Recurse);
+    if (auto *Decomposition = dyn_cast<DecompositionPattern>(P);
+        Decomposition && Instantiation) {
       for (MatchPattern *Child :
            Instantiation->getDecompositionPatterns(Decomposition))
         Recurse(Child, Recurse);
@@ -3138,6 +3184,54 @@ collectMatchPatternDecls(MatchPattern *Pattern,
     }
   };
   Collect(Pattern, Collect);
+
+  // Keep the projection variables that the declared variables read, directly
+  // or through the initializer of another projection variable that is
+  // evaluated.
+  llvm::SmallPtrSet<const VarDecl *, 8> Needed;
+  llvm::SmallPtrSet<const VarDecl *, 8> Unevaluated;
+  for (const MatchPatternDecl &D : Projections)
+    if (!D.EvaluateInit)
+      Unevaluated.insert(D.Decl);
+  SmallVector<const VarDecl *, 8> Pending(Declared.begin(), Declared.end());
+  auto NoteReferences = [&](const Stmt *S, auto &Recurse) -> void {
+    if (!S)
+      return;
+    if (const auto *Reference = dyn_cast<DeclRefExpr>(S)) {
+      const ValueDecl *D = Reference->getDecl();
+      if (const auto *Binding = dyn_cast<BindingDecl>(D)) {
+        if (const auto *Decomposed =
+                dyn_cast_if_present<VarDecl>(Binding->getDecomposedDecl()))
+          if (Needed.insert(Decomposed).second)
+            Pending.push_back(Decomposed);
+        D = Binding->getHoldingVar();
+      }
+      if (const auto *Variable = dyn_cast_if_present<VarDecl>(D))
+        if (Needed.insert(Variable).second)
+          Pending.push_back(Variable);
+    }
+    for (const Stmt *Child : S->children())
+      Recurse(Child, Recurse);
+  };
+  while (!Pending.empty()) {
+    const VarDecl *D = Pending.pop_back_val();
+    if (Unevaluated.contains(D))
+      continue;
+    NoteReferences(D->getInit(), NoteReferences);
+    if (const auto *Decomposition = dyn_cast<DecompositionDecl>(D))
+      for (const BindingDecl *Binding : Decomposition->all_bindings())
+        NoteReferences(Binding->getBinding(), NoteReferences);
+  }
+
+  SmallVector<MatchPatternDecl, 8> Decls;
+  for (const MatchPatternDecl &D : Projections)
+    if (Needed.contains(D.Decl))
+      Decls.push_back(D);
+  for (VarDecl *D : Declared)
+    if (llvm::none_of(Decls, [&](const MatchPatternDecl &Existing) {
+          return Existing.Decl == D;
+        }))
+      Decls.push_back({D, /*EvaluateInit=*/true});
   return Decls;
 }
 
@@ -3265,6 +3359,90 @@ std::pair<CFGBlock *, CFGBlock *> CFGBuilder::VisitCaseConditionChain(
   return {EntryBlock ? EntryBlock : ExitBlock, ExitBlock};
 }
 
+/// Declare, in the order given, the variables that an arm of a match
+/// initializes where its pattern matched, and continue with \p Success.
+///
+/// The arms of a match share AST: the elements of a decomposition are read
+/// through the same expressions in every arm that binds them. The static
+/// analyzer merges two paths that reach the same statement in the same state,
+/// and then follows only one of them, so an arm whose first statements an
+/// earlier arm already contains would never be explored. Such an arm declares
+/// a variable that holds the number of the arm first and reads it after the
+/// declarations: the paths of different arms differ in its value for as long as
+/// the shared statements are evaluated.
+CFGBlock *CFGBuilder::addMatchPatternDecls(ArrayRef<MatchPatternDecl> Decls,
+                                           CFGBlock *Success) {
+  Succ = Success;
+  CFGBlock *Entry = Success;
+  if (Decls.empty())
+    return Entry;
+
+  llvm::SmallPtrSet<const Stmt *, 32> ArmStmts;
+  bool SharesStmts = false;
+  auto NoteStmts = [&](const Stmt *S, auto &Recurse) -> void {
+    if (!S)
+      return;
+    SharesStmts |= MatchPatternStmts.contains(S);
+    ArmStmts.insert(S);
+    for (const Stmt *Child : S->children())
+      Recurse(Child, Recurse);
+  };
+  for (const MatchPatternDecl &PD : Decls) {
+    VarDecl *D = PD.Decl;
+    if (!PD.EvaluateInit)
+      continue;
+    NoteStmts(D->getInit(), NoteStmts);
+    if (auto *Decomposition = dyn_cast<DecompositionDecl>(D))
+      for (BindingDecl *Binding : Decomposition->all_bindings())
+        if (VarDecl *HoldingVar = Binding->getHoldingVar())
+          NoteStmts(HoldingVar->getInit(), NoteStmts);
+  }
+  MatchPatternStmts.insert(ArmStmts.begin(), ArmStmts.end());
+
+  VarDecl *Marker = nullptr;
+  SourceLocation Loc = Decls.front().Decl->getBeginLoc();
+  if (SharesStmts) {
+    QualType IntTy = Context->IntTy;
+    Marker = VarDecl::Create(
+        *Context, Decls.front().Decl->getDeclContext(), Loc, Loc,
+        /*Id=*/nullptr, IntTy, Context->getTrivialTypeSourceInfo(IntTy, Loc),
+        SC_None);
+    Marker->setImplicit();
+    Marker->setInit(IntegerLiteral::Create(
+        *Context, llvm::APInt(Context->getIntWidth(IntTy), ++NumMatchArmMarkers),
+        IntTy, Loc));
+    auto *Use = DeclRefExpr::Create(
+        *Context, NestedNameSpecifierLoc(), SourceLocation(), Marker,
+        /*RefersToEnclosingVariableOrCapture=*/false, Loc, IntTy, VK_LValue);
+    Block = nullptr;
+    if (CFGBlock *B = addStmt(Use))
+      Entry = B;
+    Succ = Entry;
+  }
+
+  for (const MatchPatternDecl &PD : llvm::reverse(Decls)) {
+    VarDecl *D = PD.Decl;
+    DeclStmt *DS = new (Context)
+        DeclStmt(DeclGroupRef(D), D->getBeginLoc(), D->getEndLoc());
+    if (!PD.EvaluateInit)
+      UnevaluatedInitDeclStmts.insert(DS);
+    Block = nullptr;
+    if (CFGBlock *B = addStmt(DS))
+      Entry = B;
+    Succ = Entry;
+  }
+
+  if (Marker) {
+    DeclStmt *DS = new (Context)
+        DeclStmt(DeclGroupRef(Marker), Loc, Loc);
+    Block = nullptr;
+    if (CFGBlock *B = addStmt(DS))
+      Entry = B;
+    Succ = Entry;
+  }
+  return Entry;
+}
+
 DeclStmt *CFGBuilder::makeHoldingVarDeclStmt(VarDecl *HoldingVar) {
   // The variable that holds the subject of a match is declared before the
   // patterns are tested; the declaration evaluates the subject.
@@ -3316,17 +3494,8 @@ std::pair<CFGBlock *, CFGBlock *> CFGBuilder::VisitMatchTestExpr(
       SuccessBlock = Block;
     }
 
-    Succ = SuccessBlock;
-    CFGBlock *PatternBodyBlock = SuccessBlock;
-    SmallVector<VarDecl *, 4> PatternDecls =
-        collectMatchPatternDecls(Pattern, PatternInstantiation);
-    for (VarDecl *D : llvm::reverse(PatternDecls)) {
-      DeclStmt *DS = new (Context)
-          DeclStmt(DeclGroupRef(D), D->getBeginLoc(), D->getEndLoc());
-      Block = nullptr;
-      PatternBodyBlock = addStmt(DS);
-      Succ = PatternBodyBlock;
-    }
+    CFGBlock *PatternBodyBlock = addMatchPatternDecls(
+        collectMatchPatternDecls(Pattern, PatternInstantiation), SuccessBlock);
 
     CFGBlock *PatternBlock = createBlock(false);
     PatternBlock->setTerminator(Term ? Term : E);
@@ -3457,17 +3626,9 @@ CFGBlock *CFGBuilder::VisitMatchSelectExpr(MatchSelectExpr *E,
       CaseBodyBlock = Block;
     }
 
-    Succ = CaseBodyBlock;
-    CFGBlock *PatternBodyBlock = CaseBodyBlock;
-    SmallVector<VarDecl *, 4> PatternDecls =
-        collectMatchPatternDecls(Case.Pattern, Case.PatternInstantiation);
-    for (VarDecl *D : llvm::reverse(PatternDecls)) {
-      DeclStmt *DS = new (Context)
-          DeclStmt(DeclGroupRef(D), D->getBeginLoc(), D->getEndLoc());
-      Block = nullptr;
-      PatternBodyBlock = addStmt(DS);
-      Succ = PatternBodyBlock;
-    }
+    CFGBlock *PatternBodyBlock = addMatchPatternDecls(
+        collectMatchPatternDecls(Case.Pattern, Case.PatternInstantiation),
+        CaseBodyBlock);
 
     Block = createBlock(false);
     Block->setTerminator(E);
@@ -3582,7 +3743,7 @@ CFGBlock *CFGBuilder::VisitDeclSubExpr(DeclStmt *DS) {
 
   // Destructors of temporaries in initialization expression should be called
   // after initialization finishes.
-  Expr *Init = VD->getInit();
+  Expr *Init = UnevaluatedInitDeclStmts.contains(DS) ? nullptr : VD->getInit();
   if (Init) {
     HasTemporaries = isa<ExprWithCleanups>(Init);
 

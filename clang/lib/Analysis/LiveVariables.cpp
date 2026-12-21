@@ -36,6 +36,8 @@ public:
   llvm::DenseMap<const CFGBlock *, LiveVariables::LivenessValues> blocksEndToLiveness;
   llvm::DenseMap<const CFGBlock *, LiveVariables::LivenessValues> blocksBeginToLiveness;
   llvm::DenseMap<const Stmt *, LiveVariables::LivenessValues> stmtsToLiveness;
+  /// The statements that the CFG holds more than once.
+  llvm::DenseSet<const Stmt *> repeatedStmts;
   llvm::DenseSet<const DeclRefExpr *> inAssignment;
   const bool killAtAssign;
 
@@ -534,7 +536,17 @@ LiveVariablesImpl::runOnBlock(const CFGBlock *block,
 
     const Stmt *S = elem.castAs<CFGStmt>().getStmt();
     TF.Visit(const_cast<Stmt*>(S));
-    stmtsToLiveness[S] = val;
+    if (repeatedStmts.contains(S)) {
+      // The liveness of a statement that occurs in several blocks is what is
+      // live at any of its occurrences: the analyzer asks about the statement,
+      // not about one of its places, and a variable that is dead after one
+      // occurrence but read after another must not be dropped at the first.
+      auto [It, Inserted] = stmtsToLiveness.try_emplace(S, val);
+      if (!Inserted)
+        It->second = merge(It->second, val);
+    } else {
+      stmtsToLiveness[S] = val;
+    }
   }
   return val;
 }
@@ -565,6 +577,15 @@ LiveVariables::computeLiveness(AnalysisDeclContext &AC, bool killAtAssign) {
     return nullptr;
 
   LiveVariablesImpl *LV = new LiveVariablesImpl(AC, killAtAssign);
+
+  // The arms of a match share the expressions that read the elements of a
+  // decomposition, so a statement can occur in more than one block.
+  llvm::DenseSet<const Stmt *> SeenStmts;
+  for (const CFGBlock *B : *cfg)
+    for (const CFGElement &Elem : *B)
+      if (std::optional<CFGStmt> CS = Elem.getAs<CFGStmt>())
+        if (!SeenStmts.insert(CS->getStmt()).second)
+          LV->repeatedStmts.insert(CS->getStmt());
 
   // Construct the dataflow worklist.  Enqueue the exit block as the
   // start of the analysis.

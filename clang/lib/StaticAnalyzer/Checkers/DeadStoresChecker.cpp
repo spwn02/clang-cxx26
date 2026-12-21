@@ -376,6 +376,12 @@ public:
         if (!V)
           continue;
 
+        // A variable the compiler declares (the one that holds the subject of
+        // a match, for one) is not the user's: an initialization nothing
+        // reads is not a mistake in the program.
+        if (V->isImplicit())
+          continue;
+
         if (V->hasLocalStorage()) {
           // Reference types confuse the dead stores checker.  Skip them
           // for now.
