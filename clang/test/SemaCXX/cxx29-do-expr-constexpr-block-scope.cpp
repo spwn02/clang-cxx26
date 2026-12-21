@@ -342,3 +342,67 @@ void still_rejected() {
                                                // expected-note {{binding reference variable 't' here}} \
                                                // expected-note {{temporary created here}}
 }
+
+// ---- a hoisted declaration does not outlive the initializer ----------------
+//
+// `do [k = 5]` declares `k` for the whole full-expression the do expression is
+// part of, not for its body, so it is gone once the initializer has been
+// evaluated and a constexpr variable cannot keep its address. At namespace
+// scope that was always rejected; at block scope the address was accepted and
+// every later use of it crashed.
+
+int address_of_a_hoisted_variable() {
+  constexpr const int *p = // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                           // expected-note {{pointer to 'k' is not a constant expression}}
+      do [k = 5] { do_return &k; }; // expected-warning {{temporary whose address is used as value of local variable 'p' will be destroyed at the end of the full-expression}} \
+                                    // expected-note {{declared here}}
+  return *p;
+}
+
+void address_of_a_hoisted_variable_in_a_static_assert() {
+  constexpr const int *p = // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                           // expected-note {{pointer to 'k' is not a constant expression}}
+      do [k = 5] { do_return &k; }; // expected-warning {{temporary whose address is used as value of local variable 'p' will be destroyed at the end of the full-expression}} \
+                                    // expected-note {{declared here}}
+  static_assert(*p == 5); // expected-error {{static assertion expression is not an integral constant expression}} \
+                          // expected-note {{initializer of 'p' is not a constant expression}} \
+                          // expected-note@-4 {{declared here}}
+}
+
+void address_of_a_hoisted_class_object() {
+  constexpr const R *p = // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                         // expected-note {{pointer to 'k' is not a constant expression}}
+      do [k = R(5)] { do_return &k; }; // expected-warning {{temporary whose address is used as value of local variable 'p' will be destroyed at the end of the full-expression}} \
+                                       // expected-note {{declared here}}
+  static_assert(p->v == 5); // expected-error {{static assertion expression is not an integral constant expression}} \
+                            // expected-note {{initializer of 'p' is not a constant expression}} \
+                            // expected-note@-4 {{declared here}}
+}
+
+void reference_to_a_hoisted_variable() {
+  constexpr const int &r = // expected-error {{constexpr variable 'r' must be initialized by a constant expression}} \
+                           // expected-note {{reference to 'k' is not a constant expression}}
+      do [k = 5] -> const int & { do_return k; }; // expected-warning {{temporary bound to local reference 'r' will be destroyed at the end of the full-expression}} \
+                                                  // expected-note {{declared here}}
+  static_assert(r == 5); // expected-error {{static assertion expression is not an integral constant expression}} \
+                         // expected-note {{read of variable 'r' whose value is not known}} \
+                         // expected-note@-4 {{declared here}}
+}
+
+// The value of a hoisted declaration is not its address.
+void value_of_a_hoisted_variable() {
+  constexpr int v = do [k = 5] { do_return k; };
+  static_assert(v == 5);
+  constexpr R r = do [k = R(5)] { do_return k; };
+  static_assert(r.v == 5);
+  constexpr int sum = do [a = 2, b = a * 3] { do_return a + b; };
+  static_assert(sum == 8);
+}
+
+// Inside a function the declaration is the function's own while it runs.
+constexpr int hoisted_inside_a_function() {
+  const int *p = do [k = 5] { do_return &k; }; // expected-warning {{temporary whose address is used as value of local variable 'p' will be destroyed at the end of the full-expression}}
+  (void)p;
+  return 1;
+}
+static_assert(hoisted_inside_a_function() == 1);

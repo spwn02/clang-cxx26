@@ -2747,6 +2747,17 @@ static bool isConstexprReferenceableFromEvaluatingDecl(
       OwnerVar->getTLSKind())
     return false;
 
+  // A variable declared by the init-statement of a do-expression (`do [k = 5]`)
+  // is in scope in the do-expression only, and it lives until the end of the
+  // full-expression that contains it: the initializer being evaluated. It is
+  // not an object of the enclosing function the initialized variable can still
+  // refer to afterwards, although it shares that function's scope. Unlike a
+  // variable of the body it is not created in a frame that ends before the
+  // initializer does, so the frame's lifetime cannot be what rejects an
+  // address that escapes the initializer.
+  if (Info.DoExprInitVarDecls.contains(OwnerVar))
+    return false;
+
   const DeclContext *Scope =
       getEnclosingFunctionScope(Initialized->getDeclContext());
   return Scope && Scope == getEnclosingFunctionScope(OwnerVar->getDeclContext());
