@@ -4587,6 +4587,7 @@ public:
             Old->getTypeSourceInfo(), Old->getStorageClass());
         if (Old->isImplicit())
           VD->setImplicit();
+        VD->setPatternVariable(Old->isPatternVariable());
         if (Old->hasAttrs())
           VD->setAttrs(Old->getAttrs());
         return getSema().ActOnDeclarationPattern(VD, P->getSourceRange(),

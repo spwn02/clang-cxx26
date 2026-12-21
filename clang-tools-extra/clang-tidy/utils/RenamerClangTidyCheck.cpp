@@ -457,6 +457,17 @@ void RenamerClangTidyCheck::addUsage(const NamedDecl *Decl,
   if (hasNoName(Decl))
     return;
 
+  // A pack that a pattern declares is expanded where the pattern is matched,
+  // and the code after the pattern refers to the elements. The compiler
+  // declares them implicitly, at the position and with the name of the pack:
+  // a use of an element is a use of the declaration that is written there.
+  if (const auto *Var = dyn_cast<VarDecl>(Decl);
+      Var && Var->isImplicit() && Var->isPatternVariable()) {
+    addUsage(NamingCheckId(Var->getLocation(), Var->getName()), UsageRange,
+             SourceMgr);
+    return;
+  }
+
   // Ignore ClassTemplateSpecializationDecl which are creating duplicate
   // replacements with CXXRecordDecl.
   if (isa<ClassTemplateSpecializationDecl>(Decl))

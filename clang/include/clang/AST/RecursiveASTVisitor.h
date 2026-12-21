@@ -26,6 +26,7 @@
 #include "clang/AST/DeclOpenMP.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
@@ -2620,10 +2621,46 @@ DEF_TRAVERSE_STMT(CompoundStmt, {})
 DEF_TRAVERSE_STMT(ContinueStmt, {})
 DEF_TRAVERSE_STMT(DefaultStmt, {})
 DEF_TRAVERSE_STMT(DoStmt, {})
-DEF_TRAVERSE_STMT(ForStmt, {})
+// The body (and the increment) of a statement with an expanded case condition
+// are in the instantiations of the condition, see getExpandedCaseCondition().
+DEF_TRAVERSE_STMT(ForStmt, {
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
+  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+    for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
+      Stmt *Original = SubStmt;
+      if (SubStmt && SubStmt == S->getBody()) {
+        if (!S->getInc() && Expanded.Increment) {
+          Stmt *Increment = Expanded.Increment;
+          TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Increment);
+        }
+        if (Expanded.Handler)
+          SubStmt = Expanded.Handler;
+      }
+      TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(SubStmt);
+      if (Original && Original == S->getCond())
+        for (Stmt *Continuation : Expanded.Continuations)
+          TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Continuation);
+    }
+    ShouldVisitChildren = false;
+  }
+})
 DEF_TRAVERSE_STMT(GotoStmt, {})
 DEF_TRAVERSE_STMT(DeferStmt, {})
-DEF_TRAVERSE_STMT(IfStmt, {})
+DEF_TRAVERSE_STMT(IfStmt, {
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
+  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+    for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
+      Stmt *Original = SubStmt;
+      if (SubStmt && SubStmt == S->getThen() && Expanded.Handler)
+        SubStmt = Expanded.Handler;
+      TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(SubStmt);
+      if (Original && Original == S->getCond())
+        for (Stmt *Continuation : Expanded.Continuations)
+          TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Continuation);
+    }
+    ShouldVisitChildren = false;
+  }
+})
 DEF_TRAVERSE_STMT(IndirectGotoStmt, {})
 DEF_TRAVERSE_STMT(LabelStmt, {})
 DEF_TRAVERSE_STMT(AttributedStmt, {})
@@ -2666,7 +2703,21 @@ DEF_TRAVERSE_STMT(MSDependentExistsStmt, {
 
 DEF_TRAVERSE_STMT(ReturnStmt, {})
 DEF_TRAVERSE_STMT(SwitchStmt, {})
-DEF_TRAVERSE_STMT(WhileStmt, {})
+DEF_TRAVERSE_STMT(WhileStmt, {
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
+  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+    for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
+      Stmt *Original = SubStmt;
+      if (SubStmt && SubStmt == S->getBody() && Expanded.Handler)
+        SubStmt = Expanded.Handler;
+      TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(SubStmt);
+      if (Original && Original == S->getCond())
+        for (Stmt *Continuation : Expanded.Continuations)
+          TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Continuation);
+    }
+    ShouldVisitChildren = false;
+  }
+})
 
 DEF_TRAVERSE_STMT(ConstantExpr, {})
 
@@ -3345,8 +3396,16 @@ bool RecursiveASTVisitor<Derived>::TraverseMatchPattern(MatchPattern *P) {
     return getDerived().TraverseTypeLoc(
         static_cast<TypePattern *>(P)->getTypeSourceInfo()->getTypeLoc());
   case MatchPattern::OrPatternClass:
+    // The binding of an or-pattern is what the code after the pattern names
+    // (it takes the place of the variable that each alternative declares):
+    // visit it first, where something refers to it. In an instantiation the
+    // references are redirected to the variables of the selected alternative
+    // and nothing refers to the binding; it is not a declaration that a
+    // reader of the code sees there, and visiting it would declare the name
+    // a second time at the position of the first alternative's variable.
     for (VarDecl *Binding : static_cast<OrPattern *>(P)->bindings())
-      TRY_TO(getDerived().TraverseDecl(Binding));
+      if (Binding->isReferenced())
+        TRY_TO(getDerived().TraverseDecl(Binding));
     for (MatchPattern *Child : P->children())
       TRY_TO(getDerived().TraverseMatchPattern(Child));
     return true;

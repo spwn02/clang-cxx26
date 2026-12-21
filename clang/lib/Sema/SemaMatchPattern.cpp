@@ -2218,6 +2218,9 @@ createDeclarationSubpatternPackElement(Sema &S, DeclarationPattern *Pattern) {
       S.Context, S.CurContext, Source->getInnerLocStart(),
       Source->getLocation(), Source->getIdentifier(), Type, TInfo, SC_None);
   Declaration->setImplicit();
+  // An element of the pack is declared by the pattern like the pack that is
+  // written, at its position and with its name.
+  Declaration->setPatternVariable(Source->isPatternVariable());
   if (Source->hasAttrs())
     Declaration->setAttrs(Source->getAttrs());
   return cast<DeclarationPattern>(

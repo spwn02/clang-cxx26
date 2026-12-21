@@ -14,6 +14,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/Sema/HeuristicResolver.h"
+#include "llvm/ADT/DenseSet.h"
 
 using namespace clang;
 using namespace clang::index;
@@ -25,6 +26,8 @@ class BodyIndexer : public RecursiveASTVisitor<BodyIndexer> {
   const NamedDecl *Parent;
   const DeclContext *ParentDC;
   SmallVector<Stmt*, 16> StmtStack;
+  /// The pattern variables indexed so far, by position and name.
+  llvm::DenseSet<std::pair<SourceLocation, DeclarationName>> PatternVariables;
 
   typedef RecursiveASTVisitor<BodyIndexer> base;
 
@@ -484,6 +487,12 @@ public:
   // they are declared where the pattern is written.
   bool VisitVarDecl(VarDecl *D) {
     if (!D->isPatternVariable() || D->isImplicit())
+      return true;
+    // The binding of an or-pattern that the code after the pattern refers to
+    // is declared at the position of the variable of the first alternative,
+    // with the same name and USR: index one definition for what is written,
+    // whichever of the two is visited first.
+    if (!PatternVariables.insert({D->getLocation(), D->getDeclName()}).second)
       return true;
     DeclGroupRef DG(D);
     if (IndexCtx.shouldIndexFunctionLocalSymbols()) {

@@ -3674,6 +3674,130 @@ void use(Widget);
   EXPECT_THAT(Refs(Position{1, 10}), IsEmpty());
 }
 
+// The variables that an or-pattern declares (P2688): the pattern declares the
+// variable in every alternative, and the code after it refers to the variable
+// of the first alternative. The handler of a condition that selects between
+// alternatives is not under the statement, which the traversal must still
+// reach.
+TEST(FindReferences, OrPatternBinding) {
+  const char *Tests[] = {
+      R"cpp(// the use in the handler of an if
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int $def(f)[[value]]] or [int value, 0] = p)
+            return $(f)[[^value]];
+          return 0;
+        }
+      )cpp",
+      R"cpp(// the declaration in the pattern
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int $def(f)[[^value]]] or [int value, 0] = p)
+            return $(f)[[value]];
+          return 0;
+        }
+      )cpp",
+      R"cpp(// the use in the handler of a while
+        struct P { int a, b; };
+        int f(P p) {
+          int total = 0;
+          while (case [0, int $def(f)[[value]]] or [int value, 0] = p) {
+            total += $(f)[[^value]];
+            p = {1, 1};
+          }
+          return total;
+        }
+      )cpp",
+      R"cpp(// a variable that is declared outside of a while, and used in its handler
+        struct P { int a, b; };
+        int f(P p) {
+          int $def(f)[[^total]] = 0;
+          while (case [0, int value] or [int value, 0] = p) {
+            $(f)[[total]] += value;
+            p = {1, 1};
+          }
+          return $(f)[[total]];
+        }
+      )cpp",
+      R"cpp(// the use in the handler of a case of a match
+        struct P { int a, b; };
+        int f(P p) {
+          return match (p) {
+            case [0, int $def(f)[[value]]] or [int value, 0] => $(f)[[^value]];
+            case _ => 0;
+          };
+        }
+      )cpp",
+  };
+  for (const char *Test : Tests) {
+    Annotations T(Test);
+    auto TU = TestTU::withCode(T.code());
+    TU.ExtraArgs.push_back("-std=c++2d");
+    auto AST = TU.build();
+    ASSERT_TRUE(AST.getDiagnostics().empty()) << Test;
+    std::vector<Matcher<ReferencesResult::Reference>> Expected;
+    for (const auto &[R, Context] : T.rangesWithPayload())
+      Expected.push_back(AllOf(rangeIs(R), containerIs(Context), attrsAre(0u)));
+    for (const auto &[R, Context] : T.rangesWithPayload("def"))
+      Expected.push_back(AllOf(rangeIs(R), containerIs(Context),
+                               attrsAre(ReferencesResult::Definition |
+                                        ReferencesResult::Declaration)));
+    ASSERT_EQ(T.points().size(), 1u) << Test;
+    EXPECT_THAT(findReferences(AST, T.point(), 0, nullptr, /*AddContext*/ true)
+                    .References,
+                UnorderedElementsAreArray(Expected))
+        << Test;
+  }
+}
+
+TEST(LocateSymbol, OrPatternBinding) {
+  struct {
+    const char *Code;
+    const char *Name;
+  } Tests[] = {
+      {R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int [[value]]] or [int value, 0] = p)
+            return ^value;
+          return 0;
+        }
+      )cpp",
+       "value"},
+      {R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          while (case [0, int [[value]]] or [int value, 0] = p) {
+            p = {1, 1};
+            if (^value > 5) break;
+          }
+          return 0;
+        }
+      )cpp",
+       "value"},
+      {R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          return match (p) {
+            case [0, int [[value]]] or [int value, 0] => ^value;
+            case _ => 0;
+          };
+        }
+      )cpp",
+       "value"},
+  };
+  for (const auto &Test : Tests) {
+    Annotations T(Test.Code);
+    auto TU = TestTU::withCode(T.code());
+    TU.ExtraArgs.push_back("-std=c++2d");
+    auto AST = TU.build();
+    ASSERT_TRUE(AST.getDiagnostics().empty()) << Test.Code;
+    EXPECT_THAT(locateSymbolAt(AST, T.point()),
+                ElementsAre(sym(Test.Name, T.range(), T.range())))
+        << Test.Code;
+  }
+}
+
 } // namespace
 } // namespace clangd
 } // namespace clang

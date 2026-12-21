@@ -25,6 +25,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/AttrVisitor.h"
 #include "clang/AST/DeclObjCCommon.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MatchPattern.h"
@@ -3180,8 +3181,14 @@ void EnqueueVisitor::VisitExplicitCastExpr(const ExplicitCastExpr *E) {
   AddTypeLoc(E->getTypeInfoAsWritten());
 }
 void EnqueueVisitor::VisitForStmt(const ForStmt *FS) {
-  AddStmt(FS->getBody());
-  AddStmt(FS->getInc());
+  // The body and the increment of a loop with an expanded case condition are
+  // in the instantiations of the condition (see getExpandedCaseCondition).
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(FS->getCond());
+  AddStmt(Expanded.Handler ? Expanded.Handler : FS->getBody());
+  AddStmt(!FS->getInc() && Expanded.Increment ? Expanded.Increment
+                                              : FS->getInc());
+  for (Stmt *Continuation : llvm::reverse(Expanded.Continuations))
+    AddStmt(Continuation);
   AddStmt(FS->getCond());
   AddDecl(FS->getConditionVariable());
   AddStmt(FS->getInit());
@@ -3190,8 +3197,11 @@ void EnqueueVisitor::VisitGotoStmt(const GotoStmt *GS) {
   WL.push_back(LabelRefVisit(GS->getLabel(), GS->getLabelLoc(), Parent));
 }
 void EnqueueVisitor::VisitIfStmt(const IfStmt *If) {
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(If->getCond());
   AddStmt(If->getElse());
-  AddStmt(If->getThen());
+  AddStmt(Expanded.Handler ? Expanded.Handler : If->getThen());
+  for (Stmt *Continuation : llvm::reverse(Expanded.Continuations))
+    AddStmt(Continuation);
   AddStmt(If->getCond());
   AddStmt(If->getInit());
   AddDecl(If->getConditionVariable());
@@ -3375,7 +3385,10 @@ void EnqueueVisitor::VisitMatchSelectExpr(const MatchSelectExpr *E) {
 }
 
 void EnqueueVisitor::VisitWhileStmt(const WhileStmt *W) {
-  AddStmt(W->getBody());
+  ExpandedCaseCondition Expanded = getExpandedCaseCondition(W->getCond());
+  AddStmt(Expanded.Handler ? Expanded.Handler : W->getBody());
+  for (Stmt *Continuation : llvm::reverse(Expanded.Continuations))
+    AddStmt(Continuation);
   AddStmt(W->getCond());
   AddDecl(W->getConditionVariable());
 }

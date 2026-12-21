@@ -479,17 +479,6 @@ New check aliases
 Changes in existing checks
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- Made :doc:`bugprone-branch-clone <clang-tidy/checks/bugprone/branch-clone>`,
-  :doc:`bugprone-terminating-continue
-  <clang-tidy/checks/bugprone/terminating-continue>`,
-  :doc:`readability-function-cognitive-complexity
-  <clang-tidy/checks/readability/function-cognitive-complexity>` and
-  :doc:`readability-redundant-control-flow
-  <clang-tidy/checks/readability/redundant-control-flow>` aware of C++29
-  ``break label;`` and ``continue label;``: jumps to different labels are not
-  clones, a ``continue label;`` is neither terminating nor redundant, and a
-  labeled jump counts as an increment of the cognitive complexity.
-
 - Improved :doc:`bugprone-chained-comparison
   <clang-tidy/checks/bugprone/chained-comparison>` check by adding a
   new option `IgnoreMacros` to suppress warnings within macro
@@ -799,6 +788,11 @@ Changes in existing checks
   - Added default options which simplify configs by removing the need to specify
     each identifier kind separately.
 
+  - Now renames the uses of a variable that a C++29 pattern declares, also in
+    the handler and the rest of the condition of an ``if``, ``while`` or
+    ``for`` whose ``case`` condition has an or-pattern, and the elements of a
+    pack that a pattern declares.
+
 - Improved :doc:`readability-implicit-bool-conversion
   <clang-tidy/checks/readability/implicit-bool-conversion>` check:
 
@@ -844,6 +838,17 @@ Changes in existing checks
   <clang-tidy/checks/readability/use-std-min-max>` check by ensuring that
   comments between the ``if`` condition and the ``then`` block are preserved
   when applying the fix.
+
+- Made :doc:`bugprone-branch-clone <clang-tidy/checks/bugprone/branch-clone>`,
+  :doc:`bugprone-terminating-continue
+  <clang-tidy/checks/bugprone/terminating-continue>`,
+  :doc:`readability-function-cognitive-complexity
+  <clang-tidy/checks/readability/function-cognitive-complexity>` and
+  :doc:`readability-redundant-control-flow
+  <clang-tidy/checks/readability/redundant-control-flow>` aware of C++29
+  ``break label;`` and ``continue label;``: jumps to different labels are not
+  clones, a ``continue label;`` is neither terminating nor redundant, and a
+  labeled jump counts as an increment of the cognitive complexity.
 
 Removed checks
 ^^^^^^^^^^^^^^
