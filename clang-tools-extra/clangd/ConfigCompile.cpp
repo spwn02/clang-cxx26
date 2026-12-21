@@ -820,6 +820,11 @@ struct FragmentCompiler {
           [Value(**F.CodeInComments)](const Params &, Config &C) {
             C.SemanticTokens.CodeInComments = Value;
           });
+    if (F.IntraDocLinks)
+      Out.Apply.push_back(
+          [Value(**F.IntraDocLinks)](const Params &, Config &C) {
+            C.SemanticTokens.IntraDocLinks = Value;
+          });
   }
 
   void compile(Fragment::DocumentationBlock &&F) {

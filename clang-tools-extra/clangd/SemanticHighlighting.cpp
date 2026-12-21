@@ -34,6 +34,8 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/Token.h"
 #include "clang/Sema/HeuristicResolver.h"
+#include "clang/Sema/Lookup.h"
+#include "clang/Sema/Sema.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -41,6 +43,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include <algorithm>
+#include <map>
 #include <optional>
 
 namespace clang {
@@ -1448,11 +1451,16 @@ void classifyDocLines(DocBlock &B, llvm::StringRef Code) {
   bool InFence = false;
   bool Highlight = false;
   std::string Fence;
+  // After an empty line (or at the start) a line that is indented by 4 is an
+  // indented code block, which goes on until a line that is not indented.
+  bool AfterBlank = true;
+  bool InIndentedCode = false;
   for (DocLine &L : B.Lines) {
     llvm::StringRef Content = Code.slice(L.PrefixEnd, L.ContentEnd);
     if (InFence) {
       if (isCodeFenceClose(Content, Fence)) {
         InFence = false;
+        AfterBlank = true;
         L.R = DocLine::Role::Verbatim;
       } else {
         L.R = Highlight ? DocLine::Role::Code : DocLine::Role::Verbatim;
@@ -1467,6 +1475,19 @@ void classifyDocLines(DocBlock &B, llvm::StringRef Code) {
       Indent += C == '\t' ? 4 : 1;
     if (L.Star && Content.starts_with(" "))
       --Indent;
+    const bool Blank = Content.trim().empty();
+    if (Indent >= 4 && !Blank && (AfterBlank || InIndentedCode)) {
+      L.R = DocLine::Role::Verbatim;
+      InIndentedCode = true;
+      AfterBlank = false;
+      continue;
+    }
+    if (Blank) {
+      AfterBlank = true;
+    } else {
+      AfterBlank = false;
+      InIndentedCode = false;
+    }
     if (Indent >= 4)
       continue;
     std::optional<CodeFenceOpen> Open = parseCodeFenceOpen(Content);
@@ -1567,13 +1588,240 @@ std::optional<HighlightingKind> kindForSnippetToken(tok::TokenKind K) {
   }
 }
 
+/// A name in square brackets in the text of a doc comment that may refer to a
+/// declaration, like rustdoc's intra-doc links: `[x]`, `` [`x`] ``,
+/// `[text][x]`,
+/// `[kind@x]`, `[f()]` and the qualified `[ns::Foo::bar]`.
+struct DocLink {
+  /// Where the link is in the file, from the opening to the closing bracket.
+  unsigned Begin = 0, End = 0;
+  /// The kind in `kind@x`: struct, class, enum, ...
+  llvm::StringRef Kind;
+  /// The names of the qualified name.
+  llvm::SmallVector<llvm::StringRef, 4> Path;
+  /// The name starts with `::`.
+  bool Global = false;
+};
+
+bool isLinkKind(llvm::StringRef Kind) {
+  static const llvm::StringSet<> Kinds = {
+      "struct", "class", "enum", "union", "fn",    "function", "namespace",
+      "macro",  "type",  "var",  "const", "field", "method",   "mod"};
+  return Kinds.contains(Kind);
+}
+
+bool isIdentifier(llvm::StringRef Name) {
+  return !Name.empty() && !llvm::isDigit(Name[0]) &&
+         llvm::all_of(Name,
+                      [](char C) { return llvm::isAlnum(C) || C == '_'; });
+}
+
+/// The index after the code span (backticks, text and as many backticks) at
+/// Text[I], or after its opening backticks if it is not closed.
+size_t skipCodeSpan(llvm::StringRef Text, size_t I) {
+  size_t Open = std::min(Text.find_first_not_of('`', I), Text.size()) - I;
+  for (size_t J = I + Open; J < Text.size();) {
+    J = Text.find('`', J);
+    if (J == llvm::StringRef::npos)
+      break;
+    size_t Close = std::min(Text.find_first_not_of('`', J), Text.size()) - J;
+    if (Close == Open)
+      return J + Close;
+    J += Close;
+  }
+  return I + Open;
+}
+
+/// The index of the bracket that closes the one at Text[Open]. Brackets in
+/// code spans and escaped ones do not count.
+size_t findClosingBracket(llvm::StringRef Text, size_t Open) {
+  unsigned Depth = 0;
+  for (size_t I = Open; I < Text.size();) {
+    char C = Text[I];
+    if (C == '\\') {
+      I += 2;
+    } else if (C == '`') {
+      I = skipCodeSpan(Text, I);
+    } else {
+      if (C == '[')
+        ++Depth;
+      else if (C == ']' && --Depth == 0)
+        return I;
+      ++I;
+    }
+  }
+  return llvm::StringRef::npos;
+}
+
+/// Parses `x`, `` `x` ``, `kind@x`, `x()`, `a::b` and `::a` into L.
+bool parseLinkTarget(llvm::StringRef Target, DocLink &L) {
+  Target = Target.trim();
+  size_t Ticks = Target.size() - Target.ltrim('`').size();
+  if (Ticks) {
+    if (Target.size() <= 2 * Ticks ||
+        !Target.ends_with(Target.take_front(Ticks)))
+      return false;
+    Target = Target.drop_front(Ticks).drop_back(Ticks).trim();
+  }
+  size_t At = Target.find('@');
+  if (At != llvm::StringRef::npos) {
+    L.Kind = Target.take_front(At);
+    Target = Target.drop_front(At + 1);
+    if (!isLinkKind(L.Kind))
+      return false;
+  }
+  Target.consume_back("()");
+  L.Global = Target.consume_front("::");
+  for (;;) {
+    size_t Sep = Target.find("::");
+    llvm::StringRef Name = Target.substr(0, Sep);
+    if (!isIdentifier(Name))
+      return false;
+    L.Path.push_back(Name);
+    if (Sep == llvm::StringRef::npos)
+      return true;
+    Target = Target.substr(Sep + 2);
+  }
+}
+
+/// Finds the links in the text [Begin, End) of a line of a doc comment. This is
+/// no Markdown parser, but it follows its rules where it matters: no links in
+/// code spans and HTML tags, and not in the definition `[x]: url` of a link or
+/// in `[text](url)` and images.
+void findDocLinks(llvm::StringRef Code, unsigned Begin, unsigned End,
+                  llvm::SmallVectorImpl<DocLink> &Links) {
+  llvm::StringRef Text = Code.slice(Begin, End);
+  for (size_t I = 0; I < Text.size();) {
+    const char C = Text[I];
+    if (C == '\\') {
+      I += 2;
+      continue;
+    }
+    if (C == '`') {
+      I = skipCodeSpan(Text, I);
+      continue;
+    }
+    if (C == '<' && I + 1 < Text.size() &&
+        (llvm::isAlpha(Text[I + 1]) || Text[I + 1] == '/' ||
+         Text[I + 1] == '!')) {
+      // An HTML tag or an autolink.
+      size_t Close = Text.find('>', I);
+      if (Close != llvm::StringRef::npos) {
+        I = Close + 1;
+        continue;
+      }
+    }
+    if (C != '[' || (I > 0 && Text[I - 1] == '!')) {
+      ++I;
+      continue;
+    }
+    size_t Close = findClosingBracket(Text, I);
+    if (Close == llvm::StringRef::npos) {
+      ++I;
+      continue;
+    }
+    size_t After = Close + 1;
+    if (After < Text.size() && Text[After] == '(') {
+      ++I;
+      continue;
+    }
+    if (After < Text.size() && Text[After] == ':' &&
+        Text.take_front(I).trim().empty()) {
+      // [x]: the definition of a reference.
+      I = After;
+      continue;
+    }
+    llvm::StringRef Target = Text.slice(I + 1, Close);
+    if (After < Text.size() && Text[After] == '[') {
+      // [text][x]
+      size_t Close2 = findClosingBracket(Text, After);
+      if (Close2 != llvm::StringRef::npos) {
+        llvm::StringRef Ref = Text.slice(After + 1, Close2);
+        if (!Ref.trim().empty())
+          Target = Ref;
+        After = Close2 + 1;
+      }
+    }
+    DocLink L;
+    L.Begin = Begin + I;
+    L.End = Begin + After;
+    if (parseLinkTarget(Target, L)) {
+      Links.push_back(std::move(L));
+      I = After;
+    } else {
+      ++I;
+    }
+  }
+}
+
+bool isTagLinkKind(llvm::StringRef Kind) {
+  return Kind == "struct" || Kind == "class" || Kind == "union" ||
+         Kind == "enum";
+}
+
+/// Whether a declaration is what the `kind` of `kind@x` says.
+bool isLinkKindOf(llvm::StringRef Kind, const NamedDecl *ND) {
+  if (auto *USD = dyn_cast<UsingShadowDecl>(ND))
+    ND = USD->getTargetDecl();
+  if (auto *TD = dyn_cast<TemplateDecl>(ND))
+    if (auto *Templated = TD->getTemplatedDecl())
+      ND = Templated;
+  if (Kind == "struct" || Kind == "class") {
+    auto *RD = dyn_cast<RecordDecl>(ND);
+    return RD && !RD->isUnion();
+  }
+  if (Kind == "union") {
+    auto *RD = dyn_cast<RecordDecl>(ND);
+    return RD && RD->isUnion();
+  }
+  if (Kind == "enum")
+    return isa<EnumDecl>(ND);
+  if (Kind == "fn" || Kind == "function")
+    return isa<FunctionDecl>(ND);
+  if (Kind == "method")
+    return isa<CXXMethodDecl>(ND);
+  if (Kind == "namespace" || Kind == "mod")
+    return isa<NamespaceBaseDecl>(ND);
+  if (Kind == "type")
+    return isa<TypeDecl>(ND);
+  if (Kind == "var")
+    return isa<VarDecl>(ND);
+  if (Kind == "const")
+    return isa<VarDecl, EnumConstantDecl>(ND);
+  if (Kind == "field")
+    return isa<FieldDecl>(ND);
+  return false;
+}
+
+/// The context that the name of a declaration stands for in a qualified name.
+const DeclContext *scopeOfDecl(const NamedDecl *ND) {
+  if (auto *USD = dyn_cast<UsingShadowDecl>(ND))
+    ND = USD->getTargetDecl();
+  if (auto *TD = dyn_cast<TemplateDecl>(ND))
+    if (auto *Templated = TD->getTemplatedDecl())
+      ND = Templated;
+  if (auto *NS = dyn_cast<NamespaceBaseDecl>(ND))
+    return NS->getNamespace();
+  // The name of a class inside the class.
+  if (auto *RD = dyn_cast<CXXRecordDecl>(ND))
+    if (RD->isInjectedClassName())
+      ND = cast<NamedDecl>(RD->getDeclContext());
+  if (auto *TND = dyn_cast<TypedefNameDecl>(ND))
+    if (auto *TD = TND->getUnderlyingType()->getAsTagDecl())
+      ND = TD;
+  if (auto *TD = dyn_cast<TagDecl>(ND))
+    return TD->getDefinition();
+  return nullptr;
+}
+
 /// Produces the tokens of the doc comments of the main file.
 class DocCommentTokens {
 public:
-  DocCommentTokens(HighlightingsBuilder &H, ParsedAST &AST)
-      : H(H), SM(AST.getSourceManager()), FID(SM.getMainFileID()),
+  DocCommentTokens(HighlightingsBuilder &H, ParsedAST &AST, bool Links)
+      : H(H), AST(AST), SM(AST.getSourceManager()), FID(SM.getMainFileID()),
         Code(SM.getBufferData(FID)), LangOpts(AST.getLangOpts()),
-        Identifiers(AST.getPreprocessor().getIdentifierTable()) {}
+        PP(AST.getPreprocessor()), Identifiers(PP.getIdentifierTable()),
+        ResolveLinks(Links) {}
 
   void run() {
     // Cheap test whether there could be any doc comment.
@@ -1604,9 +1852,16 @@ private:
   }
 
   void emit(const DocBlock &B) {
+    // The scope of the links, known when there is a link.
+    const DeclContext *Scope = nullptr;
     for (size_t I = 0; I < B.Lines.size();) {
       const DocLine &L = B.Lines[I];
-      if (L.R != DocLine::Role::Code) {
+      if (L.R == DocLine::Role::Prose) {
+        emitProse(B, L, Scope);
+        ++I;
+        continue;
+      }
+      if (L.R == DocLine::Role::Verbatim) {
         addComment(L.Begin, L.End);
         ++I;
         continue;
@@ -1617,6 +1872,207 @@ private:
       emitSnippet(llvm::ArrayRef(B.Lines).slice(I, J - I));
       I = J;
     }
+  }
+
+  /// A line of text: a comment, except for the links.
+  void emitProse(const DocBlock &B, const DocLine &L,
+                 const DeclContext *&Scope) {
+    llvm::SmallVector<DocLink, 4> Links;
+    if (ResolveLinks && Code.slice(L.PrefixEnd, L.ContentEnd).contains('['))
+      findDocLinks(Code, L.PrefixEnd, L.ContentEnd, Links);
+    unsigned Pos = L.Begin;
+    for (const DocLink &Link : Links) {
+      if (!Scope)
+        Scope = scopeOfBlock(B);
+      std::optional<HighlightingKind> Kind = resolveLink(Link, Scope);
+      if (!Kind)
+        continue;
+      addComment(Pos, Link.Begin);
+      add(Link.Begin, Link.End, *Kind)
+          .addModifier(HighlightingModifier::Documentation)
+          .addModifier(HighlightingModifier::Injected)
+          .addModifier(HighlightingModifier::IntraDocLink);
+      Pos = Link.End;
+    }
+    addComment(Pos, L.End);
+  }
+
+  /// A declaration of the main file, or a context of declarations (at least
+  /// for the part of the file from Begin to End).
+  struct DeclEntry {
+    unsigned Begin, End;
+    const Decl *D;
+    /// The context of D if it is one that contains declarations.
+    const DeclContext *Ctx;
+  };
+
+  void collectDecls(const Decl *D) {
+    if (D->isImplicit() ||
+        isa<ParmVarDecl, TemplateTypeParmDecl, NonTypeTemplateParmDecl,
+            TemplateTemplateParmDecl>(D))
+      return;
+    SourceRange R = D->getSourceRange();
+    SourceLocation Begin = SM.getExpansionLoc(R.getBegin());
+    SourceLocation End = SM.getExpansionLoc(R.getEnd());
+    if (Begin.isInvalid() || End.isInvalid() || !SM.isWrittenInMainFile(Begin))
+      return;
+    const Decl *Inner = D;
+    if (auto *TD = dyn_cast<TemplateDecl>(D))
+      if (auto *Templated = TD->getTemplatedDecl())
+        Inner = Templated;
+    // Bodies of functions are not searched.
+    const DeclContext *Ctx =
+        isa<FunctionDecl>(Inner) ? nullptr : dyn_cast<DeclContext>(Inner);
+    Decls.push_back({SM.getFileOffset(Begin), SM.getFileOffset(End), D, Ctx});
+    if (Ctx)
+      for (const Decl *Child : Ctx->decls())
+        collectDecls(Child);
+  }
+
+  /// The scope that the names in the doc comments of the block are looked up
+  /// in. Names in the comment of a declaration (`///`, `/** */`) are the ones
+  /// that the declaration can see. For the comment that documents the
+  /// enclosing declaration (`//!`, `/*! */`) this is that one.
+  const DeclContext *scopeOfBlock(const DocBlock &B) {
+    if (!DeclsCollected) {
+      DeclsCollected = true;
+      for (const Decl *D : AST.getLocalTopLevelDecls())
+        collectDecls(D);
+      llvm::stable_sort(Decls, [](const DeclEntry &L, const DeclEntry &R) {
+        return L.Begin < R.Begin;
+      });
+    }
+    const unsigned Begin = B.Lines.front().Begin;
+    const unsigned End = B.Lines.back().End;
+    // The innermost context that contains the comment.
+    const DeclContext *Inner = AST.getASTContext().getTranslationUnitDecl();
+    for (const DeclEntry &E : Decls)
+      if (E.Ctx && E.Begin < Begin && End <= E.End)
+        Inner = E.Ctx;
+    if (B.Inner)
+      return Inner;
+    // The first declaration after the comment, if it is in the same context.
+    auto Next = llvm::partition_point(
+        Decls, [&](const DeclEntry &E) { return E.Begin < End; });
+    for (; Next != Decls.end(); ++Next) {
+      if (Next->D->getLexicalDeclContext() != Inner)
+        return Inner;
+      const Decl *D = Next->D;
+      if (auto *TD = dyn_cast<TemplateDecl>(D))
+        if (auto *Templated = TD->getTemplatedDecl())
+          D = Templated;
+      // A class or a namespace documents what is in it, as well.
+      if (auto *TD = dyn_cast<TagDecl>(D))
+        if (TD->getDefinition())
+          return TD->getDefinition();
+      if (isa<NamespaceDecl>(D))
+        return cast<DeclContext>(D);
+      return D->getDeclContext();
+    }
+    return Inner;
+  }
+
+  /// The declarations that the name stands for in the context Ctx.
+  llvm::SmallVector<const NamedDecl *, 4> lookupIn(const IdentifierInfo *II,
+                                                   const DeclContext *Ctx,
+                                                   Sema::LookupNameKind Kind) {
+    llvm::SmallVector<const NamedDecl *, 4> Result;
+    if (auto *TD = dyn_cast<TagDecl>(Ctx))
+      Ctx = TD->getDefinition();
+    if (!Ctx)
+      return Result;
+    LookupResult R(AST.getSema(), DeclarationName(II), SourceLocation(), Kind);
+    R.suppressDiagnostics();
+    AST.getSema().LookupQualifiedName(R, const_cast<DeclContext *>(Ctx));
+    if (R.isAmbiguous())
+      return Result;
+    for (const NamedDecl *ND : R)
+      Result.push_back(ND);
+    return Result;
+  }
+
+  /// The declarations of the first context out of Scope's (and the ones of
+  /// Scope itself) that has the name.
+  llvm::SmallVector<const NamedDecl *, 4>
+  lookupOutward(const IdentifierInfo *II, const DeclContext *Scope,
+                Sema::LookupNameKind Kind) {
+    for (const DeclContext *DC = Scope; DC; DC = DC->getParent()) {
+      if (DC->isTransparentContext() || DC->isFunctionOrMethod())
+        continue;
+      auto Result = lookupIn(II, DC, Kind);
+      if (!Result.empty())
+        return Result;
+    }
+    return {};
+  }
+
+  /// The kind of what the link refers to, if it does.
+  std::optional<HighlightingKind> resolveLink(const DocLink &L,
+                                              const DeclContext *Scope) {
+    std::string Key = L.Kind.str() + (L.Global ? "@::" : "@");
+    for (llvm::StringRef Name : L.Path)
+      Key.append(Name).append("::");
+    auto [It, Inserted] = LinkCache.try_emplace({Scope, Key});
+    if (Inserted)
+      It->second = computeLink(L, Scope);
+    return It->second;
+  }
+
+  std::optional<HighlightingKind> computeLink(const DocLink &L,
+                                              const DeclContext *Scope) {
+    const bool Plain = L.Path.size() == 1 && !L.Global;
+    const IdentifierInfo *Single = nullptr;
+    if (Plain) {
+      auto It = Identifiers.find(L.Path[0]);
+      if (It != Identifiers.end())
+        Single = It->second;
+    }
+    // A built-in type is no declaration.
+    if (Single && (L.Kind.empty() || L.Kind == "type") &&
+        isPrimitiveKeyword(Single->getTokenID()) &&
+        Single->getTokenID() != tok::kw_auto)
+      return HighlightingKind::Primitive;
+    if (L.Kind == "macro")
+      return Single && PP.getMacroDefinition(Single)
+                 ? std::optional(HighlightingKind::Macro)
+                 : std::nullopt;
+
+    llvm::SmallVector<const NamedDecl *, 4> Found;
+    const DeclContext *Ctx =
+        L.Global ? AST.getASTContext().getTranslationUnitDecl() : Scope;
+    for (size_t I = 0; I < L.Path.size(); ++I) {
+      auto It = Identifiers.find(L.Path[I]);
+      if (It == Identifiers.end())
+        return std::nullopt;
+      // A name that is followed by `::` is a namespace or a type, one that is
+      // after `struct@` etc. is a type, and else it can be anything.
+      const bool Last = I + 1 == L.Path.size();
+      Sema::LookupNameKind Kind = !Last ? Sema::LookupNestedNameSpecifierName
+                                  : isTagLinkKind(L.Kind) ? Sema::LookupTagName
+                                                          : Sema::LookupAnyName;
+      Found = I == 0 && !L.Global ? lookupOutward(It->second, Scope, Kind)
+                                  : lookupIn(It->second, Ctx, Kind);
+      if (Found.empty() || Last)
+        break;
+      // The names after this one are looked up in what this one is.
+      Ctx = nullptr;
+      for (const NamedDecl *ND : Found)
+        if ((Ctx = scopeOfDecl(ND)))
+          break;
+      if (!Ctx)
+        return std::nullopt;
+    }
+    for (const NamedDecl *ND : Found) {
+      if (!L.Kind.empty() && !isLinkKindOf(L.Kind, ND))
+        continue;
+      if (auto Kind = kindForDecl(ND, H.getResolver()))
+        return Kind;
+    }
+    // A macro that is not hidden by a declaration.
+    if (Found.empty() && L.Kind.empty() && Single &&
+        PP.getMacroDefinition(Single))
+      return HighlightingKind::Macro;
+    return std::nullopt;
   }
 
   /// The text of a line of code is not a comment, but the marker before it
@@ -1743,11 +2199,21 @@ private:
   }
 
   HighlightingsBuilder &H;
+  ParsedAST &AST;
   const SourceManager &SM;
   const FileID FID;
   const llvm::StringRef Code;
   const LangOptions &LangOpts;
+  Preprocessor &PP;
   const IdentifierTable &Identifiers;
+  const bool ResolveLinks;
+  /// The declarations of the main file, sorted by where they begin.
+  std::vector<DeclEntry> Decls;
+  bool DeclsCollected = false;
+  /// What the links in a scope are, by their kind and name.
+  std::map<std::pair<const DeclContext *, std::string>,
+           std::optional<HighlightingKind>>
+      LinkCache;
 };
 
 } // namespace
@@ -1764,7 +2230,9 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens) {
   CollectExtraHighlightings(Builder).TraverseAST(C);
   // Highlight doc comments and the code in them.
   if (Config::current().SemanticTokens.CodeInComments)
-    DocCommentTokens(Builder, AST).run();
+    DocCommentTokens(Builder, AST,
+                     Config::current().SemanticTokens.IntraDocLinks)
+        .run();
   // Highlight all decls and references coming from the AST.
   findExplicitReferences(
       C,

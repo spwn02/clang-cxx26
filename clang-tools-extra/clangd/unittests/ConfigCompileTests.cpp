@@ -198,13 +198,16 @@ TEST_F(ConfigCompileTests, Index) {
           "Invalid Background value 'Foo'. Valid values are Build, Skip.")));
 }
 
-TEST_F(ConfigCompileTests, SemanticTokensCodeInComments) {
+TEST_F(ConfigCompileTests, SemanticTokensDocComments) {
   EXPECT_TRUE(compileAndApply());
   EXPECT_TRUE(Conf.SemanticTokens.CodeInComments) << "on by default";
+  EXPECT_TRUE(Conf.SemanticTokens.IntraDocLinks) << "on by default";
 
   Frag.SemanticTokens.CodeInComments.emplace(false);
+  Frag.SemanticTokens.IntraDocLinks.emplace(false);
   EXPECT_TRUE(compileAndApply());
   EXPECT_FALSE(Conf.SemanticTokens.CodeInComments);
+  EXPECT_FALSE(Conf.SemanticTokens.IntraDocLinks);
   EXPECT_THAT(Diags.Diagnostics, IsEmpty());
 }
 

@@ -326,6 +326,10 @@ private:
       if (auto Value = boolValue(N, "CodeInComments"))
         F.CodeInComments = *Value;
     });
+    Dict.handle("IntraDocLinks", [&](Node &N) {
+      if (auto Value = boolValue(N, "IntraDocLinks"))
+        F.IntraDocLinks = *Value;
+    });
     Dict.parse(N);
   }
 

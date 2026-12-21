@@ -409,6 +409,10 @@ struct Fragment {
     /// Highlights the text of doc comments (`///`, `//!`, `/** */`, `/*! */`)
     /// and the code in fenced code blocks inside them. Defaults to true.
     std::optional<Located<bool>> CodeInComments;
+    /// Highlights the names in square brackets in doc comments that refer to
+    /// a declaration (`[Foo]`, `` [`Foo::bar()`] ``, `[text][Foo]`,
+    /// `[struct@Foo]`) as that declaration. Defaults to true.
+    std::optional<Located<bool>> IntraDocLinks;
   };
   SemanticTokensBlock SemanticTokens;
 

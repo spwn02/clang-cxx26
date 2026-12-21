@@ -280,6 +280,7 @@ SemanticTokens:
   DisabledKinds: [ Operator, InactiveCode]
   DisabledModifiers: Readonly
   CodeInComments: No
+  IntraDocLinks: No
   )yaml");
   auto Results =
       Fragment::parseYAML(YAML.code(), "config.yaml", Diags.callback());
@@ -290,6 +291,8 @@ SemanticTokens:
   EXPECT_THAT(Results[0].SemanticTokens.DisabledModifiers,
               ElementsAre(val("Readonly")));
   EXPECT_THAT(Results[0].SemanticTokens.CodeInComments,
+              llvm::ValueIs(val(false)));
+  EXPECT_THAT(Results[0].SemanticTokens.IntraDocLinks,
               llvm::ValueIs(val(false)));
 }
 

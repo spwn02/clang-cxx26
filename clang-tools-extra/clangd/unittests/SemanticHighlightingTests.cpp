@@ -23,6 +23,7 @@
 #include "gmock/gmock.h"
 #include <algorithm>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace clang {
@@ -2198,34 +2199,386 @@ const GoldenToken GoldenTokens[] = {
 
 TEST(SemanticHighlighting, DocCommentGolden) {
   TestTU TU;
-  TU.Code = std::string(GoldenDocComment) + "struct Option {};\n";
+  TU.Code = std::string(GoldenDocComment) + "enum Option { None, Some };\n";
   TU.ExtraArgs.push_back("-std=c++20");
   auto AST = TU.build();
   auto Highlightings =
       getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
 
-  using Triple = std::tuple<unsigned, unsigned, unsigned>;
-  std::vector<Triple> Actual;
+  const uint32_t LinkModifiers =
+      1u << unsigned(HighlightingModifier::Documentation) |
+      1u << unsigned(HighlightingModifier::Injected) |
+      1u << unsigned(HighlightingModifier::IntraDocLink);
+  using Quad = std::tuple<unsigned, unsigned, unsigned, char>;
+  std::vector<Quad> Actual, Expected;
   for (const HighlightingToken &T : Highlightings) {
-    if (T.Kind != HighlightingKind::Comment ||
-        (T.Modifiers & (1u << unsigned(HighlightingModifier::Injected))))
-      continue;
-    EXPECT_TRUE(T.Modifiers &
-                (1u << unsigned(HighlightingModifier::Documentation)));
     ASSERT_EQ(T.R.start.line, T.R.end.line);
-    Actual.push_back({T.R.start.line, T.R.start.character,
-                      T.R.end.character - T.R.start.character});
+    unsigned Len = T.R.end.character - T.R.start.character;
+    if (T.Modifiers & (1u << unsigned(HighlightingModifier::IntraDocLink))) {
+      // [`Option`] is an enum, [`Some`] and [`None`] enumerators.
+      EXPECT_EQ(T.Modifiers, LinkModifiers);
+      EXPECT_TRUE(T.Kind == HighlightingKind::Enum ||
+                  T.Kind == HighlightingKind::EnumConstant);
+      Actual.push_back({T.R.start.line, T.R.start.character, Len, 'L'});
+    } else if (T.Kind == HighlightingKind::Comment &&
+               !(T.Modifiers &
+                 (1u << unsigned(HighlightingModifier::Injected)))) {
+      EXPECT_EQ(T.Modifiers,
+                1u << unsigned(HighlightingModifier::Documentation));
+      Actual.push_back({T.R.start.line, T.R.start.character, Len, 'C'});
+    }
   }
-
-  // Intra-doc links are not resolved without declarations for them: there is
-  // one token per line, over the pieces of rust-analyzer's.
-  std::map<unsigned, unsigned> LineEnds;
   for (const GoldenToken &G : GoldenTokens)
-    LineEnds[G.Line] = std::max(LineEnds[G.Line], G.Col + G.Len);
-  std::vector<Triple> Expected;
-  for (auto [Line, End] : LineEnds)
-    Expected.push_back({Line, 0, End});
+    Expected.push_back({G.Line, G.Col, G.Len, G.Kind});
   EXPECT_EQ(Actual, Expected);
+}
+
+// The tokens of the links in the doc comments of Code (text and kind), and
+// that the comment tokens and the links are one token after the other.
+void checkDocLinks(
+    llvm::StringRef Code,
+    llvm::ArrayRef<std::pair<std::string, HighlightingKind>> Expected,
+    std::vector<std::string> AdditionalArgs = {}) {
+  TestTU TU;
+  TU.Code = Code.str();
+  TU.ExtraArgs.push_back("-std=c++20");
+  TU.ExtraArgs.insert(TU.ExtraArgs.end(), AdditionalArgs.begin(),
+                      AdditionalArgs.end());
+  auto AST = TU.build();
+  auto Highlightings =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  // (This asserts that the tokens are sorted and do not overlap.)
+  (void)annotate(Code, Highlightings);
+
+  const uint32_t LinkModifiers =
+      1u << unsigned(HighlightingModifier::Documentation) |
+      1u << unsigned(HighlightingModifier::Injected) |
+      1u << unsigned(HighlightingModifier::IntraDocLink);
+  std::vector<std::pair<std::string, HighlightingKind>> Actual;
+  // The comment tokens and the links of the lines with a link.
+  std::map<int, std::vector<const HighlightingToken *>> Lines;
+  std::set<int> LinkLines;
+  for (const HighlightingToken &T : Highlightings) {
+    ASSERT_EQ(T.R.start.line, T.R.end.line);
+    unsigned Begin = llvm::cantFail(positionToOffset(Code, T.R.start));
+    unsigned End = llvm::cantFail(positionToOffset(Code, T.R.end));
+    if (T.Modifiers & (1u << unsigned(HighlightingModifier::IntraDocLink))) {
+      EXPECT_EQ(T.Modifiers, LinkModifiers);
+      Actual.push_back({Code.substr(Begin, End - Begin).str(), T.Kind});
+      LinkLines.insert(T.R.start.line);
+      Lines[T.R.start.line].push_back(&T);
+    } else if (T.Kind == HighlightingKind::Comment) {
+      Lines[T.R.start.line].push_back(&T);
+    }
+  }
+  EXPECT_EQ(Actual, Expected.vec()) << Code.str();
+  llvm::SmallVector<llvm::StringRef> LineTexts;
+  Code.split(LineTexts, '\n');
+  for (int Line : LinkLines) {
+    auto &Tokens = Lines[Line];
+    llvm::StringRef LineText = LineTexts[Line];
+    // The comment and the links of a line are one token after the other.
+    for (size_t I = 1; I < Tokens.size(); ++I)
+      EXPECT_EQ(Tokens[I - 1]->R.end, Tokens[I]->R.start) << LineText.str();
+    EXPECT_EQ(unsigned(Tokens.back()->R.end.character), LineText.size())
+        << LineText.str();
+  }
+}
+
+TEST(SemanticHighlighting, DocCommentLinkForms) {
+  using K = HighlightingKind;
+  checkDocLinks(
+      R"cpp(
+namespace ns {
+struct Foo { void bar(); void bar(int); int field; static int sfield; };
+void free_fn();
+void overloaded(int);
+void overloaded(double);
+enum class Color { Red, Green };
+enum Plain { Alpha };
+template <class T> struct Tmpl { void m(); };
+using Alias = Foo;
+namespace inner { struct Deep {}; }
+#define MACRO_X 1
+
+/// Plain [Foo], backticked [`Foo`], qualified [ns::Foo], global [::ns::Foo].
+/// A member [Foo::bar], a call [`Foo::bar()`], a field [Foo::field], a static
+/// [Foo::sfield], a function [free_fn], overloaded [overloaded()], an
+/// enumerator [Color::Red], [Alpha], a template [Tmpl], [Tmpl::m], an alias
+/// [Alias::bar], a namespace [inner], a nested [inner::Deep], a macro [MACRO_X].
+void user();
+}
+)cpp",
+      {{"[Foo]", K::Class},
+       {"[`Foo`]", K::Class},
+       {"[ns::Foo]", K::Class},
+       {"[::ns::Foo]", K::Class},
+       {"[Foo::bar]", K::Method},
+       {"[`Foo::bar()`]", K::Method},
+       {"[Foo::field]", K::Field},
+       {"[Foo::sfield]", K::StaticField},
+       {"[free_fn]", K::Function},
+       {"[overloaded()]", K::Function},
+       {"[Color::Red]", K::EnumConstant},
+       {"[Alpha]", K::EnumConstant},
+       {"[Tmpl]", K::Class},
+       {"[Tmpl::m]", K::Method},
+       {"[Alias::bar]", K::Method},
+       {"[inner]", K::Namespace},
+       {"[inner::Deep]", K::Class},
+       {"[MACRO_X]", K::Macro}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkReferences) {
+  using K = HighlightingKind;
+  // `[text][x]` and `[kind@x]` are one token each, over everything in
+  // brackets, and the kind selects what is meant.
+  checkDocLinks(
+      R"cpp(
+struct Foo { void bar(); };
+void thing();
+struct thing {};
+union U {};
+enum E { A };
+namespace N {}
+int var;
+#define M 1
+
+/// [text][Foo], [text][`Foo`], [`Foo::bar()`][`Foo::bar`], [some `text`][Foo].
+/// [struct@Foo], [class@Foo], [fn@thing], [function@thing], [struct@thing],
+/// [union@U], [enum@E], [method@Foo::bar], [type@Foo], [namespace@N], [mod@N],
+/// [var@var], [const@A], [macro@M].
+/// Wrong ones: [enum@Foo], [union@Foo], [fn@Foo], [bogus@Foo], [@Foo].
+void user();
+)cpp",
+      {{"[text][Foo]", K::Class},
+       {"[text][`Foo`]", K::Class},
+       {"[`Foo::bar()`][`Foo::bar`]", K::Method},
+       {"[some `text`][Foo]", K::Class},
+       {"[struct@Foo]", K::Class},
+       {"[class@Foo]", K::Class},
+       {"[fn@thing]", K::Function},
+       {"[function@thing]", K::Function},
+       {"[struct@thing]", K::Class},
+       {"[union@U]", K::Class},
+       {"[enum@E]", K::Enum},
+       {"[method@Foo::bar]", K::Method},
+       {"[type@Foo]", K::Class},
+       {"[namespace@N]", K::Namespace},
+       {"[mod@N]", K::Namespace},
+       {"[var@var]", K::Variable},
+       {"[const@A]", K::EnumConstant},
+       {"[macro@M]", K::Macro}});
+}
+
+TEST(SemanticHighlighting, DocCommentNoLinks) {
+  checkDocLinks(
+      R"cpp(
+struct Foo {};
+namespace ns { struct Bar {}; }
+
+/// A definition has no link:
+/// [Foo]: https://example.com/Foo
+///   [ns::Bar]: ../Bar.html
+/// A link to an address [Foo](https://example.com), an image ![Foo](x.png),
+/// an autolink <https://example.com/[Foo]> and a tag <a href="[Foo]">.
+/// Code spans `[Foo]` and ``a [Foo] b``, an escaped \[Foo] and text [some text]
+/// or [] or [[Foo and [ns::Bar and [missing] and [Foo::missing] and
+/// [missing::Foo] and [Foo::] and [::] and [Foo::Bar::Baz] and [a b].
+/// Brackets after a word: array[Foo] are links, like markdown ones that have
+/// no definition.
+void user();
+)cpp",
+      {{"[Foo]", HighlightingKind::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkInCode) {
+  // Nothing in fenced code is a link, whether it is highlighted or not (no
+  // language is C++, like in rust-analyzer), and nor in an indented code block.
+  checkDocLinks(
+      R"cpp(
+struct Foo {};
+
+/// [Foo]
+/// ```cpp
+/// int x = a[Foo]; // [Foo]
+/// ```
+/// ```text
+/// [Foo]
+/// ```
+/// ```
+/// [Foo]
+/// ```
+/// [Foo]
+///
+///     [Foo]
+void user();
+)cpp",
+      {{"[Foo]", HighlightingKind::Class}, {"[Foo]", HighlightingKind::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkPrimitive) {
+  using K = HighlightingKind;
+  checkDocLinks(R"cpp(
+/// The types [`int`], [`unsigned`], [`void`], [bool] and [type@char]. Not
+/// [`auto`], [`int`x] and [int::x].
+void user();
+)cpp",
+                {{"[`int`]", K::Primitive},
+                 {"[`unsigned`]", K::Primitive},
+                 {"[`void`]", K::Primitive},
+                 {"[bool]", K::Primitive},
+                 {"[type@char]", K::Primitive}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkInHtml) {
+  // Only what is in brackets is a link, not what is around it (the example of
+  // rust-analyzer's capture).
+  checkDocLinks(R"cpp(
+struct Option {};
+struct Box {};
+//! the optional owned box, <code>[Option]<[Box\<T>]></code>.
+//!
+//! [Box\<T>]: ../../std/boxed/struct.Box.html
+)cpp",
+                {{"[Option]", HighlightingKind::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkScopes) {
+  using K = HighlightingKind;
+  // A doc comment sees what the declaration it documents sees: the names of a
+  // class for the comment of a class and of its members.
+  checkDocLinks(
+      R"cpp(
+namespace a { struct X {}; void y(); }
+namespace b {
+/// [X] is not visible, [a::X] is.
+void g();
+
+/// A class sees its members: [member], [S::member], [helper], [other].
+struct S {
+  /// And so does the member: [member], [helper], [g].
+  void f();
+  int member;
+  static void helper();
+};
+void other();
+/// And from outside: [S::member], [b::S::member], [S::S], [S::f].
+void tail();
+}
+namespace c {
+using namespace a;
+/// The using directive: [y], [X].
+void h();
+}
+)cpp",
+      {{"[a::X]", K::Class},
+       {"[member]", K::Field},
+       {"[S::member]", K::Field},
+       {"[helper]", K::StaticMethod},
+       {"[other]", K::Function},
+       {"[member]", K::Field},
+       {"[helper]", K::StaticMethod},
+       {"[g]", K::Function},
+       {"[S::member]", K::Field},
+       {"[b::S::member]", K::Field},
+       {"[S::S]", K::Class},
+       {"[S::f]", K::Method},
+       {"[y]", K::Function},
+       {"[X]", K::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkTemplatesAndIncomplete) {
+  using K = HighlightingKind;
+  // Nothing in what cannot be looked up: incomplete classes, dependent bases,
+  // template parameters, locals, and names with template arguments.
+  checkDocLinks(
+      R"cpp(
+struct Fwd;
+union U;
+template <class T> struct Base { void inherited(); };
+/// [Fwd] and [Fwd::x] and [Fwd::Fwd] and [U::x] and [Tmpl] and [Tmpl::member]
+/// and [Tmpl::Nested] and [Tmpl::inherited] and [Tmpl<int>] and [T].
+template <class T> struct Tmpl : Base<T> {
+  /// [member] and [Nested] and [inherited] and [T] and [Tmpl] and [Tmpl::T].
+  void member();
+  struct Nested {};
+};
+/// Not in the function: [local] and [x]. A parameter: [param].
+int fn(int param) { struct local {}; int x; return x; }
+template <class T> T var = T();
+/// [var] and [fn] and [Tmpl::member::x]
+void user();
+)cpp",
+      {{"[Fwd]", K::Class},
+       {"[Tmpl]", K::Class},
+       {"[Tmpl::member]", K::Method},
+       {"[Tmpl::Nested]", K::Class},
+       {"[member]", K::Method},
+       {"[Nested]", K::Class},
+       {"[Tmpl]", K::Class},
+       {"[var]", K::Variable},
+       {"[fn]", K::Function}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkInnerComments) {
+  using K = HighlightingKind;
+  // `//!` is the documentation of the context that the comment is in.
+  checkDocLinks(
+      R"cpp(
+//! The file: [ns2::Hidden], but not [Hidden], and [Outer::mem].
+namespace ns2 {
+//! Inside the namespace: [Hidden], [ns2::Hidden], [Outer].
+struct Hidden {};
+}
+struct Outer {
+  //! Inside the class: [mem], [Outer], [Hidden] and [ns2::Hidden].
+  int mem;
+  /*! In a block comment: [mem]. */
+};
+/*! At the end of the file, [Outer] */
+)cpp",
+      {{"[ns2::Hidden]", K::Class},
+       {"[Outer::mem]", K::Field},
+       {"[Hidden]", K::Class},
+       {"[ns2::Hidden]", K::Class},
+       {"[Outer]", K::Class},
+       {"[mem]", K::Field},
+       {"[Outer]", K::Class},
+       {"[ns2::Hidden]", K::Class},
+       {"[mem]", K::Field},
+       {"[Outer]", K::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkBlockComments) {
+  using K = HighlightingKind;
+  checkDocLinks(R"cpp(
+struct Foo {};
+/** A [Foo] in the first line
+ * and one at the end of the second [Foo]
+ * [text][Foo]
+ */
+void a();
+/*! [Foo] */
+void b();
+)cpp",
+                {{"[Foo]", K::Class},
+                 {"[Foo]", K::Class},
+                 {"[text][Foo]", K::Class},
+                 {"[Foo]", K::Class}});
+}
+
+TEST(SemanticHighlighting, DocCommentLinkConfig) {
+  Config Cfg;
+  Cfg.SemanticTokens.IntraDocLinks = false;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  // The comment is a token all over, even where the link was.
+  checkDocLinks(R"cpp(
+struct Foo {};
+/// A [Foo].
+void a();
+)cpp",
+                {});
 }
 
 } // namespace

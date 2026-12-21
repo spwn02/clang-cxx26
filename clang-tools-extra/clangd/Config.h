@@ -211,6 +211,9 @@ struct Config {
     /// Whether doc comments and the code in their fenced code blocks produce
     /// semantic tokens.
     bool CodeInComments = true;
+    /// Whether names in square brackets in doc comments that refer to a
+    /// declaration have a semantic token.
+    bool IntraDocLinks = true;
   } SemanticTokens;
 
   enum class CommentFormatPolicy {
