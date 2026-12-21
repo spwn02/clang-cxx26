@@ -1,6 +1,6 @@
 # Expression-macro examples
 
-Eleven example macros (user code, P4380 `__macro` / `name!(...)`) and the
+Twelve example macros (user code, P4380 `__macro` / `name!(...)`) and the
 shared helper header `include/macro_kit.h`. C++29 only; the fork's clang and
 libc++ are required.
 
@@ -33,6 +33,7 @@ unixODBC `<sql.h>`. With `-I cxx26/examples/macros/include`, `#include <regex.h>
 | `grammar!` | PEG.js / Rust `pest` / Boost.Spirit | a parser written as C++ for a PEG (`/` choice, `* + ?`, `"literals"`, `['a'-'z']` classes, rule references): a struct per rule (`value` follows the expression: tuple, variant, vector, optional, `std::unique_ptr` for a cycle; `text` is what it matched) and a `parse_<rule>` function, the rule names the user's own tokens; located errors for an undefined rule (with a fix-it), a duplicate, a missing `=` and left recursion, a warning for an unused rule, completion of rule names (`grammar.h`) | `demo_grammar` | no navigation from inside the grammar; 60 rules cost +4.4 s of compile time (#577) |
 | `args!` | Rust `clap` derive / Lyra | a command line written as tokens (`-v --verbose "help"; -n --count <N: int> = 3 "help"; <input: std::string> "help"`): an `options` struct (members from the long flags, `-` as `_`, the types and defaults the user's own C++), `parse(argc, argv)` over a Lyra parser that throws `std::runtime_error` with Lyra's message, and `help()`; located errors for a duplicate flag, a flag with no long name, a missing help string (with a fix-it) and a malformed entry, completion of the type (`args.h`; links Lyra, run cases in `args_test`) | `demo_args` | no navigation at a flag name inside the invocation; dashed members have no source position |
 | `tr!` | Rust `fluent` / `gettext` macros | a message looked up by its key in a catalog while the program compiles, `tr!<messages>(cart.items, count = 3)` becomes one `std::format` call with the `{name}` placeholders numbered and each argument evaluated once; an unknown key (with a did-you-mean fix-it), a missing argument (with a fix-it), a duplicate argument and a malformed placeholder are located errors, an unused argument a warning with a fix-it; completion of key segments with the message text as documentation (`tr.h`) | `demo_tr` | no hover on a key (K9); arguments are not parsed after an error (no recovery); a key segment cannot start with a digit |
+| `closure!` | Rust closures | a lambda from `closure!(|x| x > 1)`: `|a, b|` or `||` parameters (`auto&&`, `name: Type` in Rust's order, or a C++ declaration), an expression or block body, an optional `-> Type`, `[&]` captures by default, `move` for `[=] mutable` and a written `[p = std::move(p)]` list; a malformed closure is a located error and expands to a lambda of any arity so the code after it keeps compiling; no error is reported while the editor completes inside the body (`closure.h`) | `demo_closure` | at namespace scope write the capture list, `closure!([] |x| x > 1)` (#601); a typed parameter whose type has a top-level comma is split there |
 
 `demo/hello_kit.cpp` is the smoke test of `macro_kit`.
 
@@ -98,6 +99,8 @@ K5, K6 are #561; K7 is #562.
 - No K item: an empty invocation is refused before the macro runs. `bitflags!()` needs `ts = ^^{}` as default (#574).
 - No K item: running out of constexpr steps is silent. `json!` with about 330 keys and `html!` built with
   `std::string` fail with "did not produce a token sequence" and no mention of `-fconstexpr-steps` (#580).
+- No K item: a macro cannot ask the scope it is invoked in. `closure!` captures by reference by default, which a lambda at
+  namespace scope cannot have, so there it needs `closure!([] |x| x > 1)` (#601).
 - No K item: a macro-time floating-point overflow has no message (`qty!(1e308 km)`).
 - No K item: a computed value has no source tokens, so it is not a hover or go-to target (`qty!`, `tex!` folded constants) (#576).
 - No K item: the macro name prints its reflection argument as `^^(namespace)`:
