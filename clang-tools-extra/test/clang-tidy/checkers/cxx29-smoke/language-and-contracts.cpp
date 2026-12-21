@@ -1,6 +1,6 @@
-// RUN: clang-tidy -checks='-*,modernize-*,readability-*,performance-*' %s -- -std=c++29 -fcontract-evaluation-semantic=enforce 2>&1 | FileCheck --allow-empty %s
+// RUN: clang-tidy -checks='-*,modernize-*,readability-*,performance-*,cppcoreguidelines-init-variables,bugprone-unused-local-non-trivial-variable,bugprone-redundant-branch-condition,clang-analyzer-core.*,clang-analyzer-deadcode.*' %s -- -std=c++29 -fcontract-evaluation-semantic=enforce 2>&1 | FileCheck --allow-empty %s
 // RUN: cp %s %t.cpp
-// RUN: clang-tidy -checks='-*,modernize-*,readability-*,performance-*' -fix %t.cpp -- -std=c++29 -fcontract-evaluation-semantic=enforce
+// RUN: clang-tidy -checks='-*,modernize-*,readability-*,performance-*,cppcoreguidelines-init-variables,bugprone-unused-local-non-trivial-variable,bugprone-redundant-branch-condition,clang-analyzer-core.*,clang-analyzer-deadcode.*' -fix %t.cpp -- -std=c++29 -fcontract-evaluation-semantic=enforce
 // RUN: clang++ -std=c++29 -fsyntax-only -fcontract-evaluation-semantic=enforce %t.cpp
 // CHECK-NOT: warning:
 // CHECK-NOT: Assertion

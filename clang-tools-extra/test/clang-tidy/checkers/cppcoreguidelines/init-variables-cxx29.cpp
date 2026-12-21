@@ -61,6 +61,29 @@ int if_case(Pair pair) {
   return -1;
 }
 
+int decomposition_pattern(Pair pair) {
+  return match (pair) {
+    case [int first, int second] => first + second;
+  };
+}
+
+int guarded_pattern(Result result) {
+  return match (result) {
+    case {u32 value} if (value > 0u) => static_cast<int>(value);
+    case _ => 0;
+  };
+}
+
+int in_a_lambda(Result result) {
+  auto read = [](Result inner) {
+    return match (inner) {
+      case {u32 value} => static_cast<int>(value);
+      case {} => 0;
+    };
+  };
+  return read(result);
+}
+
 template <class T> int template_case(T subject) {
   return match (subject) {
     case {u32 value} => static_cast<int>(value);
