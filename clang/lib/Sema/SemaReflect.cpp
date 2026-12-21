@@ -256,8 +256,11 @@ public:
   // initializer; CWG1632).
   bool LambdaMayCaptureHere() const override {
     DeclContext *Parent = S.CurContext;
+    // The body of a requires-expression is a stopping place too, as in
+    // Sema::createLambdaClosureType: it is no block scope, so a lambda in it
+    // may capture only where 'this' can be used (CWG1632).
     while (!(Parent->isFunctionOrMethod() || Parent->isRecord() ||
-             Parent->isFileContext()))
+             Parent->isFileContext() || Parent->isRequiresExprBody()))
       Parent = Parent->getParent();
     while (isa<ExpansionStmtDecl>(Parent))
       Parent = Parent->getParent();

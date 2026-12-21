@@ -394,3 +394,34 @@ void completion_in_function() { (void)complete_capture!(hx_); }
 constexpr int completion_at_namespace = complete_capture!(hx_);
 // COMPLETE-FUNCTION: remark: macro completion kind=2 label=may_capture
 // COMPLETE-NAMESPACE: remark: macro completion kind=2 label=no_capture
+
+// ---------------------------------------------------------------------------
+// The body of a requires-expression is no block scope: Sema::createLambdaClosureType
+// stops at it, so a capture-default is rejected there unless 'this' can be used
+// (CWG1632: a non-static member function).
+
+void requires_body_in_function() {
+  constexpr bool b = requires { NO(); }; // plain-error {{non-local lambda expression cannot have a capture-default}}
+  (void)b;
+}
+template <class T> void requires_body_in_template() {
+  constexpr bool b = requires { NO(); }; // plain-error {{non-local lambda expression cannot have a capture-default}}
+  (void)b;
+}
+template <class T> void requires_body_in_if_constexpr() {
+  if constexpr (requires { NO(); }) {} // plain-error {{non-local lambda expression cannot have a capture-default}}
+}
+void requires_nested_requirement() {
+  constexpr bool b = requires { requires (NO() == 0); }; // plain-error {{non-local lambda expression cannot have a capture-default}}
+  (void)b;
+}
+struct RequiresBody {
+  static void in_static_member() {
+    constexpr bool b = requires { NO(); }; // plain-error {{non-local lambda expression cannot have a capture-default}}
+    (void)b;
+  }
+  void in_member() {
+    constexpr bool b = requires { YES(); };
+    (void)b;
+  }
+};
