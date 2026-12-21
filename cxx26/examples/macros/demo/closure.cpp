@@ -8,10 +8,26 @@
 
 #include "closure.h"
 
-// Outside a function a lambda cannot capture by default, so a closure written
-// here has no captures: the macro asks where it is invoked.
+// A lambda cannot capture by default here (namespace scope), so a closure
+// written here has no captures: the macro asks where it is invoked.
 constexpr auto positive = closure!(|x| x > 0);
 static_assert(positive(1) && !positive(0));
+
+// The body of a consteval block is a block scope, also at namespace scope, so
+// a closure captures by reference there.
+consteval {
+  int base = 2;
+  auto add_base = closure!(|x| x + base);
+  if (add_base(1) != 3)
+    throw 0;
+}
+
+// So does a default member initializer, which can name the other members.
+struct counter_state {
+  int step = 3;
+  int next = closure!(|x| x + step)(1);
+};
+static_assert(counter_state{}.next == 4);
 
 int main() {
   // The expression is the returned value; the parameter is `auto&&`.

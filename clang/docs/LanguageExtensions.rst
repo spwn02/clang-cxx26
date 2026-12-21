@@ -1797,9 +1797,13 @@ same name in an enclosing one.
 
 In the body of an expression macro (and in the non-library functions that it calls), ``std::meta::current_function()``,
 ``current_class()`` and ``current_namespace()`` describe the point of invocation, not the macro: a macro can ask what
-function it is used in (for instance to choose a capture default), or what class it is used in. Functions of
+function it is used in, or what class it is used in. Functions of
 namespace ``std`` that use ``current_function()`` themselves are exempt, and ``std::meta::access_context::current()`` is
-unchanged. ``clang/test/Reflection/expression-macro-current-scope.cpp`` pins the situations (#601).
+unchanged. ``clang/test/Reflection/expression-macro-current-scope.cpp`` pins the situations (#601). That is not the
+question whether a lambda the macro produces may have a capture-default ([expr.prim.lambda.capture]): the body of a
+consteval block is a block scope, but its evaluation point inhabits the enclosing scope ([meta.reflection.scope]), so at
+namespace or class scope ``current_function()`` throws in it. A macro asks that question with
+``std::meta::__x::__lambda_may_capture()``, described below.
 
 Name lookup for injected declarations is deliberately plain, because the paper leaves it open (its ``vtable_for``
 example: should code be able to refer to a declaration that a *later* injection introduces, as a variable template or a
@@ -1956,6 +1960,18 @@ type ``bool``. A variable declared ``auto`` from either is invalid. A statement 
 expression contains errors takes the recovery's names with it, so they are not highlighted: a range-based ``for`` whose
 range expression is an untyped recovery, and a ``return`` of one in a lambda whose return type is deduced. In an
 expression statement, a variable initializer or a ``for`` body the names are kept.
+
+``__lambda_may_capture()`` answers whether a lambda-expression written where the macro is invoked may have a
+capture-default or a simple-capture, so that a macro can choose between ``[&]`` and ``[]``. It is the rule the compiler
+applies to the lambda itself ([expr.prim.lambda.capture]): the innermost enclosing scope is a block scope (a function,
+lambda, constructor or coroutine body, the body of a consteval block, any compound statement) or the lambda is in a
+default member initializer; the compiler also accepts it wherever ``this`` can be odr-used (CWG1632), for instance in the
+declarator of a member function. It answers false at namespace scope, in a class outside a default member initializer
+and in a default argument, a default template argument, a static data member or variable template initializer, an
+array bound, a requires-clause, a ``static_assert`` there, or the ``noexcept`` specifier of a function that is not a
+member. Outside the body of a macro (and of the functions it calls) the answer is the same question for the point the
+evaluation is made from, as for ``current_function()``. ``clang/test/Reflection/expression-macro-lambda-may-capture.cpp``
+pins every context, and the ``closure!`` example uses it.
 
 The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``

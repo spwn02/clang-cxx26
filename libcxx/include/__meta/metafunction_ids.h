@@ -204,6 +204,7 @@ enum : unsigned {
   __metafn_is_completion,
   __metafn_macro_complete,
   __metafn_macro_recover,
+  __metafn_lambda_may_capture,
 };
 } // namespace __detail
 

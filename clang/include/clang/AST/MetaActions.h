@@ -149,6 +149,12 @@ public:
   // Returns the current declaration context.
   virtual Decl *CurrentCtx() const = 0;
 
+  // Returns whether a lambda-expression written where Sema currently is (for
+  // an expression macro, at its invocation) may have a capture-default or a
+  // simple-capture: the rule the lambda itself is checked against
+  // ([expr.prim.lambda.capture]).
+  virtual bool LambdaMayCaptureHere() const = 0;
+
   // Returns whether the declaration 'D' is accessible from 'Ctx'.
   virtual bool IsAccessible(NamedDecl *Target, DeclContext *Ctx,
                             CXXRecordDecl *NamingCls) = 0;

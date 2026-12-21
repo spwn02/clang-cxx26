@@ -248,6 +248,26 @@ public:
     return cast<Decl>(S.CurContext);
   }
 
+  // The test Sema::ActOnLambdaClosureQualifiers applies to a lambda's
+  // capture-default (keep the two in step), asked for a lambda that would be
+  // written at the current point: where its closure type would be declared
+  // must be a function (the innermost scope is then a block scope), or a
+  // contract assertion, or a place that can odr-use 'this' (a default member
+  // initializer; CWG1632).
+  bool LambdaMayCaptureHere() const override {
+    DeclContext *Parent = S.CurContext;
+    while (!(Parent->isFunctionOrMethod() || Parent->isRecord() ||
+             Parent->isFileContext()))
+      Parent = Parent->getParent();
+    while (isa<ExpansionStmtDecl>(Parent))
+      Parent = Parent->getParent();
+    return Parent->isFunctionOrMethod() ||
+           S.getContractScopeForContext(Parent) ||
+           (!S.getCurrentThisType().isNull() &&
+            !S.CheckCXXThisCapture(SourceLocation(), /*Explicit=*/true,
+                                   /*BuildAndDiagnose=*/false));
+  }
+
   bool IsAccessible(NamedDecl *Target, DeclContext *Ctx,
                     CXXRecordDecl *NamingCls) override {
     bool Result = false;

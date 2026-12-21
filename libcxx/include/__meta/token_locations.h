@@ -96,6 +96,27 @@ consteval bool __is_completion(token __where) {
   return __metafunction(__detail::__metafn_is_completion, __where);
 }
 
+// Whether a lambda-expression written where the macro being expanded is
+// invoked may have a capture-default or a simple-capture: its innermost
+// enclosing scope is a block scope (a function, lambda, constructor or
+// coroutine body, a consteval block, any compound statement), or it appears in
+// a default member initializer; the compiler also accepts one wherever `this`
+// can be odr-used (CWG1632), for instance in a member function's noexcept
+// specifier. At namespace scope, in class scope outside a default member
+// initializer, in a default argument, a default template argument, a static
+// data member or variable template initializer, an array bound, a
+// requires-clause or a static_assert there, a lambda may have no capture-default
+// and the macro must write `[]`.
+//
+// This is not what std::meta::current_function() answers: a consteval block's
+// evaluation point inhabits the enclosing scope ([meta.reflection.scope]), so
+// there current_function() throws although the block's body is a block scope.
+// Called outside the body of a macro (or of a function it calls) it answers
+// the same question for the point the evaluation is made from.
+consteval bool __lambda_may_capture() {
+  return __metafunction(__detail::__metafn_lambda_may_capture);
+}
+
 // Macro-authored completion candidates are considered only while completing
 // the token sequence containing the cursor. The editor replaces the
 // identifier prefix at the cursor, so for data-f^, insert_text should be

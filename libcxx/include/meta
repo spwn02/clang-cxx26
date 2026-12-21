@@ -1192,8 +1192,11 @@ public:
 // function (or lambda call operator) around `name!(...)`, its class, its
 // namespace. Where the invocation has no function or class (a global, a static
 // data member), current_function() throws as it does there outside a macro.
-// This is how a macro learns that, for instance, a lambda it produces has no
-// capture-default available.
+// Whether a lambda the macro produces may have a capture-default is another
+// question: the body of a consteval block is a block scope although its
+// evaluation point inhabits the enclosing scope, so current_function() throws
+// there at namespace and class scope. A macro asks it with
+// std::meta::__x::__lambda_may_capture() (<__meta/token_locations.h>).
 [[_Clang::__instantiation_dependent__]]
 consteval info current_function() {
   info __scope = __metafunction(__detail::__metafn_current_function);

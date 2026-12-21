@@ -1009,6 +1009,11 @@ static bool macro_recover(APValue &Result, ASTContext &C, MetaActions &Meta,
                           bool AllowInjection, QualType ResultTy,
                           SourceRange Range, ArrayRef<Expr *> Args,
                           Decl *ContainingDecl);
+static bool lambda_may_capture(APValue &Result, ASTContext &C,
+                               MetaActions &Meta, EvalFn Evaluator,
+                               DiagFn Diagnoser, bool AllowInjection,
+                               QualType ResultTy, SourceRange Range,
+                               ArrayRef<Expr *> Args, Decl *ContainingDecl);
 static bool readStringArguments(ASTContext &C, EvalFn Evaluator,
                                 SourceRange Range, Expr *LenArg, Expr *DataArg,
                                 std::string &Out,
@@ -1197,6 +1202,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 1, 1, is_completion },
   { Metafunction::MFRK_bool, 10, 10, macro_complete },
   { Metafunction::MFRK_bool, 1, 1, macro_recover },
+  { Metafunction::MFRK_bool, 0, 0, lambda_may_capture },
 };
 constexpr const unsigned NumMetafunctions = sizeof(Metafunctions) /
                                             sizeof(Metafunction);
@@ -3189,6 +3195,23 @@ static bool macro_recover(APValue &Result, ASTContext &C, MetaActions &Meta,
                           SourceRange Range, ArrayRef<Expr *> Args,
                           Decl *ContainingDecl) {
   return true;
+}
+
+// std::meta::__x::__lambda_may_capture(): whether a lambda-expression written
+// where the macro whose body is being evaluated is invoked may have a
+// capture-default or a simple-capture. A macro expands at its invocation, and
+// Sema is there while the body is evaluated; outside a macro body the answer
+// is the same question for the point the evaluation is made from, as for
+// current_function(). It is not answered from the scope current_function()
+// reports: a consteval block's evaluation point inhabits the enclosing scope
+// ([meta.reflection.scope]), but its body is a block scope.
+static bool lambda_may_capture(APValue &Result, ASTContext &C,
+                               MetaActions &Meta, EvalFn Evaluator,
+                               DiagFn Diagnoser, bool AllowInjection,
+                               QualType ResultTy, SourceRange Range,
+                               ArrayRef<Expr *> Args, Decl *ContainingDecl) {
+  assert(ResultTy == C.BoolTy);
+  return SetAndSucceed(Result, makeBool(C, Meta.LambdaMayCaptureHere()));
 }
 
 /// identifier_of(token_sequence): the spelling of a single identifier token,
