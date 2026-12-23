@@ -3,4 +3,4 @@ refs-cc-param must-contain  2:39
 refs-cc-param must-contain  4:13
 refs-cc-auto  must-contain  2:39
 refs-cc-auto  must-contain  5:10
-hover-cc      must-contain  template-template-param `CC`
+hover-cc      must-contain  ### template-template-param --- ```cpp // In S<CC...> public: template <class> concept... CC ```

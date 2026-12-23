@@ -430,7 +430,8 @@ struct Fragment {
     /// Valid values are enum Config::CommentFormatPolicy values:
     /// - Plaintext: Treat comments as plain text.
     /// - Markdown: Treat comments as Markdown.
-    /// - Doxygen: Treat comments as doxygen.
+    /// - Doxygen: Treat comments as doxygen (and markdown). The default.
+    /// A fenced or \\code block without a language is shown as C++.
     std::optional<Located<std::string>> CommentFormat;
   };
   DocumentationBlock Documentation;

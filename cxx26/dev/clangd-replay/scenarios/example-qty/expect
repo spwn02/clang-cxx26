@@ -15,7 +15,7 @@ semantic-tokens must-contain 8:31:2:type
 semantic-tokens never-contain 8:31:2:unknown
 # Hover on a unit of a valid invocation shows the unit's documentation, though
 # another invocation in the file is wrong.
-hover-km must-contain variable `km`
+hover-km must-contain ### variable --- ```cpp // In namespace units constexpr unit km
 hover-km must-contain Type: `const unit`
 hover-km must-contain The kilometre: 1000 metres.
 hover-km never-contain The metre

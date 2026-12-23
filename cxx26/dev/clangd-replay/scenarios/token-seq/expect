@@ -15,12 +15,12 @@ fold         must-contain 31-33
 sem2         must-contain 38:24:3
 sem2         must-contain 25:16:1
 sem2         must-contain 26:16:1
-hover-macro-use must-contain Parameters: - `int x` Value = `2` --- ```cpp consteval std::meta::token_sequence inc(int x) ```
+hover-macro-use must-contain ### function --- ```cpp consteval std::meta::token_sequence inc(int x) ``` --- ### Parameters - `int x` --- ### Returns `class std::meta::token_sequence` --- Value = `2`
 def-macro-use must-contain 37:9
 refs-macro-use must-contain 37:9
 refs-macro-use must-contain 38:24
 def-member   must-contain 42:11
 def-stmt     must-contain 42:11
 def-decl     must-contain 48:9
-hover-member must-contain instance-method `bump`
-hover-decl   must-contain function `declare_it`
+hover-member must-contain ### instance-method --- ```cpp // In Holder public: consteval std::meta::token_sequence bump(this Holder &self, int n) ```
+hover-decl   must-contain ### function --- ```cpp consteval std::meta::token_sequence declare_it(std::meta::token_sequence name) ```

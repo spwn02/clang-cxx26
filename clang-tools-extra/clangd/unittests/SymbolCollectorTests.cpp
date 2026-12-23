@@ -1576,6 +1576,24 @@ TEST_F(SymbolCollectorTest, Documentation) {
                         forCodeCompletion(false))));
 }
 
+TEST_F(SymbolCollectorTest, DocumentationInNamedModule) {
+  // A module is never indexed with the preamble, the only index that stores
+  // the documentation of class members; this one stores it for a module.
+  const std::string Main = R"(
+    export module M;
+    // doc Foo
+    export struct Foo {
+      // doc f
+      int f();
+    };
+  )";
+  CollectorOpts.StoreAllDocumentation = false;
+  runSymbolCollector(/*Header=*/"", Main, {"-std=c++20"});
+  EXPECT_THAT(Symbols, Contains(AllOf(qName("Foo"), doc("doc Foo"))));
+  EXPECT_THAT(Symbols, Contains(AllOf(qName("Foo::f"), doc("doc f"),
+                                      forCodeCompletion(false))));
+}
+
 TEST_F(SymbolCollectorTest, DocumentationInMain) {
   const std::string Header = R"(
     // doc Foo

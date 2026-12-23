@@ -4854,6 +4854,10 @@ TEST(Hover, ParseDocumentation) {
 @return something)",
                }};
 
+  // These cases are the paragraph splitting of the plain text format.
+  Config Cfg;
+  Cfg.Documentation.CommentFormat = Config::CommentFormatPolicy::PlainText;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
   for (const auto &C : Cases) {
     markup::Document Output;
     parseDocumentation(C.Documentation, Output);
@@ -4862,6 +4866,68 @@ TEST(Hover, ParseDocumentation) {
     EXPECT_EQ(Output.asMarkdown(), C.ExpectedRenderMarkdown);
     EXPECT_EQ(Output.asPlainText(), C.ExpectedRenderPlainText);
   }
+}
+
+TEST(Hover, ParseDocumentationCodeFences) {
+  // A fenced code block keeps its lines (no hard line breaks, no escaping) and
+  // names a language for an editor to highlight it: C++ unless the fence says.
+  llvm::StringRef Doc = R"(Maps the value.
+
+```
+auto x = o.map([](int v) {
+    return v + 1;
+
+});
+```
+
+```py
+print(1)
+```
+Done.)";
+  llvm::StringRef Expected = R"(Maps the value.
+
+```cpp
+auto x = o.map([](int v) {
+    return v + 1;
+
+});
+```
+
+```py
+print(1)
+```
+
+Done.)";
+  for (auto Format : {Config::CommentFormatPolicy::Markdown,
+                      Config::CommentFormatPolicy::Doxygen}) {
+    Config Cfg;
+    Cfg.Documentation.CommentFormat = Format;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    markup::Document Output;
+    parseDocumentation(Doc, Output);
+    EXPECT_EQ(Output.asMarkdown(), Expected) << static_cast<int>(Format);
+  }
+
+  // Text that is not a comment (a macro's completion documentation) has no
+  // Doxygen commands: a LaTeX macro's `\right` stays as written.
+  {
+    markup::Document Output;
+    parseMarkdownDocumentation("Closed by \\right).", Output);
+    EXPECT_EQ(Output.asMarkdown(), "Closed by \\right).");
+  }
+
+  // Doxygen lays out the commands of a comment that has no declaration around
+  // it (a completion item): parameters in the order written, then the result.
+  Config Cfg;
+  Cfg.Documentation.CommentFormat = Config::CommentFormatPolicy::Doxygen;
+  WithContextValue WithCfg(Config::Key, std::move(Cfg));
+  markup::Document Output;
+  parseDocumentation("Adds.\n\\param b second\n\\param a first\n"
+                     "\\return the sum",
+                     Output);
+  EXPECT_EQ(Output.asMarkdown(), "Adds.\n\n### Parameters\n\n"
+                                 "- `b` - second\n- `a` - first\n\n"
+                                 "### Returns\n\nthe sum");
 }
 
 // This is a separate test as headings don't create any differences in
@@ -4893,7 +4959,12 @@ TEST(Hover, PresentRulers) {
       "```cpp\n"
       "def\n"
       "```";
-  EXPECT_EQ(HI.present(MarkupKind::Markdown), ExpectedMarkdown);
+  {
+    Config Cfg;
+    Cfg.Documentation.CommentFormat = Config::CommentFormatPolicy::PlainText;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    EXPECT_EQ(HI.present(MarkupKind::Markdown), ExpectedMarkdown);
+  }
 
   llvm::StringRef ExpectedDoxygenMarkdown = //
       "### variable\n"

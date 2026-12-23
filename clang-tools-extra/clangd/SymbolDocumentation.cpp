@@ -288,6 +288,10 @@ public:
         }
       }
     }
+    // Doxygen takes a block without a language to be in the language of the
+    // source it documents; name it so that an editor can highlight it.
+    if (CodeLang.empty())
+      CodeLang = "cpp";
 
     std::string CodeBlockText;
 
@@ -535,6 +539,42 @@ void SymbolDocCommentVisitor::detailedDocToMarkup(markup::Document &Out) const {
       ParagraphToMarkupDocument(Out.addParagraph(), Traits).visit(P);
     }
   }
+}
+
+void SymbolDocCommentVisitor::docToMarkup(markup::Document &Out) const {
+  if (BriefParagraph)
+    briefToMarkup(Out.addParagraph());
+  detailedDocToMarkup(Out);
+  // \tparam and \param, each list in the order the comment has them.
+  auto ParamsToMarkup = [&](llvm::StringRef Heading, auto &Params) {
+    if (Params.empty())
+      return;
+    llvm::SmallVector<const comments::BlockCommandComment *> Sorted;
+    for (const auto &Entry : Params)
+      Sorted.push_back(Entry.second);
+    llvm::sort(Sorted, [](const auto *L, const auto *R) {
+      return L->getBeginLoc() < R->getBeginLoc();
+    });
+    Out.addHeading(3).appendText(Heading);
+    markup::BulletList &List = Out.addBulletList();
+    for (const auto *Command : Sorted) {
+      markup::Paragraph &P = List.addItem().addParagraph();
+      if (const auto *TP = dyn_cast<comments::TParamCommandComment>(Command))
+        P.appendCode(TP->getParamNameAsWritten());
+      else
+        P.appendCode(
+            cast<comments::ParamCommandComment>(Command)->getParamNameAsWritten());
+      P.appendText(" - ");
+      ParagraphToMarkupDocument(P, Traits).visit(Command->getParagraph());
+    }
+  };
+  ParamsToMarkup("Template Parameters", TemplateParameters);
+  ParamsToMarkup("Parameters", Parameters);
+  if (ReturnParagraph || !RetvalCommands.empty())
+    Out.addHeading(3).appendText("Returns");
+  if (ReturnParagraph)
+    returnToMarkup(Out.addParagraph());
+  retvalsToMarkup(Out);
 }
 
 void SymbolDocCommentVisitor::templateTypeParmDocToMarkup(

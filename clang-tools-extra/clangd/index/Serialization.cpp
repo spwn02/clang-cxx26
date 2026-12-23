@@ -460,7 +460,9 @@ readCompileCommand(Reader CmdReader, llvm::ArrayRef<llvm::StringRef> Strings) {
 //   - 21: the scope of a symbol no longer names an inline namespace of the
 //     standard library (std::meta::, not std::__1::meta::__reflection_v2::);
 //     a stored scope with it never matches the scope a query asks for.
-constexpr static uint32_t Version = 21;
+//   - 22: the members of a named module's classes carry their documentation;
+//     a stored shard without it would never be indexed again.
+constexpr static uint32_t Version = 22;
 
 llvm::Expected<IndexFileIn> readRIFF(llvm::StringRef Data,
                                      SymbolOrigin Origin) {

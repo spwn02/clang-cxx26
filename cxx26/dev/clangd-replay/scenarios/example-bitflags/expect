@@ -9,7 +9,7 @@ semantic-tokens must-contain 5:41:4:variable:readonly,static
 semantic-tokens never-contain 3:40:4:variable
 semantic-tokens never-contain 3:92:4:variable
 # Hover on a flag in user code shows its declaration.
-hover-flag-use must-contain static-property `permissions::read`
+hover-flag-use must-contain ### static-property --- ```cpp // In permissions public: constexpr permissions read 
 hover-flag-use must-contain Type: `const permissions`
 hover-flag-use must-contain constexpr permissions read
 hover-flag-use never-contain mask_

@@ -127,6 +127,12 @@ public:
 
   /// Converts all unhandled comment commands to a markup document.
   void detailedDocToMarkup(markup::Document &Out) const;
+
+  /// Converts the whole comment to a markup document, for a context that has
+  /// no declaration to lay it out around (a completion item, a signature): the
+  /// brief, the detailed documentation, the template parameters and parameters
+  /// in the order written, and the return value(s).
+  void docToMarkup(markup::Document &Out) const;
   /// Converts the "brief" command(s) to a markup document.
   void briefToMarkup(markup::Paragraph &Out) const;
   /// Converts the "return" command(s) to a markup document.

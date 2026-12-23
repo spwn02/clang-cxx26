@@ -190,6 +190,24 @@ CompletionItemKind toCompletionItemKind(const CodeCompletionResult &Res,
   llvm_unreachable("Unhandled CodeCompletionResult::ResultKind.");
 }
 
+// For an instantiation of a member of a class template, the member as written
+// in the template, where the index stores the documentation.
+const NamedDecl &declForDocumentation(const NamedDecl &D) {
+  // A member template of a class template specialization (`map` in
+  // `Option<int>::map<F>`), which adjustDeclToTemplate does not handle.
+  if (const auto *TD = dyn_cast<RedeclarableTemplateDecl>(&D)) {
+    while (!TD->isMemberSpecialization())
+      if (const auto *From = TD->getInstantiatedFromMemberTemplate())
+        TD = From;
+      else
+        break;
+    return *TD;
+  }
+  if (const auto *Adjusted = dyn_cast<NamedDecl>(&adjustDeclToTemplate(D)))
+    return *Adjusted;
+  return D;
+}
+
 // FIXME: find a home for this (that can depend on both markup and Protocol).
 MarkupContent renderDoc(const markup::Document &Doc, MarkupKind Kind) {
   MarkupContent Result;
@@ -1916,7 +1934,14 @@ public:
         }
         if (!Candidate.Documentation.empty()) {
           Item.Documentation.emplace();
-          parseDocumentation(Candidate.Documentation, *Item.Documentation);
+          // The macro's text, not a comment: no Doxygen commands in it
+          // (`\right` in a LaTeX macro's documentation is LaTeX).
+          if (Config::current().Documentation.CommentFormat ==
+              Config::CommentFormatPolicy::PlainText)
+            parseDocumentation(Candidate.Documentation, *Item.Documentation);
+          else
+            parseMarkdownDocumentation(Candidate.Documentation,
+                                       *Item.Documentation);
         }
         Output.Completions.push_back(std::move(Item));
       }
@@ -2099,15 +2124,8 @@ private:
         for (auto &Cand : C.first) {
           if (Cand.SemaResult &&
               Cand.SemaResult->Kind == CodeCompletionResult::RK_Declaration) {
-            const NamedDecl *DeclToLookup = Cand.SemaResult->getDeclaration();
-            // For instantiations of members of class templates, the
-            // documentation will be stored at the member's original
-            // declaration.
-            if (const NamedDecl *Adjusted =
-                    dyn_cast<NamedDecl>(&adjustDeclToTemplate(*DeclToLookup))) {
-              DeclToLookup = Adjusted;
-            }
-            auto ID = clangd::getSymbolID(DeclToLookup);
+            auto ID = clangd::getSymbolID(
+                &declForDocumentation(*Cand.SemaResult->getDeclaration()));
             if (!ID)
               continue;
             Req.IDs.insert(ID);
@@ -2762,9 +2780,17 @@ CompletionItem CodeCompletion::render(const CodeCompleteOptions &Opts) const {
   LSP.labelDetails->detail = Signature;
 
   LSP.kind = Kind;
-  LSP.detail = BundleSize > 1
-                   ? std::string(llvm::formatv("[{0} overloads]", BundleSize))
-                   : ReturnType;
+  if (BundleSize > 1)
+    LSP.detail = std::string(llvm::formatv("[{0} overloads]", BundleSize));
+  else if ((Kind == CompletionItemKind::Function ||
+            Kind == CompletionItemKind::Method ||
+            Kind == CompletionItemKind::Constructor) &&
+           !Signature.empty())
+    // The declaration, which an editor shows (and highlights) above the
+    // documentation: `int get() const` rather than just `int`.
+    LSP.detail = (ReturnType.empty() ? "" : ReturnType + " ") + Name + Signature;
+  else
+    LSP.detail = ReturnType;
   LSP.deprecated = Deprecated;
   // Combine header information and documentation in LSP `documentation` field.
   // This is not quite right semantically, but tends to display well in editors.

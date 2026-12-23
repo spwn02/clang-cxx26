@@ -234,7 +234,9 @@ struct Config {
   };
 
   struct {
-    CommentFormatPolicy CommentFormat = CommentFormatPolicy::PlainText;
+    // Doxygen also renders the Markdown a comment uses (code fences, inline
+    // code, emphasis), so that an editor can highlight its code blocks.
+    CommentFormatPolicy CommentFormat = CommentFormatPolicy::Doxygen;
   } Documentation;
 };
 

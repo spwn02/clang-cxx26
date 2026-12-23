@@ -1141,7 +1141,9 @@ const Symbol *SymbolCollector::addDeclaration(const NamedDecl &ND, SymbolID ID,
     }
   };
   if (!(S.Flags & Symbol::IndexedForCodeCompletion)) {
-    if (Opts.StoreAllDocumentation)
+    // A named module plays the part of a header, but unlike a header it is
+    // never indexed with the preamble: only this index has its members' docs.
+    if (Opts.StoreAllDocumentation || ND.isInNamedModule())
       UpdateDoc();
     Symbols.insert(S);
     return Symbols.find(S.ID);

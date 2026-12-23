@@ -369,7 +369,7 @@ class A:
 class B:
     pass
 @endcode)",
-       R"(```
+       R"(```cpp
 int code() { return 0; }
 ```
 
@@ -390,7 +390,7 @@ class A:
 class B:
     pass
 ```)",
-       R"(```
+       R"(```cpp
 int code() { return 0; }
 ```
 
@@ -475,7 +475,7 @@ class C:
     pass
 ~~~
 )",
-       R"(```
+       R"(```cpp
 int backticks() { return 0; }
 ```
 
@@ -487,11 +487,11 @@ int backticks_lang() { return 0; }
 int backticks_lang_plus() { return 0; }
 ```
 
-```
+```cpp
 int tilde() { return 0; }
 ```
 
-```
+```cpp
 int tilde_many() { return 0; }
 ```
 
@@ -513,7 +513,7 @@ class B:
 class C:
     pass
 ```)",
-       R"(```
+       R"(```cpp
 int backticks() { return 0; }
 ```
 
@@ -525,11 +525,11 @@ int backticks_lang() { return 0; }
 int backticks_lang_plus() { return 0; }
 ```
 
-```
+```cpp
 int tilde() { return 0; }
 ```
 
-```
+```cpp
 int tilde_many() { return 0; }
 ```
 
@@ -575,10 +575,10 @@ class C:
 // this code block is missing end backticks
 
 )",
-       R"(```
+       R"(```cpp
 // this code block is missing end backticks
 ```)",
-       R"(```
+       R"(```cpp
 // this code block is missing end backticks
 ```)",
        R"(// this code block is missing end backticks)"},
@@ -615,7 +615,7 @@ int function() { return 0; }
        R"(\*\*Note:\*\*  
 Show that code blocks are correctly separated
 
-```
+```cpp
 /// Without the markdown preprocessing, this line and the line above would be part of the @note paragraph.
 
 /// With preprocessing, the code block is correctly separated from the @note paragraph.
@@ -625,7 +625,7 @@ int function() { return 0; }
        R"(**Note:**  
 Show that code blocks are correctly separated
 
-```
+```cpp
 /// Without the markdown preprocessing, this line and the line above would be part of the @note paragraph.
 
 /// With preprocessing, the code block is correctly separated from the @note paragraph.
@@ -651,7 +651,7 @@ int function() { return 0; }
        R"(\*\*Note:\*\*  
 Show that code blocks are correctly separated
 
-```
+```cpp
 /// Without the markdown preprocessing, this line and the line above would be part of the @note paragraph.
 
 /// With preprocessing, the code block is correctly separated from the @note paragraph.
@@ -661,7 +661,7 @@ int function() { return 0; }
        R"(**Note:**  
 Show that code blocks are correctly separated
 
-```
+```cpp
 /// Without the markdown preprocessing, this line and the line above would be part of the @note paragraph.
 
 /// With preprocessing, the code block is correctly separated from the @note paragraph.

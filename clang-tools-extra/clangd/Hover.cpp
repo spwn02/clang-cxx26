@@ -1814,7 +1814,8 @@ void parseDocumentationParagraph(llvm::StringRef Text, markup::Paragraph &Out) {
   Out.appendText(Text);
 }
 
-void parseDocumentation(llvm::StringRef Input, markup::Document &Output) {
+static void parseDocumentationParagraphs(llvm::StringRef Input,
+                                         markup::Document &Output) {
   // A documentation string is treated as a sequence of paragraphs,
   // where the paragraphs are seperated by at least one empty line
   // (meaning 2 consecutive newline characters).
@@ -1831,6 +1832,54 @@ void parseDocumentation(llvm::StringRef Input, markup::Document &Output) {
     if (!Paragraph.empty())
       parseDocumentationParagraph(Paragraph, Output.addParagraph());
   }
+}
+
+void parseDocumentation(llvm::StringRef Input, markup::Document &Output) {
+  switch (Config::current().Documentation.CommentFormat) {
+  case Config::CommentFormatPolicy::PlainText:
+    parseDocumentationParagraphs(Input, Output);
+    return;
+  case Config::CommentFormatPolicy::Doxygen:
+    SymbolDocCommentVisitor(Input, CommentOptions()).docToMarkup(Output);
+    return;
+  case Config::CommentFormatPolicy::Markdown:
+    parseMarkdownDocumentation(Input, Output);
+    return;
+  }
+}
+
+void parseMarkdownDocumentation(llvm::StringRef Input,
+                                markup::Document &Output) {
+  // A fenced code block becomes a code block, which keeps its lines as they
+  // are and names its language for an editor to highlight it; a block without
+  // a language is C++, the language clangd documents.
+  size_t TextBegin = 0;
+  size_t Pos = 0;
+  auto NextLine = [&] {
+    size_t End = std::min(Input.find('\n', Pos), Input.size());
+    llvm::StringRef Line = Input.slice(Pos, End);
+    Pos = End < Input.size() ? End + 1 : End;
+    return Line;
+  };
+  while (Pos < Input.size()) {
+    size_t LineBegin = Pos;
+    std::optional<CodeFenceOpen> Open = parseCodeFenceOpen(NextLine());
+    if (!Open)
+      continue;
+    parseDocumentationParagraphs(Input.slice(TextBegin, LineBegin), Output);
+    std::string Code;
+    while (Pos < Input.size()) {
+      llvm::StringRef Line = NextLine();
+      if (isCodeFenceClose(Line, Open->Fence))
+        break;
+      Code += Line;
+      Code += '\n';
+    }
+    Output.addCodeBlock(std::move(Code),
+                        Open->Lang.empty() ? "cpp" : Open->Lang.str());
+    TextBegin = Pos;
+  }
+  parseDocumentationParagraphs(Input.substr(TextBegin), Output);
 }
 llvm::raw_ostream &operator<<(llvm::raw_ostream &OS,
                               const HoverInfo::PrintedType &T) {

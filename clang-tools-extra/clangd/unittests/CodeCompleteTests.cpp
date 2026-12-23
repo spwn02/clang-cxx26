@@ -52,6 +52,7 @@ using ::testing::ElementsAre;
 using ::testing::Field;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
+using ::testing::IsSupersetOf;
 using ::testing::Not;
 using ::testing::UnorderedElementsAre;
 using ContextKind = CodeCompletionContext::Kind;
@@ -1333,7 +1334,8 @@ TEST(CompletionTest, Documentation) {
                 doc("Annotation: custom_annotation\n\nNon-doxygen comment."))));
   EXPECT_THAT(
       Results.Completions,
-      Contains(AllOf(named("bar"), doc("Doxygen comment.\n\\param int a"))));
+      Contains(AllOf(named("bar"),
+                     doc("Doxygen comment.\n\nParameters\n\n- int - a"))));
   EXPECT_THAT(Results.Completions,
               Contains(AllOf(named("baz"), doc("Multi-line block comment"))));
 }
@@ -2424,6 +2426,64 @@ TEST(CompletionTest, OverloadBundlingSameFileDifferentURI) {
   EXPECT_EQ(2u, R.BundleSize);
 }
 
+TEST(CompletionTest, DetailIsTheDeclaration) {
+  CodeCompletion C;
+  C.Name = "x";
+  C.Signature = "(bool) const";
+  C.ReturnType = "int";
+  C.Kind = CompletionItemKind::Method;
+  CodeCompleteOptions Opts;
+  EXPECT_EQ(C.render(Opts).detail, "int x(bool) const");
+  // A constructor has no return type.
+  C.Name = "Foo";
+  C.Signature = "(int)";
+  C.ReturnType = "";
+  C.Kind = CompletionItemKind::Constructor;
+  EXPECT_EQ(C.render(Opts).detail, "Foo(int)");
+  // A variable keeps its type, a bundle its overload count.
+  C.Name = "v";
+  C.Signature = "";
+  C.ReturnType = "int";
+  C.Kind = CompletionItemKind::Variable;
+  EXPECT_EQ(C.render(Opts).detail, "int");
+  C.Kind = CompletionItemKind::Function;
+  C.Signature = "(…)";
+  C.BundleSize = 2;
+  EXPECT_EQ(C.render(Opts).detail, "[2 overloads]");
+}
+
+TEST(CompletionTest, DocumentationOfMemberTemplateFromIndex) {
+  // A member of a class template is documented at the template as written,
+  // where the index stores it; completion on a specialization looks it up
+  // there, for a member template too.
+  TestTU TU;
+  TU.HeaderCode = R"cpp(
+    template <class T> struct Opt {
+      T get() const { return T(); }
+      template <class F> auto map(F f) const { return f(T()); }
+      template <class Self, class F> auto map2(this Self &&self, F f) {
+        return f(T());
+      }
+    };
+  )cpp";
+  TU.ExtraArgs = {"-std=c++23"};
+  // The symbols of the header, taken before the incomplete code is added.
+  SymbolSlab Header = TU.headerSymbols();
+  std::vector<Symbol> IndexSymbols;
+  for (llvm::StringRef Name : {"get", "map", "map2"}) {
+    Symbol S = findSymbol(Header, ("Opt::" + Name).str());
+    S.Documentation = Name;
+    IndexSymbols.push_back(S);
+  }
+  Annotations Main("void f() { Opt<int> o; o.^ }");
+  TU.Code = Main.code().str();
+  auto Results = completions(TU, Main.point(), IndexSymbols);
+  EXPECT_THAT(Results.Completions,
+              IsSupersetOf({AllOf(named("get"), doc("get")),
+                            AllOf(named("map"), doc("map")),
+                            AllOf(named("map2"), doc("map2"))}));
+}
+
 TEST(CompletionTest, DocumentationFromChangedFileCrash) {
   MockFS FS;
   auto FooH = testPath("foo.h");
@@ -2575,7 +2635,8 @@ TEST(CompletionTest, Render) {
   EXPECT_EQ(R.insertText, "Foo::x");
   EXPECT_EQ(R.insertTextFormat, InsertTextFormat::PlainText);
   EXPECT_EQ(R.filterText, "x");
-  EXPECT_EQ(R.detail, "int");
+  // A function's detail is its declaration, shown above the documentation.
+  EXPECT_EQ(R.detail, "int x(bool) const");
   EXPECT_EQ(R.documentation->value, "From \"foo.h\"\n\nThis is x()");
   EXPECT_THAT(R.additionalTextEdits, IsEmpty());
   EXPECT_EQ(R.sortText, sortText(1.0, "x"));

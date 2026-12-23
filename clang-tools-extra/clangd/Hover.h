@@ -153,6 +153,10 @@ inline bool operator==(const HoverInfo::PassType &LHS,
 // Try to infer structure of a documentation comment (e.g. line breaks).
 // FIXME: move to another file so CodeComplete doesn't depend on Hover.
 void parseDocumentation(llvm::StringRef Input, markup::Document &Output);
+// Parses Markdown documentation that is not a comment (no Doxygen commands):
+// paragraphs, and fenced code blocks named C++ unless the fence says.
+void parseMarkdownDocumentation(llvm::StringRef Input,
+                                markup::Document &Output);
 
 llvm::raw_ostream &operator<<(llvm::raw_ostream &,
                               const HoverInfo::PrintedType &);

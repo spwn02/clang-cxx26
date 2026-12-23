@@ -14,7 +14,7 @@
 # CHECK-NEXT:     {
 # CHECK-NEXT:       "documentation": {
 # CHECK-NEXT:         "kind": "markdown",
-# CHECK-NEXT:         "value": "comment `markdown` \\_escape\\_"
+# CHECK-NEXT:         "value": "comment `markdown` _escape_"
 # CHECK-NEXT:       },
 # CHECK-NEXT:       "label": "x(int) -> void",
 # CHECK-NEXT:       "parameters": [

@@ -135,6 +135,11 @@ Hover
   class templates defined in a header
 - Fixed a bug that prevented documentation from being shown for
   abbreviated function templates
+- ``Documentation.CommentFormat`` now defaults to ``Doxygen``, which also
+  renders the Markdown a comment uses. A fenced or ``\code`` block without a
+  language is shown as C++, so that an editor can highlight it, in hover,
+  completion and signature help alike; with ``Markdown`` a fenced block keeps
+  its lines as written instead of becoming a paragraph
 
 Cross-references
 ^^^^^^^^^^^^^^^^
@@ -182,6 +187,14 @@ Code completion
 - Header insertion now checks ``AngledHeaders`` and ``QuotedHeaders``
   against resolved rather than spelled paths, consistent with the
   existing behaviour of include-cleaner diagnostics.
+- The ``detail`` of a function, method or constructor item is its
+  declaration (``int get() const``) rather than its return type, which an
+  editor shows above the item's documentation
+- Documentation is shown for member templates of class templates (a ``map``
+  member template of ``Option<T>`` completed on an ``Option<int>``), and for
+  the members of classes declared in a named module, which the background
+  index now stores (the index format version is bumped, so existing shards
+  are rebuilt)
 
 Code actions
 ^^^^^^^^^^^^

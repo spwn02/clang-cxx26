@@ -98,8 +98,9 @@ public:
     /// This only affects system headers.
     bool CollectReserved = false;
     /// If set to true, SymbolCollector will collect doc for all symbols.
-    /// Note that documents of symbols being indexed for completion will always
-    /// be collected regardless of this option.
+    /// Note that documents of symbols being indexed for completion, and of
+    /// symbols attached to a named module, will always be collected regardless
+    /// of this option.
     bool StoreAllDocumentation = false;
     /// If this is set, only collect symbols/references from a file if
     /// `FileFilter(SM, FID)` is true. If not set, all files are indexed.

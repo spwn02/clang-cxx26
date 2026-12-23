@@ -43,13 +43,13 @@ semantic-tokens must-contain 5:98:6:string
 semantic-tokens never-contain 5:98:6:unknown
 # Hover on a column of a valid query shows the member the anchor names: its
 # type and declaration, though other queries in the file are wrong.
-hover-age must-contain field `age`
+hover-age must-contain ### field --- ```cpp // In users public: int age ```
 hover-age must-contain Type: `int`
 hover-age must-contain int age
 hover-age never-contain field `name`
 hover-age never-contain std::string name
 # Hover on the table shows the struct.
-hover-table must-contain struct `users`
+hover-table must-contain ### struct --- ```cpp // In namespace shop struct users 
 hover-table never-contain struct `orders`
 # Renaming the member edits the query tokens that name it, in the queries that
 # resolve, and not the other columns; go-to-definition of the column reaches

@@ -31,7 +31,7 @@ semantic-tokens must-contain 15:33:4:variable
 semantic-tokens never-contain 15:33:4:unknown
 # Hover on a start tag shows the documentation of its anchor, though another
 # invocation in the file is wrong.
-hover-ul must-contain variable `ul`
+hover-ul must-contain ### variable --- ```cpp // In namespace html_lib::tag constexpr tag_info ul 
 hover-ul must-contain The ul element: an unordered list.
 hover-ul must-contain html_lib::tag
 hover-ul never-contain The ol element

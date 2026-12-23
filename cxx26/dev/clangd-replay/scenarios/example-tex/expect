@@ -44,10 +44,10 @@ semantic-tokens must-contain 13:59:1:number
 semantic-tokens never-contain 13:59:1:unknown
 # Hover on a standalone variable of a valid invocation shows the C++ variable
 # (the formula's b, then d), though others in the file are wrong.
-hover-b must-contain param `b`
+hover-b must-contain ### param --- ```cpp // In area double b ```
 hover-b must-contain Type: `double`
 hover-b never-contain param `d`
-hover-d must-contain param `d`
+hover-d must-contain ### param --- ```cpp // In area double d ```
 hover-d never-contain param `b`
 # A letter split out of '4ac' is a made token: it has no hover today (a gap,
 # K5/K6), and it is not the parameter 'a' either.
@@ -77,7 +77,7 @@ completion-command never-contain fread edits=
 # same, with the operators and brackets.
 completion-bare must cdot edits= insertText=cdot kind=14 detail=a \cdot b documentation=Multiplication.
 completion-bare must times edits= insertText=times kind=14 detail=a \times b documentation=Multiplication.
-completion-bare must left edits= insertText=left kind=14 detail=\left( ... \right) documentation=An opening parenthesis, closed by \\right).
+completion-bare must left edits= insertText=left kind=14 detail=\left( ... \right) documentation=An opening parenthesis, closed by \right).
 completion-bare must omega edits= insertText=omega kind=14 detail=Greek letter documentation=The Greek letter omega: the C++ variable omega.
 completion-bare never-contain insertText=sin
 completion-bare never-contain insertText=upsilon
