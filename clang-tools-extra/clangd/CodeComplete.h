@@ -193,6 +193,9 @@ struct CodeCompletion {
   std::string SnippetSuffix;
   // Type to be displayed for this completion.
   std::string ReturnType;
+  // The explicit object parameter of a method (`this Self &&self`), which a
+  // call does not pass, so Signature leaves it out; the detail shows it.
+  std::string ObjectParameter;
   // The parsed documentation comment.
   std::optional<markup::Document> Documentation;
   CompletionItemKind Kind = CompletionItemKind::Missing;

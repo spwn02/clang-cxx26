@@ -188,8 +188,9 @@ Code completion
   against resolved rather than spelled paths, consistent with the
   existing behaviour of include-cleaner diagnostics.
 - The ``detail`` of a function, method or constructor item is its
-  declaration (``int get() const``) rather than its return type, which an
-  editor shows above the item's documentation
+  declaration (``int get() const``, ``auto map(this Self &&self, F f)``)
+  rather than its return type, which an editor shows above the item's
+  documentation
 - Documentation is shown for member templates of class templates (a ``map``
   member template of ``Option<T>`` completed on an ``Option<int>``), and for
   the members of classes declared in a named module, which the background

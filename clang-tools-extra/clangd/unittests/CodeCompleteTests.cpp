@@ -2452,6 +2452,37 @@ TEST(CompletionTest, DetailIsTheDeclaration) {
   EXPECT_EQ(C.render(Opts).detail, "[2 overloads]");
 }
 
+TEST(CompletionTest, DetailHasTheExplicitObjectParameter) {
+  // A call does not pass the explicit object parameter, so the signature
+  // leaves it out; the declaration in the detail has it.
+  TestTU TU;
+  Annotations Main(R"cpp(
+    struct S {
+      template <class Self, class F> auto map(this Self &&self, F f) {
+        return f(0);
+      }
+      int get(this const S &) { return 0; }
+      void bump(this S &self, int n);
+      void plain(int n);
+    };
+    void f(S s) { s.^ }
+  )cpp");
+  TU.Code = Main.code().str();
+  TU.ExtraArgs = {"-std=c++23"};
+  auto Results = completions(TU, Main.point());
+  auto Detail = [&](llvm::StringRef Name) {
+    for (const auto &C : Results.Completions)
+      if (C.Name == Name)
+        return C.render({}).detail;
+    return std::string("<missing>");
+  };
+  EXPECT_EQ(Detail("map"), "auto map(this Self &&self, F f)");
+  // Not `(this const S &) const`: the qualifier is the object parameter's.
+  EXPECT_EQ(Detail("get"), "int get(this const S &)");
+  EXPECT_EQ(Detail("bump"), "void bump(this S &self, int n)");
+  EXPECT_EQ(Detail("plain"), "void plain(int n)");
+}
+
 TEST(CompletionTest, DocumentationOfMemberTemplateFromIndex) {
   // A member of a class template is documented at the template as written,
   // where the index stores it; completion on a specialization looks it up

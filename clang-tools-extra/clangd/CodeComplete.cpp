@@ -190,6 +190,41 @@ CompletionItemKind toCompletionItemKind(const CodeCompletionResult &Res,
   llvm_unreachable("Unhandled CodeCompletionResult::ResultKind.");
 }
 
+// Signature (`(F f)`, `() const`) with the explicit object parameter put back
+// as the first parameter (`(this Self &&self, F f)`, `(this const S &)`). The
+// qualifiers a signature shows after the parameters come from the object
+// parameter's type (a function with one has none of its own), so they go.
+std::string withObjectParameter(llvm::StringRef Signature,
+                                llvm::StringRef ObjectParameter) {
+  if (ObjectParameter.empty())
+    return Signature.str();
+  // The parameter list is the first parenthesis outside a template argument
+  // list.
+  int Angles = 0;
+  for (size_t Open = 0; Open < Signature.size(); ++Open) {
+    if (Signature[Open] == '<')
+      ++Angles;
+    else if (Signature[Open] == '>')
+      --Angles;
+    else if (Signature[Open] == '(' && Angles == 0) {
+      int Parens = 0;
+      size_t Close = Open;
+      for (; Close < Signature.size(); ++Close) {
+        if (Signature[Close] == '(')
+          ++Parens;
+        else if (Signature[Close] == ')' && --Parens == 0)
+          break;
+      }
+      llvm::StringRef Parameters =
+          Signature.slice(Open + 1, std::min(Close, Signature.size()));
+      return (Signature.take_front(Open + 1) + ObjectParameter +
+              (Parameters.empty() ? "" : ", ") + Parameters + ")")
+          .str();
+    }
+  }
+  return Signature.str();
+}
+
 // For an instantiation of a member of a class template, the member as written
 // in the template, where the index stores the documentation.
 const NamedDecl &declForDocumentation(const NamedDecl &D) {
@@ -397,6 +432,17 @@ struct CodeCompletionBuilder {
                   splitQualifiedName(printQualifiedName(*ND)).first);
       }
       Completion.Kind = toCompletionItemKind(*C.SemaResult, ContextKind);
+      if (C.SemaResult->Kind == CodeCompletionResult::RK_Declaration)
+        if (const auto *D = C.SemaResult->getDeclaration())
+          if (const auto *FD = D->getAsFunction();
+              FD && FD->hasCXXExplicitFunctionObjectParameter()) {
+            const ParmVarDecl *Self = FD->getParamDecl(0);
+            // Printed as a declarator: `Self &&self`, `const S &`.
+            std::string Declarator = Self->getName().str();
+            Self->getType().getAsStringInternal(Declarator,
+                                                ASTCtx->getPrintingPolicy());
+            Completion.ObjectParameter = "this " + Declarator;
+          }
       // Sema could provide more info on whether the completion was a file or
       // folder.
       if (Completion.Kind == CompletionItemKind::File &&
@@ -2788,7 +2834,8 @@ CompletionItem CodeCompletion::render(const CodeCompleteOptions &Opts) const {
            !Signature.empty())
     // The declaration, which an editor shows (and highlights) above the
     // documentation: `int get() const` rather than just `int`.
-    LSP.detail = (ReturnType.empty() ? "" : ReturnType + " ") + Name + Signature;
+    LSP.detail = (ReturnType.empty() ? "" : ReturnType + " ") + Name +
+                 withObjectParameter(Signature, ObjectParameter);
   else
     LSP.detail = ReturnType;
   LSP.deprecated = Deprecated;
