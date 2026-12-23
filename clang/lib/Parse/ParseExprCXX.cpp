@@ -5224,6 +5224,20 @@ StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
   return Result;
 }
 
+/// Forget the declarations of a pattern that failed to parse. A declaration
+/// pattern's variable is registered as having its initializer parsed when it is
+/// declared, and only the check of the completed pattern unregisters it; a
+/// pattern dropped by parser error recovery never gets there.
+static void discardFailedPatternDeclarations(Sema &Actions,
+                                             ArrayRef<Decl *> Declarations) {
+  for (Decl *D : Declarations) {
+    Actions.ParsingInitForAutoVars.erase(D);
+    if (auto *DD = dyn_cast<DecompositionDecl>(D))
+      for (BindingDecl *Binding : DD->all_bindings())
+        Actions.ParsingInitForAutoVars.erase(Binding);
+  }
+}
+
 ActionResult<MatchPattern *>
 Parser::ParsePattern(bool AllowPackExpansion,
                      bool StopAtEqual,
@@ -5233,8 +5247,12 @@ Parser::ParsePattern(bool AllowPackExpansion,
     ParseScope AlternativeScope(this, Scope::DeclScope);
     ActionResult<MatchPattern *> First = ParsePrimaryPattern(
         AllowPackExpansion, StopAtEqual, CorrectionBehavior, AllowUnnamedPack);
-    if (First.isInvalid())
+    if (First.isInvalid()) {
+      // The declarations of the sub-patterns that did parse are in this scope.
+      discardFailedPatternDeclarations(
+          Actions, llvm::to_vector(getCurScope()->decls()));
       return First;
+    }
 
     ActionResult<MatchPattern *> Result = First;
     if (Result.isUsable())
@@ -5262,13 +5280,17 @@ Parser::ParsePattern(bool AllowPackExpansion,
 
   SmallVector<MatchPattern *, 4> Alternatives = {First.get()};
   SmallVector<SourceLocation, 4> OrLocs;
+  SmallVector<Decl *, 4> EarlierDeclarations(FirstDeclarations);
   do {
     OrLocs.push_back(ConsumeToken());
     SmallVector<Decl *, 4> Declarations;
     ActionResult<MatchPattern *> Next = ParseAlternative(Declarations);
-    if (Next.isInvalid())
+    if (Next.isInvalid()) {
+      discardFailedPatternDeclarations(Actions, EarlierDeclarations);
       return true;
+    }
     Alternatives.push_back(Next.get());
+    llvm::append_range(EarlierDeclarations, Declarations);
   } while (Tok.is(tok::pipepipe));
 
   ActionResult<MatchPattern *> Result =
