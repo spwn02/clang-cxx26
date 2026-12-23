@@ -49,6 +49,7 @@
 #include "clang/Sema/SemaPseudoObject.h"
 #include "clang/Sema/SemaSYCL.h"
 #include "clang/Sema/Template.h"
+#include "clang/Sema/TemplateDeduction.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -20424,6 +20425,13 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   Sema::MatchUsefulnessContext UsefulnessContext(LHS.get()->getType());
   Sema::MatchProjectionCache ProjectionCache;
   enum class TransformCaseResult { Success, NotUseful, NoMatch, Error };
+  // Whether the last TransformCase call skipped a substitution-dependent case
+  // because its pattern did not apply, and why (-Wmatch-case-never-selected).
+  struct {
+    bool Dependent = false;
+    bool NotApplicable = false;
+    std::optional<PartialDiagnosticAt> Reason;
+  } CaseApplicability;
   auto TransformCase =
       [&](const MatchCase &Case, unsigned CaseIndex,
           MatchCaseInstantiation &Transformed,
@@ -20438,6 +20446,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         static_cast<bool>(Case.Pattern->getDependence() &
                           ExprDependence::Instantiation);
     SourceCases[CaseIndex].MaybeUseful |= IsSubstitutionDependent;
+    CaseApplicability.Dependent = IsSubstitutionDependent;
+    CaseApplicability.NotApplicable = false;
+    CaseApplicability.Reason.reset();
     bool AllowsSubstitutionFailure =
         IsSubstitutionDependent || ProjectionCache.IsExpandingCandidate;
     ProjectionCache.CandidateUsefulness.Context =
@@ -20455,14 +20466,23 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
           LHS.get(), TransformedPattern, PatternState, &ProjectionCache);
     };
     if (AllowsSubstitutionFailure) {
-      Sema::SFINAETrap Trap(getSema(), /*WithAccessChecking=*/true);
+      // Keep the substitution failure: it says why the case was skipped.
+      // (Access checking only matters to SFINAE before C++11.)
+      sema::TemplateDeductionInfo Info(Case.Pattern->getBeginLoc());
+      Sema::SFINAETrap Trap(getSema(), Info);
       if (TransformAndCheckPattern()) {
         if (ProjectionCache.CandidateUsefulness.IsNotUseful)
           return TransformCaseResult::NotUseful;
-        if (ProjectionCache.CandidateIsNotViable)
-          return TransformCaseResult::NoMatch;
-        return Trap.hasErrorOccurred() ? TransformCaseResult::NoMatch
-                                       : TransformCaseResult::Error;
+        if (!ProjectionCache.CandidateIsNotViable && !Trap.hasErrorOccurred())
+          return TransformCaseResult::Error;
+        CaseApplicability.NotApplicable = true;
+        if (Info.hasSFINAEDiagnostic()) {
+          PartialDiagnosticAt Reason{SourceLocation(),
+                                     PartialDiagnostic::NullDiagnostic()};
+          Info.takeSFINAEDiagnostic(Reason);
+          CaseApplicability.Reason.emplace(std::move(Reason));
+        }
+        return TransformCaseResult::NoMatch;
       }
     } else if (TransformAndCheckPattern()) {
       return TransformCaseResult::Error;
@@ -20609,6 +20629,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     bool PatternHasAlternativeChoice =
         Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern);
     bool SawViableCandidate = false;
+    // Whether every candidate of this case was skipped as not applicable, and
+    // the first reason; recorded only for an instantiation proper.
+    bool RecordApplicability = !LHS.get()->isTypeDependent();
+    bool AllCandidatesNotApplicable = true;
+    std::optional<PartialDiagnosticAt> NotApplicableReason;
     while (true) {
       SelectionPlan.beginCandidate(ProjectionCache,
                                    PatternHasAlternativeChoice);
@@ -20621,6 +20646,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                         ConstexprConditionValue, DiscardedByConstexpr);
       if (Result == TransformCaseResult::Error)
         return ExprError();
+      RecordApplicability &= CaseApplicability.Dependent;
+      if (!CaseApplicability.NotApplicable)
+        AllCandidatesNotApplicable = false;
+      else if (!NotApplicableReason)
+        NotApplicableReason = std::move(CaseApplicability.Reason);
       if (Result == TransformCaseResult::NoMatch)
         ProjectionCache.Entries.resize(SavedProjectionCount);
       else if (Result == TransformCaseResult::Success) {
@@ -20639,6 +20669,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       if (!SelectionPlan.advance(ProjectionCache))
         break;
     }
+    if (RecordApplicability)
+      getSema().NoteMatchCaseInstantiation(
+          E->getCases()[CaseIndex].Pattern, LHS.get()->getType(),
+          AllCandidatesNotApplicable, std::move(NotApplicableReason));
     if (!SawViableCandidate && Instantiations.size() == InitialCaseCount &&
         SelectionPlan.SawAlternativeChoice &&
         !E->getSubject()->isTypeDependent()) {

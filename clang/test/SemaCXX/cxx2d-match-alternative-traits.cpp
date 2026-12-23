@@ -975,7 +975,7 @@ int no_viable_single_alternative(SingleChoice choice) {
 template<class T>
 int dependent_single_alternative(T choice) {
   return match (choice) {
-    case { char value } => value;
+    case { char value } => value; // expected-warning {{match case is never selected: its pattern does not apply to the subject in any instantiation}} expected-note {{braced alternative pattern does not match any projectable state of 'SingleChoice'}}
     case _ => 0;
   };
 }

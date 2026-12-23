@@ -14389,6 +14389,12 @@ def err_alternative_name_not_found : Error<
   "'std::alternative_traits<%1>::index'">;
 def err_braced_alternative_no_viable_state : Error<
   "braced alternative pattern does not match any projectable state of %0">;
+def warn_match_case_never_selected : Warning<
+  "match case is never selected: its pattern does not apply to the subject "
+  "in any instantiation">,
+  InGroup<DiagGroup<"match-case-never-selected">>;
+def note_match_case_not_applicable : Note<
+  "%select{the pattern does not apply to a subject of type %1|%2}0">;
 def err_empty_alternative_not_found : Error<
   "type %0 has no non-projectable alternative state">;
 def err_open_alternative_pattern_not_type_directed : Error<

@@ -968,7 +968,7 @@ int instantiate_dependent_deleted_copy(DeletedCopy& value) {
 
 constexpr void selected_static_assert_handler(auto value) {
   match (value) {
-    case int => ;
+    case int => ; // expected-warning {{match case is never selected: its pattern does not apply to the subject in any instantiation}} expected-note {{type pattern of type 'int' is not applicable to subject of type 'double'}}
     case _ => static_assert(false, "selected static assertion handler"); // expected-error {{static assertion failed: selected static assertion handler}}
   }
 }

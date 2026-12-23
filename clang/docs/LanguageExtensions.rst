@@ -2080,6 +2080,27 @@ in an earlier mode, and the nested, empty and unnamed-pack forms of structured
 bindings are not recognized before C++29 either. ``__has_feature(pattern_matching)``
 reports it. The paper defines no feature-test macro.
 
+In a template, a case whose pattern does not apply to the instantiated subject
+(``case int i`` for a ``std::string`` subject, or ``{T &&v}`` for the ``const``
+value of an optional) is skipped in that instantiation instead of being an
+error, so that one template can dispatch on several types. A case that no
+instantiation in the translation unit selects is diagnosed by
+``-Wmatch-case-never-selected`` (on by default) at the end of the translation
+unit, with a note giving the reason from the first instantiation that skipped
+it:
+
+.. code-block:: c++
+
+  template <class T> struct Option {
+    std::optional<T> value;
+    template <class U> auto zip(Option<U> other) const {
+      return match (value, other.value) {
+        case [{T &&a}, {U &&b}] => 1;  // warning: match case is never selected
+        case _ => 0;                   // (a `const T` lvalue cannot bind `T &&`)
+      };
+    }
+  };
+
 For a type pattern over a polymorphic class the compiler tries the casts of a
 selection in one call to ``__dynamic_cast_first`` when the driver says the C++
 runtime provides it (libc++ on ELF targets, ``-fdynamic-cast-first``, a cc1

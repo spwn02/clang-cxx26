@@ -1281,6 +1281,12 @@ void Sema::ActOnEndOfTranslationUnit() {
     }
   }
 
+  // Instantiations of a prefix (a PCH) are performed by the TU that uses it.
+  if (TUKind != TU_Prefix)
+    DiagnoseNeverSelectedMatchCases();
+  else
+    MatchCaseSelections.clear();
+
   DiagnoseUnterminatedPragmaAlignPack();
   DiagnoseUnterminatedPragmaAttribute();
   OpenMP().DiagnoseUnterminatedOpenMPDeclareTarget();

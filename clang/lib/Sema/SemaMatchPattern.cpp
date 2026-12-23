@@ -3694,6 +3694,48 @@ void Sema::DiscardUninitializedMatchPatternDeclarations(
   });
 }
 
+void Sema::NoteMatchCaseInstantiation(
+    const MatchPattern *WrittenPattern, QualType SubjectType, bool Skipped,
+    std::optional<PartialDiagnosticAt> Reason) {
+  SourceLocation Loc = WrittenPattern->getBeginLoc();
+  if (Loc.isInvalid() ||
+      Diags.isIgnored(diag::warn_match_case_never_selected, Loc))
+    return;
+  auto [It, Inserted] = MatchCaseSelections.try_emplace(Loc);
+  MatchCaseSelection &Selection = It->second;
+  if (Inserted)
+    Selection.PatternRange = WrittenPattern->getSourceRange();
+  if (!Skipped) {
+    Selection.Selected = true;
+    Selection.Reason.reset();
+    return;
+  }
+  if (!Selection.Selected && Selection.SubjectType.isNull()) {
+    Selection.SubjectType = SubjectType;
+    Selection.Reason = std::move(Reason);
+  }
+}
+
+void Sema::DiagnoseNeverSelectedMatchCases() {
+  for (const auto &[Loc, Selection] : MatchCaseSelections) {
+    if (Selection.Selected)
+      continue;
+    Diag(Loc, diag::warn_match_case_never_selected) << Selection.PatternRange;
+    // The substitution failure names the subject the failing sub-pattern
+    // saw; the case's own subject type is only the fallback.
+    SmallString<128> Reason;
+    SourceLocation NoteLoc = Loc;
+    if (Selection.Reason) {
+      Selection.Reason->second.EmitToString(Diags, Reason);
+      if (Selection.Reason->first.isValid())
+        NoteLoc = Selection.Reason->first;
+    }
+    Diag(NoteLoc, diag::note_match_case_not_applicable)
+        << Selection.Reason.has_value() << Selection.SubjectType << Reason;
+  }
+  MatchCaseSelections.clear();
+}
+
 Sema::MatchPatternSemanticAnalysis
 Sema::AnalyzeMatchPatternSemantics(MatchPattern *Pattern,
                                    const MatchPatternState &State) {

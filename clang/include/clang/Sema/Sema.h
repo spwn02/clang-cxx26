@@ -12089,6 +12089,30 @@ public:
                             MatchPatternState &State,
                             MatchProjectionCache *ProjectionCache = nullptr);
   void DiscardUninitializedMatchPatternDeclarations(MatchPattern *Pattern);
+
+  /// Whether the instantiations of a written match case ever selected it, for
+  /// -Wmatch-case-never-selected.
+  struct MatchCaseSelection {
+    SourceRange PatternRange;
+    /// The subject type of the first instantiation that skipped the case,
+    /// and the substitution failure that made it skip, if one was reported.
+    QualType SubjectType;
+    std::optional<PartialDiagnosticAt> Reason;
+    bool Selected = false;
+  };
+  /// Keyed by the written pattern's location, which every instantiation of a
+  /// case shares (a member template of a class template is transformed twice).
+  llvm::MapVector<SourceLocation, MatchCaseSelection> MatchCaseSelections;
+
+  /// Record that an instantiation of the case whose written pattern is
+  /// \p WrittenPattern was considered for a subject of type \p SubjectType:
+  /// it was skipped when its pattern did not apply, for \p Reason.
+  void NoteMatchCaseInstantiation(const MatchPattern *WrittenPattern,
+                                  QualType SubjectType, bool Skipped,
+                                  std::optional<PartialDiagnosticAt> Reason);
+  /// Warn about each recorded case that no instantiation selected.
+  void DiagnoseNeverSelectedMatchCases();
+
   bool CheckCompleteMatchPatternImpl(Expr *Subject, MatchPattern *Pattern,
                                      MatchPatternState &State,
                                      MatchProjectionCache *ProjectionCache);

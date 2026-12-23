@@ -297,7 +297,9 @@ C++2d (C++29) Feature Support
   exhaustiveness and redundancy checking, ``std::alternative_traits`` and the library
   specializations, and ``__dynamic_cast_first`` in libc++abi for batched type patterns. See
   :ref:`pattern matching <pattern_matching>`.
-  Redundant cases are errors, as the paper requires. The syntax-tree library has nodes for
+  Redundant cases are errors, as the paper requires. A case of a template that no instantiation
+  selects, because its pattern never applies to the subject, is diagnosed by
+  ``-Wmatch-case-never-selected``. The syntax-tree library has nodes for
   match selections, cases, guards, tests, pattern conditions and every kind of pattern.
 
 - Implemented `P3668R4 <https://wg21.link/P3668R4>`_ Defaulting postfix increment and decrement operations
