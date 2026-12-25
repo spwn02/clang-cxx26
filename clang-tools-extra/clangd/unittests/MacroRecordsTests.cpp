@@ -298,6 +298,39 @@ int w = wrap!(inner!(x)); // error-ok
                              "in expansion of expression macro 'wrap'")));
 }
 
+TEST(MacroRecords, DeducedInvocationHasNoRecord) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // An invocation evaluated during template argument deduction records
+  // nothing. Replayed at the use, its record would come with the deduction
+  // context as notes, which had no diagnostic to belong to here. The deferred
+  // record of the definition remains, so the invocation stays unproven.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2)
+    (void)mx::__error(ts[0], "two refused");
+  return @@{ 1 };
+}
+template <int N, class = decltype($dep[[dep!(N, tok2)]])> int d(int) { return 0; }
+template <int N> long d(long) { return 0; }
+int e = d<1>(0);
+long f = d<2>(0);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  EXPECT_THAT(AST.getDiagnostics(), IsEmpty());
+  const MacroRecordTable::Invocation *Dep =
+      AST.getMacroRecordTable().invocationAt(offsets(Test, "dep").first);
+  ASSERT_NE(Dep, nullptr);
+  EXPECT_EQ(offsets(Dep->Range), offsets(Test, "dep"));
+  EXPECT_THAT(Dep->Statuses, ElementsAre(3u));
+}
+
 // The [Begin, End) offsets of the first occurrence of Text in Code.
 std::pair<unsigned, unsigned> span(llvm::StringRef Code, llvm::StringRef Text) {
   size_t Begin = Code.find(Text);
