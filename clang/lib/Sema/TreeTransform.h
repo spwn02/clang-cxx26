@@ -10762,6 +10762,14 @@ StmtResult TreeTransform<Derived>::TransformContractStmt(ContractStmt *S) {
 
   ExprResult Control;
   if (S->getControlExpr()) {
+    // The assertion-control id-expression only names an entity (P4451R2
+    // [basic.contract.control]); like the parser, rebuild it as an unevaluated
+    // operand so that the odr-use candidate it creates (a constexpr variable) is
+    // not left pending in Sema::MaybeODRUseExprs, which the contract rebuilt
+    // for a deduced return type (Sema::RebuildContractsWithPlaceholderReturnType)
+    // would otherwise carry into ActOnFinishFunctionBody.
+    EnterExpressionEvaluationContext ControlContext(
+        SemaRef, Sema::ExpressionEvaluationContext::Unevaluated);
     Control = getDerived().TransformExpr(S->getControlExpr());
     if (Control.isInvalid())
       return StmtError();
