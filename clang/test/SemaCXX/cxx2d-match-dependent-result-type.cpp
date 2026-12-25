@@ -87,3 +87,47 @@ constexpr T statement(int n, T a, T b) {
 }
 static_assert(statement(0, 5, 6) == 5);
 static_assert(statement(1, 5, 6) == 6);
+
+// A generic lambda inside a template: the result type is substituted in two
+// stages, the enclosing template first and the lambda's own parameters when it
+// is called. The second stage has to start from the type the first one produced.
+constexpr auto nested_lambdas = [](auto a) {
+  return [](auto b) { return match (0) -> decltype(b) { case _ => b; }; };
+};
+static_assert(nested_lambdas(1)(5L) == 5L);
+static_assert(__is_same(decltype(nested_lambdas(1)(5L)), long));
+
+template <class T>
+constexpr T lambda_called_in_template(T a) {
+  auto l = [](auto u) { return match (0) -> decltype(u) { case _ => u; }; };
+  return l(a);
+}
+static_assert(lambda_called_in_template(5) == 5);
+
+template <class A, class B> struct Two { A a; B b; };
+
+template <class T>
+constexpr auto lambda_with_both_levels() {
+  return []<class U>(U u) {
+    return match (0) -> Two<T, U> { case _ => Two<T, U>{T(1), u}; };
+  };
+}
+static_assert(__is_same(decltype(lambda_with_both_levels<char>()(5L)), Two<char, long>));
+static_assert(lambda_with_both_levels<char>()(5L).b == 5L);
+
+template <class T>
+constexpr auto lambda_result_is_its_parameter() {
+  return []<class U>(U u) { return match (0) -> U { case _ => u; }; };
+}
+static_assert(__is_same(decltype(lambda_result_is_its_parameter<char>()(5L)), long));
+
+template <class T> struct HasLambda {
+  constexpr auto get() const {
+    return [](auto u) { return match (0) -> decltype(u) { case _ => u; }; };
+  }
+};
+static_assert(HasLambda<int>().get()(7L) == 7L);
+
+template <class T>
+constexpr auto lambda_variable = [](auto u) { return match (0) -> decltype(u) { case _ => u; }; };
+static_assert(lambda_variable<int>(3L) == 3L);

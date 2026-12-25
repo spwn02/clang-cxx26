@@ -20,6 +20,13 @@ R widen(int n) {
   return match (n) -> R { case 0 => 1; case _ => 2; };
 }
 
+// A generic lambda in a function template, called with the template's type.
+template <class T>
+T through_lambda(T a) {
+  auto l = [](auto u) { return match (0) -> decltype(u) { case _ => u; }; };
+  return l(a);
+}
+
 // CHECK-LABEL: define {{.*}}i32 @_Z7use_intiii(
 int use_int(int n, int a, int b) { return pick(n, a, b); }
 // CHECK-LABEL: define {{.*}}i32 @_Z4pickIiET_iS0_S0_(
@@ -40,4 +47,11 @@ long use_long(int n) { return widen<long>(n); }
 // CHECK-LABEL: define {{.*}}i64 @_Z5widenIlET_i(
 // CHECK: store i64 1
 // CHECK: store i64 2
+// CHECK: ret i64
+
+// CHECK-LABEL: define {{.*}}i64 @_Z10use_lambdal(
+long use_lambda(long n) { return through_lambda(n); }
+// CHECK-LABEL: define {{.*}}i64 @_Z14through_lambdaIlET_S0_(
+// CHECK: call {{.*}}i64 @_ZZ14through_lambdaIlET_S0_ENKUlS0_E_clIlEEDaS0_(
+// CHECK-LABEL: define {{.*}}i64 @_ZZ14through_lambdaIlET_S0_ENKUlS0_E_clIlEEDaS0_(
 // CHECK: ret i64

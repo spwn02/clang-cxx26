@@ -20421,13 +20421,16 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   }
 
   QualType RetTy;
+  // The result type as written. It is what the rebuilt node records, so a later
+  // substitution stage (a generic lambda in the instantiated template, say)
+  // starts from the declarations and template depths of this stage.
+  TypeLoc OrigResultType = E->getOrigResultType();
   if (E->getType()->isDependentType()) {
     // The result type was dependent in the template. Take it as written, and
     // substitute into it when it names a template parameter (`-> T`): the
     // handlers below are converted to this type, and a rebuilt node must not
     // keep the dependent one. A placeholder (`auto`, `decltype(auto)`) is not
     // dependent and is deduced again from the handlers.
-    TypeLoc OrigResultType = E->getOrigResultType();
     RetTy = OrigResultType.getType();
     if (RetTy->isInstantiationDependentType()) {
       TypeLocBuilder TLB;
@@ -20435,6 +20438,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       RetTy = getDerived().TransformType(TLB, OrigResultType);
       if (RetTy.isNull())
         return ExprError();
+      OrigResultType =
+          TLB.getTypeSourceInfo(getSema().Context, RetTy)->getTypeLoc();
     }
   } else if (E->isLValue())
     RetTy = getSema().Context.getLValueReferenceType(E->getType());
@@ -20616,7 +20621,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                                           /*DiscardedValue=*/true);
       } else {
         if (Expr *HE = dyn_cast<Expr>(HS))
-          Handler = getSema().ActOnMatchExprHandler(E->getOrigResultType(),
+          Handler = getSema().ActOnMatchExprHandler(OrigResultType,
                                                     RetTy, HE);
         else if (auto *DS = dyn_cast<DeclStmt>(HS);
                  isa<NullStmt>(HS) ||
@@ -20624,7 +20629,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                   isa<StaticAssertDecl>(DS->getSingleDecl()))) {
           if (DS && cast<StaticAssertDecl>(DS->getSingleDecl())->isFailed())
             return TransformCaseResult::Error;
-          if (getSema().ActOnMatchVoidHandler(E->getOrigResultType(), RetTy,
+          if (getSema().ActOnMatchVoidHandler(OrigResultType, RetTy,
                                               HS->getBeginLoc()))
             return TransformCaseResult::Error;
         }
@@ -20727,7 +20732,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
 
   return getSema().ActOnMatchSelectExpr(
       Init.get(), HoldingVar, LHS.get(), E->getMatchLoc(), E->isConstexpr(),
-      E->isStatement(), E->getOrigResultType(), RetTy, Preamble, SourceCases,
+      E->isStatement(), OrigResultType, RetTy, Preamble, SourceCases,
       E->getBraces(),
       /*ExpandDeferredCases=*/false,
       ArrayRef<MatchCaseInstantiation>(Instantiations),
