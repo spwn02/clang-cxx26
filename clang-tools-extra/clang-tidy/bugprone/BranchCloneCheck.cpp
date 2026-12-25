@@ -9,6 +9,7 @@
 #include "BranchCloneCheck.h"
 #include "../utils/ASTUtils.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/CloneDetection.h"
@@ -179,7 +180,8 @@ static bool isIdenticalStmt(const ASTContext &Ctx, const Stmt *Stmt1,
     if (!isIdenticalStmt(Ctx, ForStmt1->getInc(), ForStmt2->getInc(),
                          IgnoreSideEffects))
       return false;
-    if (!isIdenticalStmt(Ctx, ForStmt1->getBody(), ForStmt2->getBody(),
+    if (!isIdenticalStmt(Ctx, getBodyOrExpandedHandler(ForStmt1),
+                         getBodyOrExpandedHandler(ForStmt2),
                          IgnoreSideEffects))
       return false;
     return true;
@@ -203,7 +205,8 @@ static bool isIdenticalStmt(const ASTContext &Ctx, const Stmt *Stmt1,
     if (!isIdenticalStmt(Ctx, WStmt1->getCond(), WStmt2->getCond(),
                          IgnoreSideEffects))
       return false;
-    if (!isIdenticalStmt(Ctx, WStmt1->getBody(), WStmt2->getBody(),
+    if (!isIdenticalStmt(Ctx, getBodyOrExpandedHandler(WStmt1),
+                         getBodyOrExpandedHandler(WStmt2),
                          IgnoreSideEffects))
       return false;
     return true;
@@ -215,7 +218,8 @@ static bool isIdenticalStmt(const ASTContext &Ctx, const Stmt *Stmt1,
     if (!isIdenticalStmt(Ctx, IStmt1->getCond(), IStmt2->getCond(),
                          IgnoreSideEffects))
       return false;
-    if (!isIdenticalStmt(Ctx, IStmt1->getThen(), IStmt2->getThen(),
+    if (!isIdenticalStmt(Ctx, getThenOrExpandedHandler(IStmt1),
+                         getThenOrExpandedHandler(IStmt2),
                          IgnoreSideEffects))
       return false;
     if (!isIdenticalStmt(Ctx, IStmt1->getElse(), IStmt2->getElse(),
@@ -290,7 +294,7 @@ void BranchCloneCheck::check(const MatchFinder::MatchResult &Result) {
   const ASTContext &Context = *Result.Context;
 
   if (const auto *IS = Result.Nodes.getNodeAs<IfStmt>("if")) {
-    const Stmt *Then = IS->getThen();
+    const Stmt *Then = getThenOrExpandedHandler(IS);
     assert(Then && "An IfStmt must have a `then` branch!");
 
     const Stmt *Else = Result.Nodes.getNodeAs<Stmt>("else");
@@ -312,7 +316,7 @@ void BranchCloneCheck::check(const MatchFinder::MatchResult &Result) {
     const IfStmt *Cur = IS;
     while (true) {
       // Store the `then` branch.
-      Branches.push_back(Cur->getThen());
+      Branches.push_back(getThenOrExpandedHandler(Cur));
 
       Else = Cur->getElse();
       // The chain ends if there is no `else` branch.
@@ -450,7 +454,7 @@ void BranchCloneCheck::check(const MatchFinder::MatchResult &Result) {
   }
 
   if (const auto *IS = Result.Nodes.getNodeAs<IfStmt>("ifWithDescendantIf")) {
-    const Stmt *Then = IS->getThen();
+    const Stmt *Then = getThenOrExpandedHandler(IS);
     const auto *CS = dyn_cast<CompoundStmt>(Then);
     if (CS && (!CS->body_empty())) {
       const auto *InnerIf = dyn_cast<IfStmt>(*CS->body_begin());

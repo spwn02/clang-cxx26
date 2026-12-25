@@ -91,6 +91,34 @@ inline ExpandedCaseCondition getExpandedCaseCondition(const Expr *Condition) {
   return Result;
 }
 
+/// The statement that \p If executes where its condition holds: the handler
+/// that an expanded case condition owns, or the then-statement. A tool that
+/// looks at the then-statement of an if sees the empty compound statement that
+/// stands in for the handler of an expanded case condition, and nothing of the
+/// code that follows the pattern.
+inline const Stmt *getThenOrExpandedHandler(const IfStmt *If) {
+  if (const Expr *Condition = If->getCond())
+    if (const Stmt *Handler = getExpandedCaseCondition(Condition).Handler)
+      return Handler;
+  return If->getThen();
+}
+
+/// The body of \p While, or the handler of its expanded case condition.
+inline const Stmt *getBodyOrExpandedHandler(const WhileStmt *While) {
+  if (const Expr *Condition = While->getCond())
+    if (const Stmt *Handler = getExpandedCaseCondition(Condition).Handler)
+      return Handler;
+  return While->getBody();
+}
+
+/// The body of \p For, or the handler of its expanded case condition.
+inline const Stmt *getBodyOrExpandedHandler(const ForStmt *For) {
+  if (const Expr *Condition = For->getCond())
+    if (const Stmt *Handler = getExpandedCaseCondition(Condition).Handler)
+      return Handler;
+  return For->getBody();
+}
+
 } // namespace clang
 
 #endif // LLVM_CLANG_AST_EXPANDEDCASECONDITION_H

@@ -10,6 +10,7 @@
 #include "../utils/BracesAroundStatement.h"
 #include "../utils/LexerUtils.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "clang/Lex/Lexer.h"
 
@@ -74,7 +75,7 @@ void BracesAroundStatementsCheck::check(
 
   // Get location of closing parenthesis or 'do' to insert opening brace.
   if (const auto *S = Result.Nodes.getNodeAs<ForStmt>("for")) {
-    checkStmt(Result, S->getBody(), S->getRParenLoc());
+    checkStmt(Result, getBodyOrExpandedHandler(S), S->getRParenLoc());
   } else if (const auto *S =
                  Result.Nodes.getNodeAs<CXXForRangeStmt>("for-range")) {
     checkStmt(Result, S->getBody(), S->getRParenLoc());
@@ -85,7 +86,7 @@ void BracesAroundStatementsCheck::check(
         findRParenLoc(S, SM, Context->getLangOpts());
     if (StartLoc.isInvalid())
       return;
-    checkStmt(Result, S->getBody(), StartLoc);
+    checkStmt(Result, getBodyOrExpandedHandler(S), StartLoc);
   } else if (const auto *S = Result.Nodes.getNodeAs<IfStmt>("if")) {
     // "if consteval" always has braces.
     if (S->isConsteval())
@@ -95,10 +96,10 @@ void BracesAroundStatementsCheck::check(
         findRParenLoc(S, SM, Context->getLangOpts());
     if (StartLoc.isInvalid())
       return;
+    const Stmt *Then = getThenOrExpandedHandler(S);
     if (ForceBracesStmts.erase(S))
-      ForceBracesStmts.insert(S->getThen());
-    const bool BracedIf =
-        checkStmt(Result, S->getThen(), StartLoc, S->getElseLoc());
+      ForceBracesStmts.insert(Then);
+    const bool BracedIf = checkStmt(Result, Then, StartLoc, S->getElseLoc());
     const Stmt *Else = S->getElse();
     if (Else && BracedIf)
       ForceBracesStmts.insert(Else);
@@ -122,6 +123,12 @@ BracesAroundStatementsCheck::findRParenLoc(const IfOrWhileStmt *S,
     return {};
 
   SourceLocation CondEndLoc = S->getCond()->getEndLoc();
+  // The rest of an expanded case condition (what follows the case condition
+  // after 'and') is in the instantiations of the case condition.
+  if (const ExpandedCaseCondition Expanded =
+          getExpandedCaseCondition(S->getCond());
+      !Expanded.Continuations.empty())
+    CondEndLoc = Expanded.Continuations.back()->getEndLoc();
   if (const DeclStmt *CondVar = S->getConditionVariableDeclStmt())
     CondEndLoc = CondVar->getEndLoc();
 
