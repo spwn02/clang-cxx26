@@ -12,6 +12,7 @@
 #include "Hover.h"
 #include "MacroRecords.h"
 #include "ParsedAST.h"
+#include "QuoteToken.h"
 #include "SemanticHighlighting.h"
 #include "SourceCode.h"
 #include "TestFS.h"
@@ -286,6 +287,45 @@ int p = plain!(tar$plainp^get);
   });
   ASSERT_NE(Token, Tokens.end());
   EXPECT_EQ(Token->Kind, HighlightingKind::Variable);
+}
+
+TEST(MacroRecords, DisagreementAtQuoteToken) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The records name different entities for a token of a quote in the macro
+  // body. Go-to-definition gives nothing there, ahead of the quote-token
+  // answer that the same token gives without records (one! is the control).
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int $tdecl[[target]] = 1; struct widget {}; }
+using lib::target;
+__macro both2(token_sequence ts) {
+  auto q = @@{ tar$both2^get };
+  (void)mx::__refers_to(q[0], @@lib::widget);
+  (void)mx::__refers_to(q[0], @@lib::target);
+  return q;
+}
+__macro one(token_sequence ts) { auto q = @@{ tar$one^get }; return q; }
+int k = both2!(x);
+int m = one!(x);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  auto Both = sourceLocationInMainFile(SM, Test.point("both2"));
+  ASSERT_TRUE(static_cast<bool>(Both));
+  EXPECT_TRUE(AST.getMacroRecordTable().referencesDisagree(*Both, SM));
+  EXPECT_TRUE(AST.getQuoteTokenTable().contains(*Both, SM));
+
+  auto Control = locateSymbolAt(AST, Test.point("one"), nullptr);
+  ASSERT_EQ(Control.size(), 1u);
+  EXPECT_EQ(Control[0].Name, "target");
+  EXPECT_EQ(Control[0].PreferredDeclaration.range, Test.range("tdecl"));
+
+  EXPECT_THAT(locateSymbolAt(AST, Test.point("both2"), nullptr), IsEmpty());
 }
 
 TEST(MacroRecords, UnnamedEntity) {
