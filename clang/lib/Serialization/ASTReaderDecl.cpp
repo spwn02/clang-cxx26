@@ -602,13 +602,22 @@ void ASTDeclReader::VisitDecl(Decl *D) {
   D->FromASTFile = true;
 
   if (D->isTemplateParameter() || D->isTemplateParameterPack() ||
-      isa<ParmVarDecl, ObjCTypeParamDecl>(D)) {
+      isa<ParmVarDecl, ObjCTypeParamDecl, ContractSpecifierDecl,
+          ResultNameDecl>(D)) {
     // We don't want to deserialize the DeclContext of a template
     // parameter or of a parameter of a function template immediately.   These
     // entities might be used in the formulation of its DeclContext (for
     // example, a function parameter can be used in decltype() in trailing
     // return type of the function).  Use the translation unit DeclContext as a
     // placeholder.
+    //
+    // The same holds for a contract specifier and its result names: their
+    // context is a function, and a member function of an instantiated class
+    // shares the specifier of its pattern, so the function recorded as the
+    // context may be a different one from the function whose record is being
+    // read. Loading it here reads that function while the specifier is still
+    // incomplete, and its VisitFunctionDecl hands the incomplete specifier to
+    // setOwningFunction, which walks contracts that are not read yet.
     GlobalDeclID SemaDCIDForTemplateParmDecl = readDeclID();
     GlobalDeclID LexicalDCIDForTemplateParmDecl =
         HasStandaloneLexicalDC ? readDeclID() : GlobalDeclID();
