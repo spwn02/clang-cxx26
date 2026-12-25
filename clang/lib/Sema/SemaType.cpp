@@ -318,6 +318,25 @@ namespace {
       return T;
     }
 
+    /// Whether an Attr* that has not been taken yet is recorded for a given
+    /// attributed type. The attributed type of a declaration specifier that
+    /// was not written here, such as the type of a variable that a macro
+    /// spliced back into a declaration, has none.
+    bool hasAttrForAttributedType(const AttributedType *AT) {
+      if (!AttrsForTypesSorted) {
+        llvm::stable_sort(AttrsForTypes, llvm::less_first());
+        AttrsForTypesSorted = true;
+      }
+
+      for (auto It = llvm::partition_point(
+               AttrsForTypes,
+               [=](const TypeAttrPair &A) { return A.first < AT; });
+           It != AttrsForTypes.end() && It->first == AT; ++It)
+        if (It->second)
+          return true;
+      return false;
+    }
+
     /// Extract and remove the Attr* for a given attributed type.
     const Attr *takeAttrForAttributedType(const AttributedType *AT) {
       if (!AttrsForTypesSorted) {
@@ -5999,6 +6018,14 @@ namespace {
         : SemaRef(S), Context(Context), State(State), DS(DS) {}
 
     void VisitAttributedTypeLoc(AttributedTypeLoc TL) {
+      // The type of a variable that a macro spliced back into a declaration
+      // keeps the attributes it was declared with, but no attribute was
+      // written here, so there is no Attr* to record. Fill the locations
+      // trivially: an AttributedTypeLoc without an Attr* is the form that
+      // TypeLoc::initialize and a TypeLoc built from a QualType produce, and
+      // every user of getAttr() accepts it.
+      if (!State.hasAttrForAttributedType(TL.getTypePtr()))
+        return initializeSplicedType(TL);
       Visit(TL.getModifiedLoc());
       fillAttributedTypeLoc(TL, State);
     }
@@ -6106,11 +6133,15 @@ namespace {
     void VisitObjCObjectTypeLoc(ObjCObjectTypeLoc TL) {
       TypeSourceInfo *RepTInfo = nullptr;
       Sema::GetTypeFromParser(DS.getRepAsType(), &RepTInfo);
+      if (!RepTInfo)
+        return initializeSplicedType(TL);
       TL.copy(RepTInfo->getTypeLoc());
     }
     void VisitObjCObjectPointerTypeLoc(ObjCObjectPointerTypeLoc TL) {
       TypeSourceInfo *RepTInfo = nullptr;
       Sema::GetTypeFromParser(DS.getRepAsType(), &RepTInfo);
+      if (!RepTInfo)
+        return initializeSplicedType(TL);
       TL.copy(RepTInfo->getTypeLoc());
     }
     void VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
@@ -6209,7 +6240,8 @@ namespace {
       assert(DS.getTypeSpecType() == TST_typename);
       TypeSourceInfo *TInfo = nullptr;
       Sema::GetTypeFromParser(DS.getRepAsType(), &TInfo);
-      assert(TInfo);
+      if (!TInfo)
+        return initializeSplicedType(TL);
       TL.copy(TInfo->getTypeLoc().castAs<DependentNameTypeLoc>());
     }
     void VisitAutoTypeLoc(AutoTypeLoc TL) {
@@ -6260,7 +6292,8 @@ namespace {
       assert(DS.getTypeSpecType() == TST_typename);
       TypeSourceInfo *TInfo = nullptr;
       Sema::GetTypeFromParser(DS.getRepAsType(), &TInfo);
-      assert(TInfo);
+      if (!TInfo)
+        return initializeSplicedType(TL);
       TL.copy(
           TInfo->getTypeLoc().castAs<DeducedTemplateSpecializationTypeLoc>());
     }
@@ -6300,10 +6333,11 @@ namespace {
     }
 
     void VisitPipeTypeLoc(PipeTypeLoc TL) {
-      TL.setKWLoc(DS.getTypeSpecTypeLoc());
-
       TypeSourceInfo *TInfo = nullptr;
       Sema::GetTypeFromParser(DS.getRepAsType(), &TInfo);
+      if (!TInfo)
+        return initializeSplicedType(TL);
+      TL.setKWLoc(DS.getTypeSpecTypeLoc());
       TL.getValueLoc().initializeFullCopy(TInfo->getTypeLoc());
     }
 
