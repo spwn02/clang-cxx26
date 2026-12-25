@@ -15,6 +15,9 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/AST/StmtObjC.h"
+#include "clang/AST/StmtOpenACC.h"
+#include "clang/AST/StmtOpenMP.h"
 #include "clang/AST/Type.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
@@ -22,6 +25,7 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/HeuristicResolver.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 
 namespace clang::tidy::bugprone {
@@ -72,6 +76,36 @@ static const Expr *getCondition(const BoundNodes &Nodes,
   return nullptr;
 }
 
+/// Whether \p Parent, a statement that is not an expression, uses the value of
+/// \p Operand, one of its operands, rather than discarding it.
+static bool consumesOperand(const Stmt *Parent, const Expr *Operand) {
+  if (Parent == nullptr)
+    return false;
+
+  // A statement whose expression operand is a used value: `return`,
+  // `do_return`, `co_return`, an asm operand, a contract assertion, an SEH
+  // `__except` filter, and the Objective-C `@throw` and `@synchronized`.
+  if (isa<ReturnStmt, DoReturnStmt, CoreturnStmt, AsmStmt, ContractStmt,
+          SEHExceptStmt, ObjCAtThrowStmt, ObjCAtSynchronizedStmt>(Parent))
+    return true;
+
+  // `for (id x in empty(w))` uses the collection; the body is a statement of
+  // its own.
+  if (const auto *ForCollection = dyn_cast<ObjCForCollectionStmt>(Parent))
+    return ForCollection->getCollection() == Operand;
+
+  // An OpenMP or OpenACC directive has two kinds of children: the operands of
+  // its clauses (`if(v.empty())`), which are used, and the statement it
+  // applies to, which can itself be an expression statement whose result is
+  // discarded (`#pragma omp critical` followed by `v.empty();`).
+  if (const auto *OMP = dyn_cast<OMPExecutableDirective>(Parent))
+    return !OMP->hasAssociatedStmt() || OMP->getAssociatedStmt() != Operand;
+  if (const auto *ACC = dyn_cast<OpenACCConstructStmt>(Parent))
+    return !llvm::is_contained(ACC->children(), Operand);
+
+  return false;
+}
+
 void StandaloneEmptyCheck::registerMatchers(ast_matchers::MatchFinder *Finder) {
   // Ignore empty calls in a template definition which fall under callExpr
   // non-member matcher even if they are methods.
@@ -102,11 +136,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
   const auto *PParentStmtExpr = Result.Nodes.getNodeAs<Expr>("stexpr");
   const auto *ParentCompStmt = Result.Nodes.getNodeAs<CompoundStmt>("parent");
   const auto *ParentCond = getCondition(Result.Nodes, "parent");
-  // A statement that consumes its operand's value: the result is used.
-  const bool ParentConsumesValue =
-      isa_and_nonnull<ReturnStmt, DoReturnStmt, CoreturnStmt, AsmStmt,
-                      ContractStmt, SEHExceptStmt>(
-          Result.Nodes.getNodeAs<Stmt>("parent"));
+  const auto *Parent = Result.Nodes.getNodeAs<Stmt>("parent");
 
   if (const auto *MemberCall =
           Result.Nodes.getNodeAs<CXXMemberCallExpr>("empty")) {
@@ -119,9 +149,9 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
         ParentCompStmt->body_back() == MemberCall->getExprStmt())
       return;
     // Skip if it's the operand of a statement that uses its value, such as
-    // `return`, `do_return`, `co_return`, an asm operand or a contract
-    // assertion.
-    if (ParentConsumesValue)
+    // `return`, `do_return`, `co_return`, an asm operand, a contract assertion
+    // or a clause of an OpenMP or OpenACC directive.
+    if (consumesOperand(Parent, MemberCall))
       return;
 
     const SourceLocation MemberLoc = MemberCall->getBeginLoc();
@@ -166,7 +196,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
     if (PParentStmtExpr && ParentCompStmt &&
         ParentCompStmt->body_back() == NonMemberCall->getExprStmt())
       return;
-    if (ParentConsumesValue)
+    if (consumesOperand(Parent, NonMemberCall))
       return;
     if (NonMemberCall->getNumArgs() != 1)
       return;
