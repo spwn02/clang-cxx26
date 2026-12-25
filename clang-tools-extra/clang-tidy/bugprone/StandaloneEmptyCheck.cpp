@@ -14,6 +14,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
@@ -101,7 +102,11 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
   const auto *PParentStmtExpr = Result.Nodes.getNodeAs<Expr>("stexpr");
   const auto *ParentCompStmt = Result.Nodes.getNodeAs<CompoundStmt>("parent");
   const auto *ParentCond = getCondition(Result.Nodes, "parent");
-  const auto *ParentReturnStmt = Result.Nodes.getNodeAs<ReturnStmt>("parent");
+  // A statement that consumes its operand's value: the result is used.
+  const bool ParentConsumesValue =
+      isa_and_nonnull<ReturnStmt, DoReturnStmt, CoreturnStmt, AsmStmt,
+                      ContractStmt, SEHExceptStmt>(
+          Result.Nodes.getNodeAs<Stmt>("parent"));
 
   if (const auto *MemberCall =
           Result.Nodes.getNodeAs<CXXMemberCallExpr>("empty")) {
@@ -113,8 +118,10 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
     if (PParentStmtExpr && ParentCompStmt &&
         ParentCompStmt->body_back() == MemberCall->getExprStmt())
       return;
-    // Skip if it's a return statement
-    if (ParentReturnStmt)
+    // Skip if it's the operand of a statement that uses its value, such as
+    // `return`, `do_return`, `co_return`, an asm operand or a contract
+    // assertion.
+    if (ParentConsumesValue)
       return;
 
     const SourceLocation MemberLoc = MemberCall->getBeginLoc();
@@ -159,7 +166,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
     if (PParentStmtExpr && ParentCompStmt &&
         ParentCompStmt->body_back() == NonMemberCall->getExprStmt())
       return;
-    if (ParentReturnStmt)
+    if (ParentConsumesValue)
       return;
     if (NonMemberCall->getNumArgs() != 1)
       return;
