@@ -6041,6 +6041,16 @@ namespace {
       return Builder.getWithLocInContext(Context);
     }
 
+    // The type of a variable that a macro spliced back into a declaration
+    // arrives as a plain type name that carries no source information, while
+    // its type can be spelled with a keyword, such as decltype or a transform
+    // trait, whose location the specifier of that kind would have filled.
+    // Nothing was written here, so give every location the one that the
+    // specifier has.
+    void initializeSplicedType(TypeLoc TL) {
+      TL.initialize(Context, DS.getTypeSpecTypeLoc());
+    }
+
     void VisitTypedefTypeLoc(TypedefTypeLoc TL) {
       if (DS.getTypeSpecType() == TST_typename) {
         TypeSourceInfo *TInfo = nullptr;
@@ -6121,14 +6131,16 @@ namespace {
              OldTL.castAs<TemplateSpecializationTypeLoc>().getRAngleLoc());
     }
     void VisitTypeOfExprTypeLoc(TypeOfExprTypeLoc TL) {
-      assert(DS.getTypeSpecType() == DeclSpec::TST_typeofExpr ||
-             DS.getTypeSpecType() == DeclSpec::TST_typeof_unqualExpr);
+      if (DS.getTypeSpecType() != DeclSpec::TST_typeofExpr &&
+          DS.getTypeSpecType() != DeclSpec::TST_typeof_unqualExpr)
+        return initializeSplicedType(TL);
       TL.setTypeofLoc(DS.getTypeSpecTypeLoc());
       TL.setParensRange(DS.getTypeofParensRange());
     }
     void VisitTypeOfTypeLoc(TypeOfTypeLoc TL) {
-      assert(DS.getTypeSpecType() == DeclSpec::TST_typeofType ||
-             DS.getTypeSpecType() == DeclSpec::TST_typeof_unqualType);
+      if (DS.getTypeSpecType() != DeclSpec::TST_typeofType &&
+          DS.getTypeSpecType() != DeclSpec::TST_typeof_unqualType)
+        return initializeSplicedType(TL);
       TL.setTypeofLoc(DS.getTypeSpecTypeLoc());
       TL.setParensRange(DS.getTypeofParensRange());
       assert(DS.getRepAsType());
@@ -6137,7 +6149,8 @@ namespace {
       TL.setUnmodifiedTInfo(TInfo);
     }
     void VisitDecltypeTypeLoc(DecltypeTypeLoc TL) {
-      assert(DS.getTypeSpecType() == DeclSpec::TST_decltype);
+      if (DS.getTypeSpecType() != DeclSpec::TST_decltype)
+        return initializeSplicedType(TL);
       TL.setDecltypeLoc(DS.getTypeSpecTypeLoc());
       TL.setRParenLoc(DS.getTypeofParensRange().getEnd());
     }
@@ -6165,11 +6178,13 @@ namespace {
       TL.initializeLocal(Context, DS.getTypeSpecTypeLoc());
     }
     void VisitPackIndexingTypeLoc(PackIndexingTypeLoc TL) {
-      assert(DS.getTypeSpecType() == DeclSpec::TST_typename_pack_indexing);
+      if (DS.getTypeSpecType() != DeclSpec::TST_typename_pack_indexing)
+        return initializeSplicedType(TL);
       TL.setEllipsisLoc(DS.getEllipsisLoc());
     }
     void VisitUnaryTransformTypeLoc(UnaryTransformTypeLoc TL) {
-      assert(DS.isTransformTypeTrait(DS.getTypeSpecType()));
+      if (!DS.isTransformTypeTrait(DS.getTypeSpecType()))
+        return initializeSplicedType(TL);
       TL.setKWLoc(DS.getTypeSpecTypeLoc());
       TL.setParensRange(DS.getTypeofParensRange());
       assert(DS.getRepAsType());
