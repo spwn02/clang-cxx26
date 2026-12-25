@@ -190,6 +190,7 @@ MacroRecordTable::referenceAt(SourceLocation Loc,
       Result.Disagree = true;
     else
       Result.Ref = Reference{G->Range, G->Entity, G->RenameThrough};
+    Result.Range = G->Range;
   }
   return Result;
 }
@@ -270,7 +271,51 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
     llvm::StringRef Name, llvm::ArrayRef<syntax::Token> Spelled,
     const SourceManager &SM,
     llvm::function_ref<bool(unsigned Offset)> Proven) const {
-  return {};
+  std::vector<Unproven> Result;
+  std::optional<std::vector<std::pair<unsigned, unsigned>>> Extents;
+  for (const syntax::Token &Tok : Spelled) {
+    if ((Tok.kind() != tok::identifier && Tok.kind() != tok::raw_identifier) ||
+        Tok.text(SM) != Name)
+      continue;
+    if (!Extents)
+      Extents = macroInvocationExtents(Spelled, SM);
+    unsigned Offset = SM.getFileOffset(Tok.location());
+    const std::pair<unsigned, unsigned> *Innermost = nullptr;
+    for (const auto &E : *Extents)
+      if (E.first <= Offset && Offset < E.second &&
+          (!Innermost ||
+           E.second - E.first < Innermost->second - Innermost->first))
+        Innermost = &E;
+    if (!Innermost)
+      continue;
+    ReferenceLookup Records = referenceAt(Tok.location(), SM);
+    if (Records.Disagree) {
+      Result.push_back({Offset, "the records at the token disagree"});
+      continue;
+    }
+    if (Records.Ref || Proven(Offset))
+      continue;
+    // What the invocation's records say about a token they do not cover.
+    const Invocation *I = invocationAt(Innermost->first);
+    bool Expanded = false, Located = false, Failed = false;
+    if (I)
+      for (unsigned Status : I->Statuses) {
+        Expanded |= Status == 0;
+        Located |= Status == 1;
+        Failed |= Status == 2;
+      }
+    if (!Expanded && !Located)
+      Result.push_back({Offset, "the invocation did not expand"});
+    else if (Failed)
+      Result.push_back({Offset, "the invocation's expansions disagree"});
+    else if (Located)
+      Result.push_back({Offset,
+                        "the invocation reported an error and the token has no "
+                        "record"});
+    else if (I->Truncated)
+      Result.push_back({Offset, "the invocation's records were truncated"});
+  }
+  return Result;
 }
 
 Range extentRange(const MacroRecordTable::Extent &E, const SourceManager &SM) {
@@ -290,6 +335,12 @@ macroInvocationExtents(llvm::ArrayRef<syntax::Token> Toks,
     return SM.getFileOffset(T.location());
   };
   auto End = [&](const syntax::Token &T) { return Begin(T) + T.length(); };
+  // A `#` that starts its line.
+  auto IsDirectiveHash = [&](size_t I) {
+    return Toks[I].kind() == tok::hash &&
+           (I == 0 || SM.getSpellingLineNumber(Toks[I - 1].location()) !=
+                          SM.getSpellingLineNumber(Toks[I].location()));
+  };
   const unsigned LastEnd = End(Toks.back());
   for (size_t I = 0; I + 2 < Toks.size(); ++I) {
     const syntax::Token &Head = Toks[I];
@@ -297,9 +348,10 @@ macroInvocationExtents(llvm::ArrayRef<syntax::Token> Toks,
          Head.kind() != tok::raw_identifier) ||
         Toks[I + 1].kind() != tok::exclaim)
       continue;
-    // The name a #define defines.
-    if (I >= 2 && Toks[I - 2].kind() == tok::hash &&
-        Toks[I - 1].text(SM) == "define")
+    // A directive's name (`#elif !(A)`), and the name a #define defines.
+    if (I >= 1 && IsDirectiveHash(I - 1))
+      continue;
+    if (I >= 2 && IsDirectiveHash(I - 2) && Toks[I - 1].text(SM) == "define")
       continue;
     size_t J = I + 2;
     if (Toks[J].kind() == tok::less) {

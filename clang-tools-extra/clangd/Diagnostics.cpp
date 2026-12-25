@@ -684,7 +684,9 @@ static void fillNonLocationData(DiagnosticsEngine::Level DiagLevel,
 /// The record remark Info carries, when its arguments and its first range
 /// have the transport's kinds: invocation (status, expansion, truncated:
 /// three ak_uint), reference (entity, rename, expansion: ak_nameddecl,
-/// ak_uint, ak_uint), hover (text, expansion: ak_std_string, ak_uint).
+/// ak_uint, ak_uint), hover (text, expansion: ak_std_string, ak_uint). A
+/// status above 3, or a truncated or rename flag above 1, is no record: a
+/// missing record leaves the invocation or the token unproven.
 static std::optional<MacroRecordRemark>
 macroRecordRemark(MacroRecordKind Kind, const clang::Diagnostic &Info) {
   auto HasArgs = [&](std::initializer_list<DiagnosticsEngine::ArgumentKind>
@@ -705,7 +707,8 @@ macroRecordRemark(MacroRecordKind Kind, const clang::Diagnostic &Info) {
   switch (Kind) {
   case MacroRecordKind::Invocation:
     if (!HasArgs({DiagnosticsEngine::ak_uint, DiagnosticsEngine::ak_uint,
-                  DiagnosticsEngine::ak_uint}))
+                  DiagnosticsEngine::ak_uint}) ||
+        Info.getArgUInt(0) > 3 || Info.getArgUInt(2) > 1)
       return std::nullopt;
     Record.K = MacroRecordRemark::Kind::Invocation;
     Record.Status = Info.getArgUInt(0);
@@ -715,7 +718,7 @@ macroRecordRemark(MacroRecordKind Kind, const clang::Diagnostic &Info) {
   case MacroRecordKind::Reference:
     if (!HasArgs({DiagnosticsEngine::ak_nameddecl, DiagnosticsEngine::ak_uint,
                   DiagnosticsEngine::ak_uint}) ||
-        !Info.getRawArg(0))
+        !Info.getRawArg(0) || Info.getArgUInt(1) > 1)
       return std::nullopt;
     Record.K = MacroRecordRemark::Kind::Reference;
     Record.Entity = reinterpret_cast<const NamedDecl *>(Info.getRawArg(0));

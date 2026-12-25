@@ -17,6 +17,7 @@
 #include "support/TestTracer.h"
 #include "clang/Tooling/Core/Replacement.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -1290,6 +1291,303 @@ TEST(RenameTest, TokenSequenceQuoteRenameRefusals) {
   }
 }
 
+// K3 (mx::__refers_to) and the rename rule for identifiers in macro
+// invocations. The first lines of the K3 tests' code (@@ stands for ^^).
+constexpr llvm::StringLiteral MacroRecordPrelude = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+)cpp";
+
+TestTU macroRecordTU(const Annotations &Code) {
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  return TU;
+}
+
+// The refusal of a rename that would leave a token of a macro invocation
+// stale, at the start of Token.
+std::string macroRefusal(llvm::StringRef File, const Range &Token,
+                         llvm::StringRef Reason) {
+  return llvm::formatv("Cannot rename symbol: macro invocation would not be "
+                       "updated in file {0} at {1}:{2} ({3})",
+                       File, Token.start.line + 1, Token.start.character + 1,
+                       Reason);
+}
+
+TEST(RenameTest, MacroReferenceRenameThrough) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // With rename_through, a token spelled like the entity is renamed with it,
+  // whichever end the rename starts from.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int [[tar$decl^get]] = 1; struct widget {}; }
+__macro rt(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target, true); return @@{ 0 }; }
+int c = rt!([[tar$tok^get]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  for (llvm::StringRef Point : {"decl", "tok"}) {
+    SCOPED_TRACE(Point);
+    auto Result =
+        rename({Code.point(Point), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+  }
+}
+
+TEST(RenameTest, MacroReferenceWithoutRenameThroughRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int target = 1; struct widget {}; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
+__macro ref_bad(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+int a = ref!($ok[[tar^get]]);
+int b = ref_bad!($bad[[widget]]); // error-ok
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("ok"),
+                         "the macro does not rename 'lib::target' through "
+                         "this token"));
+}
+
+TEST(RenameTest, MacroReferenceWithoutRenameThroughBeatsAnchor) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The expansion names lib::target at the token (an anchor), but the record
+  // says the macro does not rename it there: the token is not edited.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int [[tar$decl^get]] = 1; struct widget {}; }
+__macro anchor(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ ((void)lib::\(ts[0]), 0) }; }
+int c = anchor!($tok[[tar$tokp^get]]);
+int u = lib::[[target]];
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto FromDecl =
+      rename({Code.point("decl"), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(FromDecl)) << llvm::toString(FromDecl.takeError());
+  EXPECT_THAT(FromDecl->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+
+  auto FromToken =
+      rename({Code.point("tokp"), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(FromToken);
+  EXPECT_EQ(llvm::toString(FromToken.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                         "the macro does not rename 'lib::target' through "
+                         "this token"));
+}
+
+TEST(RenameTest, MacroReferenceSpellingDiffers) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar$decl^get = 1; struct widget {}; }
+__macro rt(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target, true); return @@{ 0 }; }
+int c = rt!($tok[[t$tokp^gt]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  for (llvm::StringRef Point : {"decl", "tokp"}) {
+    SCOPED_TRACE(Point);
+    auto Result =
+        rename({Code.point(Point), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                           "the token's spelling differs from 'target'"));
+  }
+}
+
+TEST(RenameTest, MacroReferenceSpansTokens) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar$decl^get = 1; struct widget {}; }
+__macro rt_pair(token_sequence ts) { (void)mx::__refers_to(ts[0], ts[1], @@lib::target, true); return @@{ 0 }; }
+int c = rt_pair!($pair[[tar$tokp^get other]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  for (llvm::StringRef Point : {"decl", "tokp"}) {
+    SCOPED_TRACE(Point);
+    auto Result =
+        rename({Code.point(Point), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("pair"),
+                           "the reference spans several tokens"));
+  }
+}
+
+TEST(RenameTest, MacroReferenceDisagreementRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The records of one expansion name two entities for a token that the body
+  // splices, so the AST resolves it to lib::target: renaming lib::target
+  // would change what the other record means.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar$decl^get = 1; struct widget {}; }
+using lib::target;
+__macro both(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::widget);
+  (void)mx::__refers_to(ts[0], @@lib::target);
+  return @@{ \(ts[0]) };
+}
+int k = both!($both[[tar$tokp^get]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  for (llvm::StringRef Point : {"decl", "tokp"}) {
+    SCOPED_TRACE(Point);
+    auto Result =
+        rename({Code.point(Point), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("both"),
+                           "the records at the token disagree"));
+  }
+}
+
+TEST(RenameTest, MacroInvocationLocatedErrorRefusesUnrecordedToken) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The invocation reported an error after recording a reference for `a`
+  // only: nothing proves what `target` means to it.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar^get = 1; struct widget {}; }
+__macro half(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+int h = half!(a $tok[[target]]); // error-ok
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                         "the invocation reported an error and the token has "
+                         "no record"));
+}
+
+TEST(RenameTest, MacroInvocationLocatedErrorDeclProvesToken) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The `target` of the failed invocation declares other::target (through
+  // its recovery): it is not lib::target, and it is not edited.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int [[tar^get]] = 1; }
+__macro decl_bad(token_sequence ts) {
+  (void)mx::__recover(@@{ int \(ts[0]) = 0; });
+  (void)mx::__error(ts[1], "bad");
+  return @@{ int \(ts[0]) = 0; };
+}
+namespace other { decl_bad!(target oops); } // error-ok
+int u = lib::[[target]];
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
+TEST(RenameTest, MacroInvocationExpandedProvesUnrecordedToken) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The invocation expanded and recorded everything it means: a token it
+  // does not refer to is not lib::target.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int [[tar^get]] = 1; }
+__macro ignore(token_sequence ts) { return @@{ 0 }; }
+int z = ignore!(target);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
+TEST(RenameTest, MacroInvocationFailedRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+#include <debugging>
+namespace lib { int tar^get = 1; }
+__macro declined(token_sequence ts) { std::constexpr_error_str("tag", "declined"); return @@{ 0 }; }
+int c = declined!($tok[[target]]); // error-ok
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                         "the invocation did not expand"));
+}
+
+TEST(RenameTest, MacroInvocationTruncatedRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The invocation expanded, but dropped references past the cap: `target`
+  // may have had one.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar^get = 1; struct widget {}; }
+__macro many(token_sequence ts) {
+  for (int i = 0; i != 4097; ++i)
+    (void)mx::__refers_to(ts[0], @@lib::widget);
+  return @@{ 0 };
+}
+int m = many!(w $tok[[target]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                         "the invocation's records were truncated"));
+}
+
+TEST(RenameTest, MacroInvocationNoRecordRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The invocation in the #define has no record of its own (its expansion is
+  // in a preprocessor macro).
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int tar^get = 1; }
+__macro ignore(token_sequence ts) { return @@{ 0 }; }
+#define CALL ignore!($tok[[target]])
+int z = CALL;
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                         "the invocation did not expand"));
+}
+
+TEST(RenameTest, MacroInvocationKeywordIsNotAHead) {
+  // `return !(count)` is no macro invocation.
+  Annotations Code(R"cpp(
+int [[co^unt]] = 0;
+int f() { return !([[count]]); }
+)cpp");
+  TestTU TU = TestTU::withCode(Code.code());
+  TU.ExtraArgs.push_back("-std=c++29");
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
 TEST(RenameTest, PatternMatching) {
   // The variables a pattern declares are renamed with all their uses.
   llvm::StringRef Tests[] = {
@@ -2457,6 +2755,83 @@ TEST(CrossFileRenameTests, TokenSequenceQuoteInUnexpandedMacroDoesNotRefuse) {
   auto Results =
       rename({MainCode.point(), "renamed", AST, testPath(TU.Filename)});
   ASSERT_TRUE(bool(Results)) << llvm::toString(Results.takeError());
+}
+
+// The K3 cross-file tests: lib.h declares the entity and the macros, a.cc
+// renames lib::target, and the index holds b.cc's references.
+constexpr llvm::StringLiteral MacroRecordLibHeader = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { inline int target = 1; }
+__macro ignore(token_sequence ts) { return ^^{ 0 }; }
+__macro anchor_rt(token_sequence ts) { (void)mx::__refers_to(ts[0], ^^lib::target, true); return ^^{ ((void)lib::\(ts[0]), 0) }; }
+)cpp";
+
+llvm::Expected<RenameResult> renameLibTargetWithOtherFile(llvm::StringRef B) {
+  std::string BPath = testPath("b.cc");
+  TestTU BTU = TestTU::withCode(B);
+  BTU.Filename = "b.cc";
+  BTU.AdditionalFiles["lib.h"] = MacroRecordLibHeader.str();
+  useRealLibcxx(BTU);
+  FileSymbols Symbols(IndexContents::All, true);
+  Symbols.update(BPath, nullptr, std::make_unique<RefSlab>(BTU.headerRefs()),
+                 nullptr, false);
+  auto Index = Symbols.buildIndex(IndexType::Light);
+
+  Annotations MainCode("#include \"lib.h\"\nint a = lib::tar^get;\n");
+  TestTU TU = TestTU::withCode(MainCode.code());
+  TU.Filename = "a.cc";
+  TU.AdditionalFiles["lib.h"] = MacroRecordLibHeader.str();
+  TU.AdditionalFiles["b.cc"] = B.str();
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  return rename({MainCode.point(), "renamed", AST, testPath(TU.Filename),
+                 getVFSFromAST(AST), Index.get()});
+}
+
+TEST(CrossFileRenameTests, MacroInvocationInOtherFileRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Other files have no AST here: an old-name token of an invocation that
+  // the index does not list is not proven.
+  Annotations B(R"cpp(#include "lib.h"
+int u = lib::target + ignore!($tok[[target]]);
+)cpp");
+  auto Result = renameLibTargetWithOtherFile(B.code());
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath("b.cc"), B.range("tok"),
+                         "the invocation is in another file"));
+}
+
+TEST(CrossFileRenameTests, MacroInvocationAnchorInOtherFileIsProven) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The expansion names lib::target at the token, so the index lists it.
+  Annotations B(R"cpp(#include "lib.h"
+int u = anchor_rt!([[target]]);
+)cpp");
+  auto Result = renameLibTargetWithOtherFile(B.code());
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  auto Edits = applyEdits(std::move(Result->GlobalChanges));
+  EXPECT_THAT(Edits, testing::Contains(Pair(Eq(testPath("b.cc")),
+                                            Eq(expectedResult(B, "renamed")))));
+}
+
+TEST(CrossFileRenameTests, MacroInvocationKeywordInOtherFile) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Neither `= !(...)` nor `return !(...)` is a macro invocation.
+  Annotations B(R"cpp(#include "lib.h"
+bool n = !(lib::[[target]]);
+bool f() { return !(lib::[[target]]); }
+)cpp");
+  auto Result = renameLibTargetWithOtherFile(B.code());
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  auto Edits = applyEdits(std::move(Result->GlobalChanges));
+  EXPECT_THAT(Edits, testing::Contains(Pair(Eq(testPath("b.cc")),
+                                            Eq(expectedResult(B, "renamed")))));
 }
 
 TEST(RenameTest, TokenSequenceQuoteRefusalDoesNotChangeCPPMacroBehavior) {

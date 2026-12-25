@@ -64,6 +64,8 @@ public:
     bool Disagree = false;
     /// The reference, when the records of the innermost extent agree.
     std::optional<Reference> Ref;
+    /// The innermost extent, when Disagree or Ref.
+    Extent Range = {0, 0};
   };
 
   static MacroRecordTable build(const SourceManager &SM,
@@ -101,9 +103,14 @@ public:
     unsigned Offset;
     std::string Reason;
   };
-  /// Old-name identifier tokens inside invocation extents (Spelled is the
-  /// main file's spelled tokens) that Proven(offset) does not prove and the
-  /// invocation's records do not prove (Task 6's rule), in file order.
+  /// The identifier tokens spelled Name inside invocation extents (Spelled
+  /// is the main file's spelled tokens, scanned by macroInvocationExtents)
+  /// that a rename of Name cannot prove, in file order, each with the reason.
+  /// The innermost extent decides. A token is proven when an agreeing
+  /// reference record covers it, when Proven(its offset) holds, or when its
+  /// invocation expanded (status 0, statuses 3 ignored) and kept all its
+  /// records. A token covered by disagreeing reference records is never
+  /// proven.
   std::vector<Unproven>
   unprovenOccurrences(llvm::StringRef Name,
                       llvm::ArrayRef<syntax::Token> Spelled,
@@ -139,9 +146,10 @@ Range extentRange(const MacroRecordTable::Extent &E, const SourceManager &SM);
 /// `ident ! < ... > (` in Toks, balanced on () [] {} (and <> before the
 /// call bracket, counting `>>` as two). The head must be tok::identifier or
 /// tok::raw_identifier: keywords (return, co_return, sizeof, ...) are never
-/// heads, and neither is the identifier right after `# define` (the name
-/// being defined: `#define NEG !(x)` has no head). An unbalanced invocation
-/// extends to the last token.
+/// heads, and neither is a directive's name (`#elif !(A)`, `#error !(x)`)
+/// or the identifier right after `# define` (the name being defined:
+/// `#define NEG !(x)` has no head). An unbalanced invocation extends to the
+/// last token.
 std::vector<std::pair<unsigned, unsigned>>
 macroInvocationExtents(llvm::ArrayRef<syntax::Token> Toks,
                        const SourceManager &SM);

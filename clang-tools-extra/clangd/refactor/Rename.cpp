@@ -9,6 +9,7 @@
 #include "refactor/Rename.h"
 #include "AST.h"
 #include "FindTarget.h"
+#include "MacroRecords.h"
 #include "ParsedAST.h"
 #include "QuoteToken.h"
 #include "Selection.h"
@@ -31,6 +32,7 @@
 #include "clang/Basic/CharInfo.h"
 #include "clang/Basic/LLVM.h"
 #include "clang/Basic/SourceLocation.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -498,6 +500,52 @@ llvm::Error quoteRenameError(llvm::StringRef FilePath,
                FilePath, Occurrence.Line, Occurrence.Column, Reason);
 }
 
+llvm::Error macroRenameError(llvm::StringRef FilePath,
+                             const QuoteTokenOccurrence &Occurrence,
+                             llvm::StringRef Reason) {
+  return error("Cannot rename symbol: macro invocation would not be updated "
+               "in file {0} at {1}:{2} ({3})",
+               FilePath, Occurrence.Line, Occurrence.Column, Reason);
+}
+
+// Cross-file rename does not build ASTs for the other affected files, so
+// nothing proves what an old-name identifier inside one of their macro
+// invocations means: the first such token that is not one of the file's
+// edits (Proven, its adjusted index ranges).
+std::optional<QuoteTokenOccurrence>
+findMacroInvocationTokenInText(llvm::StringRef Code, llvm::StringRef Name,
+                               llvm::ArrayRef<Range> Proven,
+                               const LangOptions &LangOpts) {
+  if (!Code.contains('!'))
+    return std::nullopt;
+  // FIXME: InMemoryFileAdapter crashes unless the buffer is null terminated!
+  std::string NullTerminatedCode = Code.str();
+  SourceManagerForFile FileSM("mock_file_name.cpp", NullTerminatedCode);
+  const SourceManager &SM = FileSM.get();
+  std::vector<syntax::Token> Tokens =
+      syntax::tokenize(SM.getMainFileID(), SM, LangOpts);
+  std::vector<std::pair<unsigned, unsigned>> Extents =
+      macroInvocationExtents(Tokens, SM);
+  for (const syntax::Token &Tok : Tokens) {
+    if ((Tok.kind() != tok::identifier && Tok.kind() != tok::raw_identifier) ||
+        Tok.text(SM) != Name)
+      continue;
+    unsigned Offset = SM.getFileOffset(Tok.location());
+    if (llvm::none_of(Extents, [&](const std::pair<unsigned, unsigned> &E) {
+          return E.first <= Offset && Offset < E.second;
+        }))
+      continue;
+    // The ranges as collectIdentifierRanges makes them.
+    if (llvm::is_contained(Proven,
+                           halfOpenToRange(SM, Tok.range(SM).toCharRange(SM))))
+      continue;
+    return QuoteTokenOccurrence{SourceLocation(), Offset,
+                                SM.getSpellingLineNumber(Tok.location()),
+                                SM.getSpellingColumnNumber(Tok.location())};
+  }
+  return std::nullopt;
+}
+
 QuoteTokenOccurrence quoteOccurrence(const SourceManager &SM,
                                      SourceLocation Loc) {
   PresumedLoc PLoc = SM.getPresumedLoc(Loc);
@@ -532,6 +580,16 @@ quoteTokenRenameEdits(ParsedAST &AST, const NamedDecl &ND,
   const FunctionDecl *LocalFunction =
       dyn_cast_or_null<FunctionDecl>(ND.getParentFunctionOrMethod());
   llvm::StringRef Buffer = SM.getBufferData(SM.getMainFileID());
+  // A token of an invocation that left a record (an argument) is decided by
+  // the rename rule for identifiers in macro invocations when its quote does
+  // not prove what it means (checkMacroInvocationTokens has run).
+  auto InRecordedInvocation = [&](unsigned Offset) {
+    return llvm::any_of(AST.getMacroRecordTable().invocations(),
+                        [&](const MacroRecordTable::Invocation &I) {
+                          return I.Range.Begin <= Offset &&
+                                 Offset < I.Range.End;
+                        });
+  };
   for (const auto &Token : AST.getQuoteTokenTable().tokens()) {
     unsigned Offset = SM.getFileOffset(Token.Loc);
     if (Buffer.substr(Offset, Token.Length) != Identifier->getName() ||
@@ -545,6 +603,9 @@ quoteTokenRenameEdits(ParsedAST &AST, const NamedDecl &ND,
       return quoteRenameError(MainFilePath, Occurrence,
                               "the quote is in a module interface");
     const auto &Resolution = Token.Result;
+    if ((!Resolution.Expansions || Resolution.Ambiguous) &&
+        InRecordedInvocation(Offset))
+      continue;
     // A token with the symbol's name that we cannot prove refers to it must
     // refuse the rename: skipping it would silently leave it stale.
     if (!Resolution.Expansions)
@@ -643,6 +704,160 @@ private:
   const VarDecl &Var;
   llvm::SmallPtrSetImpl<const NamedDecl *> &Siblings;
 };
+
+// The main-file location that renaming the name at Loc (an occurrence from
+// findExplicitReferences) edits: a name spelled in a top-level macro argument
+// counts, one in a macro body does not.
+std::optional<SourceLocation> mainFileRenameLocation(const SourceManager &SM,
+                                                     SourceLocation Loc) {
+  if (Loc.isMacroID()) {
+    if (isInMacroBody(SM, Loc))
+      return std::nullopt;
+    Loc = SM.getSpellingLoc(Loc);
+  }
+  // Filter out locations not from main file.
+  // We traverse only main file decls, but locations could come from an
+  // non-preamble #include file e.g.
+  //   void test() {
+  //     int f^oo;
+  //     #include "use_foo.inc"
+  //   }
+  if (!isInsideMainFile(Loc, SM))
+    return std::nullopt;
+  return Loc;
+}
+
+// The offsets of the main file's tokens that name a declaration, or a
+// reference, of any decl.
+llvm::DenseSet<unsigned> referencedTokenOffsets(ParsedAST &AST) {
+  const SourceManager &SM = AST.getSourceManager();
+  llvm::DenseSet<unsigned> Result;
+  for (Decl *TopLevelDecl : AST.getLocalTopLevelDecls())
+    findExplicitReferences(
+        TopLevelDecl,
+        [&](ReferenceLoc Ref) {
+          if (Ref.Targets.empty())
+            return;
+          if (std::optional<SourceLocation> Loc =
+                  mainFileRenameLocation(SM, Ref.NameLoc))
+            Result.insert(SM.getFileOffset(*Loc));
+        },
+        AST.getHeuristicResolver());
+  return Result;
+}
+
+// The spelled token a reference record's extent is, or null when it spans
+// several tokens.
+const syntax::Token *recordedToken(ParsedAST &AST,
+                                   const MacroRecordTable::Extent &E) {
+  const SourceManager &SM = AST.getSourceManager();
+  const syntax::Token *Tok = AST.getTokens().spelledTokenContaining(
+      SM.getComposedLoc(SM.getMainFileID(), E.Begin));
+  if (!Tok || SM.getFileOffset(Tok->location()) != E.Begin ||
+      E.Begin + Tok->length() != E.End)
+    return nullptr;
+  return Tok;
+}
+
+QuoteTokenOccurrence extentOccurrence(const SourceManager &SM,
+                                      const MacroRecordTable::Extent &E) {
+  return quoteOccurrence(SM, SM.getComposedLoc(SM.getMainFileID(), E.Begin));
+}
+
+// Why renaming the entity of a record with rename_through cannot rename the
+// record's token, if it cannot: the token must be a single one, spelled as
+// the entity's name.
+std::optional<std::string>
+renameThroughRefusal(ParsedAST &AST, const MacroRecordTable::Extent &E,
+                     llvm::StringRef Name) {
+  const syntax::Token *Tok = recordedToken(AST, E);
+  if (!Tok)
+    return std::string("the reference spans several tokens");
+  if (Tok->text(AST.getSourceManager()) != Name)
+    return llvm::formatv("the token's spelling differs from '{0}'", Name).str();
+  return std::nullopt;
+}
+
+// The rename rule for identifiers in macro invocations of the main file: a
+// token spelled like the renamed symbol that nothing proves to be another
+// symbol's, or to be left alone by the macro, refuses the rename. Proven:
+// the location of any decl's declaration or reference in the AST (edited
+// when the decl is the renamed one), a quote token whose expansions resolve
+// it to one symbol, an agreeing reference record, or an invocation that
+// expanded and kept its records.
+llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
+                                       const NamedDecl &RenameDecl,
+                                       llvm::StringRef MainFilePath) {
+  const IdentifierInfo *Identifier = RenameDecl.getIdentifier();
+  if (!Identifier)
+    return llvm::Error::success();
+  const SourceManager &SM = AST.getSourceManager();
+  const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
+  std::optional<llvm::DenseSet<unsigned>> Referenced;
+  auto Proven = [&](unsigned Offset) {
+    SourceLocation Loc = SM.getComposedLoc(SM.getMainFileID(), Offset);
+    if (const QuoteTokenTable::Resolution *R = QuoteTokens.lookup(Loc, SM);
+        R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
+      return true;
+    if (!Referenced)
+      Referenced = referencedTokenOffsets(AST);
+    return Referenced->contains(Offset);
+  };
+  std::vector<MacroRecordTable::Unproven> Unproven =
+      AST.getMacroRecordTable().unprovenOccurrences(
+          Identifier->getName(),
+          AST.getTokens().spelledTokens(SM.getMainFileID()), SM, Proven);
+  if (Unproven.empty())
+    return llvm::Error::success();
+  return macroRenameError(
+      MainFilePath,
+      quoteOccurrence(
+          SM, SM.getComposedLoc(SM.getMainFileID(), Unproven.front().Offset)),
+      Unproven.front().Reason);
+}
+
+// Reference records decide the tokens they cover (K3). Every agreeing
+// reference to the renamed symbol with rename_through is edited, when it is
+// one token spelled like the symbol, and refuses the rename otherwise. An
+// occurrence (AST or quote) under an agreeing record is edited only when
+// that record is such a reference: a record without rename_through says the
+// macro does not rename the symbol there ("K3 beats an anchor"). An
+// occurrence under disagreeing records refuses the rename.
+llvm::Error applyMacroReferences(ParsedAST &AST, const NamedDecl &RenameDecl,
+                                 llvm::StringRef MainFilePath,
+                                 std::vector<SourceLocation> &Locs) {
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  auto RenamesThrough = [&](const MacroRecordTable::Reference &Ref) {
+    return Ref.RenameThrough && canonicalRenameDecl(Ref.Entity) == &RenameDecl;
+  };
+  std::vector<SourceLocation> Kept;
+  for (SourceLocation Loc : Locs) {
+    MacroRecordTable::ReferenceLookup Lookup = Records.referenceAt(Loc, SM);
+    if (Lookup.Disagree)
+      return macroRenameError(MainFilePath, extentOccurrence(SM, Lookup.Range),
+                              "the records at the token disagree");
+    if (!Lookup.Ref || RenamesThrough(*Lookup.Ref))
+      Kept.push_back(Loc);
+  }
+  std::string Name = RenameDecl.getDeclName().getAsString();
+  for (const MacroRecordTable::Reference &Ref : Records.references()) {
+    if (!RenamesThrough(Ref))
+      continue;
+    if (std::optional<std::string> Refusal =
+            renameThroughRefusal(AST, Ref.Range, Name))
+      return macroRenameError(MainFilePath, extentOccurrence(SM, Ref.Range),
+                              *Refusal);
+    Kept.push_back(SM.getComposedLoc(SM.getMainFileID(), Ref.Range.Begin));
+  }
+  // An anchor, a quote token and a record can name one token.
+  llvm::sort(Kept, [](SourceLocation L, SourceLocation R) {
+    return L.getRawEncoding() < R.getRawEncoding();
+  });
+  Kept.erase(llvm::unique(Kept), Kept.end());
+  Locs = std::move(Kept);
+  return llvm::Error::success();
+}
 
 // Return all rename occurrences in the main file.
 std::vector<SourceLocation> findOccurrencesWithinFile(ParsedAST &AST,
@@ -1243,36 +1458,27 @@ renameObjCMethodWithinFile(ParsedAST &AST, const ObjCMethodDecl *MD,
   return RenameEdit->Replacements;
 }
 
-// AST-based rename, it renames all occurrences in the main file.
+// AST-based rename, it renames all occurrences in the main file, with the
+// quote tokens QuoteEdits, as the macro reference records decide.
 llvm::Expected<tooling::Replacements>
 renameWithinFile(ParsedAST &AST, const NamedDecl &RenameDecl,
-                 llvm::StringRef NewName) {
+                 llvm::StringRef NewName, llvm::StringRef MainFilePath,
+                 llvm::ArrayRef<SourceLocation> QuoteEdits) {
   trace::Span Tracer("RenameWithinFile");
   const SourceManager &SM = AST.getSourceManager();
 
   tooling::Replacements FilteredChanges;
   std::vector<SourceLocation> Locs;
-  for (SourceLocation Loc : findOccurrencesWithinFile(AST, RenameDecl)) {
-    SourceLocation RenameLoc = Loc;
-    // We don't rename in macro bodies, but allow renaming a symbol spelled in
-    // a top-level macro argument in the main file. Expression-macro injection
-    // references are checked separately for plain tokens in their quote.
-    if (RenameLoc.isMacroID()) {
-      if (isInMacroBody(SM, RenameLoc))
-        continue;
-      RenameLoc = SM.getSpellingLoc(Loc);
-    }
-    // Filter out locations not from main file.
-    // We traverse only main file decls, but locations could come from an
-    // non-preamble #include file e.g.
-    //   void test() {
-    //     int f^oo;
-    //     #include "use_foo.inc"
-    //   }
-    if (!isInsideMainFile(RenameLoc, SM))
-      continue;
-    Locs.push_back(RenameLoc);
-  }
+  // We don't rename in macro bodies, but allow renaming a symbol spelled in
+  // a top-level macro argument in the main file. Expression-macro injection
+  // references are checked separately for plain tokens in their quote.
+  for (SourceLocation Loc : findOccurrencesWithinFile(AST, RenameDecl))
+    if (std::optional<SourceLocation> RenameLoc =
+            mainFileRenameLocation(SM, Loc))
+      Locs.push_back(*RenameLoc);
+  llvm::append_range(Locs, QuoteEdits);
+  if (auto Err = applyMacroReferences(AST, RenameDecl, MainFilePath, Locs))
+    return std::move(Err);
   if (const auto *MD = dyn_cast<ObjCMethodDecl>(&RenameDecl)) {
     // The custom ObjC selector logic doesn't handle the zero arg selector
     // case, as it relies on parsing selectors via the trailing `:`.
@@ -1424,11 +1630,21 @@ renameOutsideFile(const NamedDecl &RenameDecl, llvm::StringRef MainFilePath,
       return error("failed to rename in file {0}: {1}", FilePath,
                    RenameEdit.takeError());
     // Quote tokens are only known for the main-file AST: refuse rather than
-    // silently leave a quote token in another file behind.
-    if (!OldName.empty() && !RenameEdit->Replacements.empty())
+    // silently leave a quote token in another file behind. So are the
+    // records of macro invocations.
+    if (!OldName.empty() && !RenameEdit->Replacements.empty()) {
       if (auto Occurrence = findQuoteTokenInText(AffectedFileCode, OldName))
         return quoteRenameError(FilePath, *Occurrence,
                                 "the quote is in another file");
+      std::vector<Range> Edited;
+      for (const SymbolRange &R : *RenameRanges)
+        Edited.push_back(R.range());
+      if (auto Occurrence = findMacroInvocationTokenInText(
+              AffectedFileCode, OldName, Edited,
+              RenameDecl.getASTContext().getLangOpts()))
+        return macroRenameError(FilePath, *Occurrence,
+                                "the invocation is in another file");
+    }
     if (!RenameEdit->Replacements.empty())
       Results.insert({FilePath, std::move(*RenameEdit)});
   }
@@ -1549,52 +1765,76 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
   auto Loc = sourceLocationInMainFile(SM, RInputs.Pos);
   if (!Loc)
     return Loc.takeError();
-  const syntax::Token *IdentifierToken =
-      spelledIdentifierTouching(*Loc, AST.getTokens());
-
-  // Renames should only triggered on identifiers.
-  if (!IdentifierToken)
-    return makeError(ReasonToReject::NoSymbolFound);
-  Range CurrentIdentifier = halfOpenToRange(
-      SM, CharSourceRange::getCharRange(IdentifierToken->location(),
-                                        IdentifierToken->endLocation()));
-  // FIXME: Renaming macros is not supported yet, the macro-handling code should
-  // be moved to rename tooling library.
-  if (locateMacroAt(*IdentifierToken, AST.getPreprocessor()))
-    return makeError(ReasonToReject::UnsupportedSymbol);
-
-  const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
-  bool CursorInQuote = QuoteTokens.contains(IdentifierToken->location(), SM);
+  Range CurrentIdentifier;
   llvm::DenseSet<const NamedDecl *> DeclsUnderCursor;
-  if (CursorInQuote) {
-    SourceLocation QuoteLoc =
-        QuoteTokens.tokenLocation(IdentifierToken->location(), SM);
-    QuoteTokenOccurrence Occurrence = quoteOccurrence(SM, QuoteLoc);
-    const auto &LangOpts = AST.getASTContext().getLangOpts();
-    if (isHeaderFile(RInputs.MainFilePath, LangOpts))
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "the quote is in a header");
-    if (LangOpts.isCompilingModule())
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "the quote is in a module interface");
-    const auto *Resolution =
-        QuoteTokens.lookup(IdentifierToken->location(), SM);
-    if (!Resolution || !Resolution->Expansions)
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "the token has no expansions");
-    if (Resolution->Ambiguous)
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "expansions resolve to different symbols");
-    if (Resolution->Targets.size() != 1)
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "the token does not resolve to one symbol");
-    if (Resolution->Targets.front().Role != QuoteTokenRole::Reference)
-      return quoteRenameError(RInputs.MainFilePath, Occurrence,
-                              "the token declares a symbol");
-    DeclsUnderCursor.insert(
-        canonicalRenameDecl(Resolution->Targets.front().Decl));
+  // A macro's reference record at the token (K3) says what the token means;
+  // this also covers a token that is no identifier, such as `for`.
+  MacroRecordTable::ReferenceLookup Recorded =
+      AST.getMacroRecordTable().referenceTouching(*Loc, AST.getTokens());
+  if (Recorded.Disagree || Recorded.Ref) {
+    QuoteTokenOccurrence Occurrence = extentOccurrence(SM, Recorded.Range);
+    if (Recorded.Disagree)
+      return macroRenameError(RInputs.MainFilePath, Occurrence,
+                              "the records at the token disagree");
+    const MacroRecordTable::Reference &Ref = *Recorded.Ref;
+    if (!Ref.RenameThrough)
+      return macroRenameError(
+          RInputs.MainFilePath, Occurrence,
+          llvm::formatv("the macro does not rename '{0}' through this token",
+                        Ref.Entity->getQualifiedNameAsString())
+              .str());
+    if (std::optional<std::string> Refusal = renameThroughRefusal(
+            AST, Ref.Range, Ref.Entity->getDeclName().getAsString()))
+      return macroRenameError(RInputs.MainFilePath, Occurrence, *Refusal);
+    CurrentIdentifier = extentRange(Ref.Range, SM);
+    DeclsUnderCursor.insert(canonicalRenameDecl(Ref.Entity));
   } else {
-    DeclsUnderCursor = locateDeclAt(AST, IdentifierToken->location());
+    const syntax::Token *IdentifierToken =
+        spelledIdentifierTouching(*Loc, AST.getTokens());
+
+    // Renames should only triggered on identifiers.
+    if (!IdentifierToken)
+      return makeError(ReasonToReject::NoSymbolFound);
+    CurrentIdentifier = halfOpenToRange(
+        SM, CharSourceRange::getCharRange(IdentifierToken->location(),
+                                          IdentifierToken->endLocation()));
+    // FIXME: Renaming macros is not supported yet, the macro-handling code
+    // should be moved to rename tooling library.
+    if (locateMacroAt(*IdentifierToken, AST.getPreprocessor()))
+      return makeError(ReasonToReject::UnsupportedSymbol);
+
+    const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
+    bool CursorInQuote = QuoteTokens.contains(IdentifierToken->location(), SM);
+    if (CursorInQuote) {
+      SourceLocation QuoteLoc =
+          QuoteTokens.tokenLocation(IdentifierToken->location(), SM);
+      QuoteTokenOccurrence Occurrence = quoteOccurrence(SM, QuoteLoc);
+      const auto &LangOpts = AST.getASTContext().getLangOpts();
+      if (isHeaderFile(RInputs.MainFilePath, LangOpts))
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "the quote is in a header");
+      if (LangOpts.isCompilingModule())
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "the quote is in a module interface");
+      const auto *Resolution =
+          QuoteTokens.lookup(IdentifierToken->location(), SM);
+      if (!Resolution || !Resolution->Expansions)
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "the token has no expansions");
+      if (Resolution->Ambiguous)
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "expansions resolve to different symbols");
+      if (Resolution->Targets.size() != 1)
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "the token does not resolve to one symbol");
+      if (Resolution->Targets.front().Role != QuoteTokenRole::Reference)
+        return quoteRenameError(RInputs.MainFilePath, Occurrence,
+                                "the token declares a symbol");
+      DeclsUnderCursor.insert(
+          canonicalRenameDecl(Resolution->Targets.front().Decl));
+    } else {
+      DeclsUnderCursor = locateDeclAt(AST, IdentifierToken->location());
+    }
   }
   filterRenameTargets(DeclsUnderCursor);
   if (DeclsUnderCursor.empty())
@@ -1617,6 +1857,9 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
   if (Reject)
     return makeError(*Reject);
 
+  if (auto Err =
+          checkMacroInvocationTokens(AST, RenameDecl, RInputs.MainFilePath))
+    return std::move(Err);
   auto QuoteEdits =
       quoteTokenRenameEdits(AST, RenameDecl, RInputs.MainFilePath);
   if (!QuoteEdits)
@@ -1631,14 +1874,10 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
   // To make cross-file rename work for local symbol, we use a hybrid solution:
   //   - run AST-based rename on the main file;
   //   - run index-based rename on other affected files;
-  auto MainFileRenameEdit = renameWithinFile(AST, RenameDecl, RInputs.NewName);
+  auto MainFileRenameEdit = renameWithinFile(AST, RenameDecl, RInputs.NewName,
+                                             RInputs.MainFilePath, *QuoteEdits);
   if (!MainFileRenameEdit)
     return MainFileRenameEdit.takeError();
-  for (SourceLocation Loc : *QuoteEdits) {
-    if (auto Err = MainFileRenameEdit->add(tooling::Replacement(
-            SM, CharSourceRange::getTokenRange(Loc), RInputs.NewName)))
-      return std::move(Err);
-  }
   if (!MainFileRenameEdit->empty() && RenameDecl.getIdentifier()) {
     if (auto InjectedQuote = findInjectedQuoteReference(AST, RenameDecl)) {
       SourceLocation QuoteLoc = InjectedQuote->second.Loc;

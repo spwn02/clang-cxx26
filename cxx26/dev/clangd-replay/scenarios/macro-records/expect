@@ -5,6 +5,9 @@ hover-ref never-contain NOTHING
 definition-ref must-contain 1 results
 definition-ref must-contain 4:21
 semantic-tokens must-contain 6:14:6:variable
+# ref! does not rename lib::target through its token: renaming from it refuses.
+rename-ref must-contain macro invocation would not be updated
+rename-ref never-contain edits
 diagnostics must-contain Use of undeclared identifier 'undeclared_name'
 diagnostics never-contain macro invocation
 diagnostics never-contain macro reference

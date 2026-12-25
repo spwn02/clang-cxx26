@@ -18,6 +18,10 @@
 #include "TestFS.h"
 #include "TestTU.h"
 #include "XRefs.h"
+#include "clang/AST/Decl.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Format/Format.h"
@@ -436,6 +440,47 @@ inline int in_module = ok!(m);
   EXPECT_EQ(AST->getMacroRecordTable().invocations().size(), 1u);
 }
 
+TEST(MacroRecords, OutOfRangeRecordsDropped) {
+  // A record carries only the values the transport defines: a status above
+  // 3, or a truncated or rename flag above 1, is no record at all (no record
+  // leaves the invocation or the token unproven).
+  TestTU TU = TestTU::withCode("int target;");
+  ParsedAST AST = TU.build();
+  SourceManager &SM = AST.getSourceManager();
+  const NamedDecl &Target = findDecl(AST, "target");
+  std::vector<MacroRecordRemark> Records;
+  StoreDiags Store;
+  Store.setMacroRecordCollector(&Records);
+  DiagnosticOptions Opts;
+  DiagnosticsEngine Engine(DiagnosticIDs::create(), Opts, &Store,
+                           /*ShouldOwnClient=*/false);
+  Engine.setSourceManager(&SM);
+  ASSERT_FALSE(Engine.setSeverityForGroup(diag::Flavor::Remark, "macro-record",
+                                          diag::Severity::Remark));
+  SourceLocation Begin = SM.getLocForStartOfFile(SM.getMainFileID());
+  CharSourceRange Extent =
+      CharSourceRange::getCharRange(Begin, Begin.getLocWithOffset(3));
+  auto Invocation = [&](unsigned Status, unsigned Truncated) {
+    Engine.Report(Begin, diag::remark_macro_invocation)
+        << Status << 1u << Truncated << Extent;
+  };
+  auto Reference = [&](unsigned Rename) {
+    Engine.Report(Begin, diag::remark_macro_reference)
+        << &Target << Rename << 1u << Extent;
+  };
+  Invocation(3, 1);
+  Invocation(4, 0);
+  Invocation(0, 2);
+  Reference(1);
+  Reference(2);
+  ASSERT_EQ(Records.size(), 2u);
+  EXPECT_EQ(Records[0].K, MacroRecordRemark::Kind::Invocation);
+  EXPECT_EQ(Records[0].Status, 3u);
+  EXPECT_TRUE(Records[0].Truncated);
+  EXPECT_EQ(Records[1].K, MacroRecordRemark::Kind::Reference);
+  EXPECT_TRUE(Records[1].RenameThrough);
+}
+
 TEST(MacroRecords, SwallowedRemarkTakesItsNotes) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";
@@ -576,6 +621,11 @@ TEST(MacroRecords, ExtentsScan) {
   // The name a #define defines is never a head.
   llvm::StringRef Defines = "#define NEG !(x)\n#define CALL ignore!(target)\n";
   EXPECT_THAT(extents(Defines), ElementsAre(span(Defines, "ignore!(target)")));
+
+  // Nor is the name of any other directive.
+  llvm::StringRef Directives = "#if X\n#elif !(A)\n#endif\n  #  error !(x)\n"
+                               "#warning !(y)\nint v = w!(z);\n";
+  EXPECT_THAT(extents(Directives), ElementsAre(span(Directives, "w!(z)")));
 
   // An invocation inside another has its own extent.
   llvm::StringRef Nested = "int v = wrap!(inner!(x));";
