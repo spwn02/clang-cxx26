@@ -1,4 +1,5 @@
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions -ferror-limit=0 -Xclang -verify %s
+// expected-no-diagnostics
 
 // An expression macro whose expansion names an overload set, converted to a
 // function pointer (or reference, or member pointer). The invocation stands
