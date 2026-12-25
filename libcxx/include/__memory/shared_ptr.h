@@ -149,6 +149,16 @@ __shared_ptr_pointer<_Tp, _Dp, _Alloc>::__get_deleter(const type_info& __t) cons
 template <class _Tp, class _Dp, class _Alloc>
 _LIBCPP_CONSTEXPR_SINCE_CXX26 void __shared_ptr_pointer<_Tp, _Dp, _Alloc>::__on_zero_shared() _NOEXCEPT {
   __deleter_(__ptr_);
+#if _LIBCPP_STD_VER >= 26
+  // During constant evaluation the control block is released with `delete this` (see __on_zero_shared_weak below),
+  // and the destructor that runs destroys __deleter_ itself. Destroying it here as well would destroy it twice, which
+  // is undefined behaviour and is diagnosed once the members are laid out flat (_LIBCPP_ABI_NO_COMPRESSED_PAIR_PADDING,
+  // the MSVC ABI) rather than inside the anonymous struct of _LIBCPP_COMPRESSED_TRIPLE, whose trivial destructor hides
+  // it. The deleter is therefore destroyed together with the control block, when the last weak reference goes away.
+  if consteval {
+    return;
+  }
+#endif
   __deleter_.~_Dp();
 }
 
@@ -185,6 +195,9 @@ private:
     typedef typename __allocator_traits_rebind<_Alloc, __shared_ptr_pointer_allocated>::type _Al;
     typedef allocator_traits<_Al> _ATraits;
     typedef pointer_traits<typename _ATraits::pointer> _PTraits;
+    // __on_zero_shared leaves the deleter alone during constant evaluation, and this block is released without running
+    // its destructor, so the deleter is destroyed here.
+    this->__deleter_.~_Dp();
     _Al __a(this->__alloc_);
     this->__alloc_.~_Alloc();
     __a.deallocate(_PTraits::pointer_to(*this), 1);
