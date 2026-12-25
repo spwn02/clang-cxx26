@@ -8411,23 +8411,35 @@ static bool trimMacroRecords(SmallVectorImpl<PartialDiagnosticAt> &Diags) {
 
 /// Emits a macro record remark (role, completion, invocation, reference,
 /// hover, link) through DiagnosticsEngine::Report, bypassing
-/// Sema::EmitDiagnostic and its PrintContextStack. In a SFINAE context it
-/// uses S.Diag(Loc, PD), so the trap suppresses it as today. Otherwise an
-/// invocation, reference, hover or link record that is ignored at Loc is not
-/// reported at all: reported and ignored, it would drop the notes that follow
-/// it, which default-mode output had before these records existed. Roles and
-/// completions are reported even when ignored, as they always were.
+/// Sema::EmitDiagnostic and its PrintContextStack.
+///
+/// In a SFINAE context a role or a completion goes through S.Diag(Loc, PD),
+/// so the trap suppresses it as before. An invocation, reference, hover or
+/// link record is not emitted there at all. A diagnostic suppressed during
+/// template argument deduction is kept with the deduction context and
+/// replayed when the specialization is used, followed by that context as
+/// notes; a tool that asks for the records would take those notes for notes
+/// of whatever diagnostic came before. The price: such an evaluation leaves
+/// no record, so a tool cannot prove anything about the invocation from it.
+///
+/// Otherwise an invocation, reference, hover or link record that is ignored
+/// at Loc is not reported at all: reported and ignored, it would drop the
+/// notes that follow it, which default-mode output had before these records
+/// existed. Roles and completions are reported even when ignored, as they
+/// always were.
 static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
                                   const PartialDiagnostic &PD) {
   MacroRecordKind Kind = getMacroRecordKind(PD.getDiagID());
   assert(Kind != MacroRecordKind::None && "not a macro record remark");
+  bool RoleOrCompletion =
+      Kind == MacroRecordKind::Role || Kind == MacroRecordKind::Completion;
   if (S.isSFINAEContext()) {
-    S.Diag(Loc, PD);
+    if (RoleOrCompletion)
+      S.Diag(Loc, PD);
     return;
   }
-  // Ruling C1, narrowed (not the plan's body): skip ignored -Rmacro-record.
-  if (Kind != MacroRecordKind::Role && Kind != MacroRecordKind::Completion &&
-      S.getDiagnostics().isIgnored(PD.getDiagID(), Loc))
+  // Skip an ignored invocation, reference, hover or link record (see above).
+  if (!RoleOrCompletion && S.getDiagnostics().isIgnored(PD.getDiagID(), Loc))
     return;
   // Sema::EmitDiagnostic would print the instantiation context after the
   // remark, and the next error at this depth would then get none. Tools ask
