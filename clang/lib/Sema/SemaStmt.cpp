@@ -2444,6 +2444,13 @@ StmtResult Sema::BuildMatchForRangeLoopVar(Scope *S, SourceLocation Loc) {
   IdentifierInfo *Name = PP.getIdentifierInfo("__match_element" + Depth);
   VarDecl *LoopVar = BuildForRangeVarDecl(
       *this, Loc, Context.getAutoRRefDeductType(), Name->getName());
+  // The range-for statement supplies the initializer of the hidden variable
+  // (`auto &&__match_element = *__begin`), as it does for the declared variable
+  // of an ordinary range-for. Without the mark the instantiation of a template
+  // that contains the loop asks for an initializer the written variable does
+  // not have ("declaration of variable '__match_element1' with deduced type
+  // 'auto &&' requires an initializer").
+  LoopVar->setCXXForRangeDecl(true);
   Decl *D = LoopVar;
   DeclGroupPtrTy Group = BuildDeclaratorGroup(MutableArrayRef<Decl *>(&D, 1));
   return ActOnDeclStmt(Group, Loc, Loc);
