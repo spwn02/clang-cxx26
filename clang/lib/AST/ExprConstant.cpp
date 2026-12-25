@@ -2758,6 +2758,15 @@ static bool isConstexprReferenceableFromEvaluatingDecl(
   if (Info.DoExprInitVarDecls.contains(OwnerVar))
     return false;
 
+  // The same holds for a variable of a match expression: a pattern variable,
+  // the variable that holds the subject, a projected value. The evaluation of
+  // the match creates it in the frame of the evaluation, and it ends with the
+  // full-expression, so it is gone when the initialized variable is checked
+  // although the frame is not, and a later evaluation that reads the address
+  // finds no object (or one of its own).
+  if (Info.MatchExprLocalVarDecls.contains(OwnerVar))
+    return false;
+
   const DeclContext *Scope =
       getEnclosingFunctionScope(Initialized->getDeclContext());
   return Scope && Scope == getEnclosingFunctionScope(OwnerVar->getDeclContext());
@@ -2851,6 +2860,14 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
   // variables. The fake 'this' used for potential constant expressions is
   // conservatively assumed to be global here.
   bool IsGlobal = IsGlobalLValue(Base);
+  // A variable of a match expression is created by the evaluation of the match
+  // whatever its declaration context says: at namespace scope it is declared
+  // in the namespace and reports static storage, but it is not an object with
+  // static storage duration a constant expression can designate.
+  if (IsGlobal)
+    if (const auto *Var = dyn_cast_or_null<VarDecl>(BaseVD);
+        Var && Info.MatchExprLocalVarDecls.contains(Var))
+      IsGlobal = false;
   bool IsFrameLocal = !IsGlobal && !isTemplateArgument(Kind) &&
                      isConstexprReferenceableFromEvaluatingDecl(Info, Base);
   if (!IsGlobal && !IsFrameLocal) {
