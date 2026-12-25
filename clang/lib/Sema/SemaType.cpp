@@ -6242,7 +6242,24 @@ namespace {
                                          ElaboratedTypeKeyword::None
                                      ? DS.getTypeSpecTypeLoc()
                                      : SourceLocation());
-      TL.setQualifierLoc(DS.getTypeSpecScope().getWithLocInContext(Context));
+      NestedNameSpecifierLoc QualifierLoc =
+          DS.getTypeSpecScope().getWithLocInContext(Context);
+      // A type specifier that came without source information, such as the
+      // type of a variable that a macro spliced back into a cast, writes no
+      // scope, but the type keeps the qualifier it was declared with. Give
+      // that qualifier trivial locations so that the location agrees with the
+      // type.
+      NestedNameSpecifier Qualifier = TL.getTypePtr()->getQualifier();
+      if (QualifierLoc.getNestedNameSpecifier() != Qualifier) {
+        if (Qualifier) {
+          NestedNameSpecifierLocBuilder Builder;
+          Builder.MakeTrivial(Context, Qualifier, DS.getTypeSpecTypeNameLoc());
+          QualifierLoc = Builder.getWithLocInContext(Context);
+        } else {
+          QualifierLoc = NestedNameSpecifierLoc();
+        }
+      }
+      TL.setQualifierLoc(QualifierLoc);
       TL.setNameLoc(DS.getTypeSpecTypeNameLoc());
     }
     void VisitAtomicTypeLoc(AtomicTypeLoc TL) {
