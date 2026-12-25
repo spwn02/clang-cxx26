@@ -266,9 +266,15 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
     }
   }
 
-  InitCXXThisScopeForDeclaratorIfRelevant(DeclarationInfo,
-                                          DeclarationInfo.getDeclSpec(),
-                                          ThisScope);
+  // [expr.prim.this]: 'this' shall not appear in the declaration of an
+  // explicit object member function, and a name of a member cannot be used
+  // without an object there either: leave the scope out, and the predicate is
+  // diagnosed as it is in the function body, not accepted and then emitted
+  // with no 'this' to load.
+  if (!DeclarationInfo.isExplicitObjectMemberFunction())
+    InitCXXThisScopeForDeclaratorIfRelevant(DeclarationInfo,
+                                            DeclarationInfo.getDeclSpec(),
+                                            ThisScope);
   bool IsInvalid = false;
   SourceLocation StartLoc = Tok.getLocation();
 
@@ -480,11 +486,14 @@ bool Parser::ParseLexedFunctionContracts(
     Actions.PushFunctionScope();
   }
 
+  // Only a member function with an implicit object parameter has 'this': not
+  // a static one, nor one with an explicit object parameter.
   std::optional<Sema::CXXThisScopeRAII> ThisScope;
   if (ScopesToEnter & ContractEnterScopeKind::CES_CXXThis)
     ThisScope.emplace(Actions, Method ? Method->getParent() : nullptr,
                       Method ? Method->getMethodQualifiers() : Qualifiers{},
-                      Method && getLangOpts().CPlusPlus11);
+                      Method && Method->isImplicitObjectMemberFunction() &&
+                          getLangOpts().CPlusPlus11);
 
   // Parse the exception-specification.
   SmallVector<ContractStmt *> Contracts;

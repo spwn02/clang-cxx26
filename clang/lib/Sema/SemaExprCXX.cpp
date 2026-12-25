@@ -1270,8 +1270,13 @@ QualType Sema::getCurrentThisType() {
   QualType ThisTy = CXXThisTypeOverride;
 
   if (CXXMethodDecl *method = dyn_cast<CXXMethodDecl>(DC)) {
-    if (method && method->isImplicitObjectMemberFunction())
+    if (method->isImplicitObjectMemberFunction())
       ThisTy = method->getThisType().getNonReferenceType();
+    else
+      // A static member function and an explicit object member function have
+      // no 'this', whatever scope was entered for a part of its declaration
+      // that was parsed before the function existed (a contract specifier).
+      ThisTy = QualType();
   }
 
   if (ThisTy.isNull() && isLambdaCallWithImplicitObjectParameter(CurContext) &&
