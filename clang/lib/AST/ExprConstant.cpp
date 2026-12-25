@@ -4309,6 +4309,20 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
       // of a potential constant expression, assume they are unknown constant
       // expressions.
       const DeclContext *VarCtx = skipExpansionStmts(VD->getDeclContext());
+      // The frame of a do-expression body holds no value for a variable of the
+      // synthetic function that body is declared in when the variable was not
+      // created in this frame; it is not a lambda capture either.
+      if (!Frame->Callee && isSyntheticDoExprDeclContext(VarCtx)) {
+        if (!Info.checkingPotentialConstantExpression()) {
+          if (VD->getType()->isReferenceType()) {
+            Info.FFDiag(E, diag::note_constexpr_use_uninit_reference);
+          } else {
+            Info.FFDiag(E, diag::note_constexpr_ltor_non_const_int, 1) << VD;
+            Info.Note(VD->getLocation(), diag::note_declared_at);
+          }
+        }
+        return false;
+      }
       assert(isLambdaCallOperator(Frame->Callee) &&
              (VarCtx != Frame->Callee || VD->isInitCapture()) &&
              "missing value for local variable");
@@ -12743,10 +12757,20 @@ bool LValueExprEvaluator::VisitDeclRefExpr(const DeclRefExpr *E) {
 bool LValueExprEvaluator::VisitVarDecl(const Expr *E, const VarDecl *VD) {
   CallStackFrame *Frame = nullptr;
   unsigned Version = 0;
+  // A variable the evaluation itself has registered as a local of the body it
+  // is running (see handleDoExpr and EvaluateVarDecl).
+  const bool IsRegisteredDoExprLocal = Info.DoExprLocalVarDecls.contains(VD);
+  // A do-expression that is not inside a function -- a namespace-scope
+  // initializer, a default member initializer, a default argument -- declares
+  // its variables in the synthetic function Sema builds for the body. No frame
+  // has that function as its callee: not the synthetic frame handleDoExpr
+  // pushes at namespace scope, and not the frame of the constructor or function
+  // whose evaluation reaches the body (the implicit default constructor
+  // evaluating `int a = do { int k = 2; do_return k; };`). The variable is
+  // recognised by its DeclContext, in whichever frame the body runs.
   bool IsDoExprLocal =
-      Info.DoExprLocalVarDecls.contains(VD) ||
-      (VD->hasLocalStorage() && Info.EvaluatingSyntheticDoExprFrame &&
-       Info.CurrentCall && !Info.CurrentCall->Callee &&
+      IsRegisteredDoExprLocal ||
+      (VD->hasLocalStorage() && Info.CurrentCall &&
        isSyntheticDoExprDeclContext(VD->getDeclContext()));
   bool IsMatchExprLocal = Info.MatchExprLocalVarDecls.contains(VD);
   if (VD->hasLocalStorage() || IsDoExprLocal || IsMatchExprLocal) {
@@ -12764,14 +12788,25 @@ bool LValueExprEvaluator::VisitVarDecl(const Expr *E, const VarDecl *VD) {
       // the frame that encloses the body rather than in the body's own. Walk
       // out to the frame that actually holds it, and fall back to the current
       // one so an as-yet-uninitialized variable still diagnoses as before.
-      Frame = CurrFrame;
       for (CallStackFrame *F = CurrFrame; F; F = F->Caller) {
         if (F->getCurrentTemporary(VD)) {
           Frame = F;
           break;
         }
       }
-      Version = Frame->getCurrentTemporaryVersion(VD);
+      // No frame holds it. A variable the evaluation registered for the body it
+      // is running has not been created yet, and the current frame is where it
+      // will be. Any other variable of the synthetic context belongs to a
+      // do-expression that encloses the one being evaluated and whose frame is
+      // not on the stack, as when `log += do { log += 1; do_return 5; }` is
+      // evaluated on its own (Sema's overflow check does that, with the body
+      // of the outer do-expression not running): it has no storage here, and
+      // naming a frame for it would send the later access looking for a value
+      // that does not exist.
+      if (!Frame && (IsRegisteredDoExprLocal || IsMatchExprLocal))
+        Frame = CurrFrame;
+      if (Frame)
+        Version = Frame->getCurrentTemporaryVersion(VD);
     } else if (CurrFrame->Callee && CurrFrame->Callee->Equals(VarCtx)) {
       // Function parameters are stored in some caller's frame. (Usually the
       // immediate caller, but for an inherited constructor they may be more
