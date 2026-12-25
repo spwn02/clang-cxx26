@@ -4186,6 +4186,15 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
   if (ParsedPattern.isInvalid())
     return Sema::ConditionError();
   MatchPattern *Pattern = ParsedPattern.get();
+  // The variables the pattern declares stay registered as having their
+  // initializer parsed until the completed pattern is checked, so an exit
+  // before that, such as a missing `=` or subject while the condition is being
+  // typed, has to forget them or the end of the translation unit asserts. A
+  // range-for's pattern is done with its initializer once the range has been
+  // parsed, and the later steps of the for statement may give up before they
+  // check it, so it takes this exit too.
+  llvm::scope_exit DiscardPatternDeclarations(
+      [&] { Actions.DiscardUninitializedMatchPatternDeclarations(Pattern); });
   if (Actions.CheckConstantExpressionPatterns(Pattern))
     return Sema::ConditionError();
 
@@ -4256,6 +4265,9 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
   Sema::MatchProjectionCache ProjectionCache;
   Sema::MatchPatternState PatternState;
   ProjectionCache.DeferAlternativeChoices = true;
+  // From here the check of the completed pattern unregisters its variables,
+  // and discards them itself when it fails.
+  DiscardPatternDeclarations.release();
   if (Actions.CheckCompleteMatchPattern(Subject.get(), Pattern, PatternState,
                                         &ProjectionCache))
     return Sema::ConditionError();
