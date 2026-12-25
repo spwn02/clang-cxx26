@@ -2584,7 +2584,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // Pop the body scope if needed.
   InnerScope.Exit();
 
-  if (Body.isUsable() && ForRangeInfo.Pattern) {
+  // The filter is only built together with a usable range-for statement; one
+  // whose range failed to parse or to analyse has no condition to build it from.
+  if (Body.isUsable() && ForRangeInfo.Pattern && ForRangeStmt.isUsable()) {
     Stmt *TransformedBody = Body.get();
     Expr *Increment = nullptr;
     if (PrepareCaseCondition(PatternRangeCondition, ForLoc, TransformedBody,
