@@ -1,0 +1,127 @@
+//===--- MacroRecords.h - Expression-macro record table ---------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANGD_MACRORECORDS_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANGD_MACRORECORDS_H
+
+#include "Diagnostics.h"
+#include "clang/Basic/SourceLocation.h"
+#include "clang/Tooling/Syntax/Tokens.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace clang {
+class NamedDecl;
+class SourceManager;
+namespace clangd {
+
+/// The expression-macro records (-Rmacro-record) of the main file, keyed by
+/// main-file offsets. A record whose extent is not in the main file never
+/// reaches the table: records of a header in the preamble are never
+/// re-evaluated, and those of a header parsed with the main file, or of an
+/// implicit module build, are dropped.
+///
+/// An invocation's statuses are those of remark_macro_invocation: 0 expanded,
+/// 1 located error and the body returned (its records are delivered), 2 any
+/// other failure (no records), 3 deferred to instantiation. An invocation
+/// counts as unproven when it is truncated (records were dropped) or has a
+/// status 2 or 3: its records may then be incomplete. Truncation is computed
+/// before the status is known, so it can sit on a status 2 or 3 record.
+class MacroRecordTable {
+public:
+  struct Extent {
+    unsigned Begin, End; // main-file offsets, [Begin, End)
+  };
+  struct Invocation {
+    Extent Range;
+    llvm::SmallVector<unsigned, 2> Statuses; // one per expansion, by expansion id
+    /// The expansion ids, parallel to Statuses (slice 3 groups K4 by them).
+    std::vector<unsigned> Expansions;
+    bool Truncated = false; // any expansion truncated
+  };
+  struct Reference {
+    Extent Range;
+    const NamedDecl *Entity;
+    bool RenameThrough;
+  };
+
+  static MacroRecordTable build(const SourceManager &SM,
+                                llvm::ArrayRef<MacroRecordRemark> Remarks);
+  /// True when a reference or hover record covers Loc (agreeing or not).
+  bool contains(SourceLocation Loc, const SourceManager &SM) const;
+  /// The innermost reference at Loc; std::nullopt when none, or when the
+  /// expansions recording that extent name different entities.
+  std::optional<Reference> entity(SourceLocation Loc,
+                                  const SourceManager &SM) const;
+  /// True when reference records at Loc disagree on the entity.
+  bool referencesDisagree(SourceLocation Loc, const SourceManager &SM) const;
+  /// Every agreeing reference whose canonical entity is D's canonical decl.
+  llvm::SmallVector<Reference, 4> refsTo(const NamedDecl *D) const;
+  /// Hover texts covering Loc, innermost extent first; an extent whose
+  /// expansions recorded different texts contributes nothing.
+  std::vector<std::string> hoverTexts(SourceLocation Loc,
+                                      const SourceManager &SM) const;
+  llvm::ArrayRef<Invocation> invocations() const { return Invocations; }
+  /// The invocation whose extent begins at HeadOffset (its macro name).
+  const Invocation *invocationAt(unsigned HeadOffset) const;
+  struct Unproven {
+    unsigned Offset;
+    std::string Reason;
+  };
+  /// Old-name identifier tokens inside invocation extents (Spelled is the
+  /// main file's spelled tokens) that Proven(offset) does not prove and the
+  /// invocation's records do not prove (Task 6's rule), in file order.
+  std::vector<Unproven>
+  unprovenOccurrences(llvm::StringRef Name,
+                      llvm::ArrayRef<syntax::Token> Spelled,
+                      const SourceManager &SM,
+                      llvm::function_ref<bool(unsigned Offset)> Proven) const;
+
+private:
+  /// The reference records of one extent. Entity is the first expansion's
+  /// entity; Disagree is set when another expansion names a different
+  /// canonical entity. RenameThrough holds only when every record says so.
+  struct ReferenceGroup {
+    Extent Range;
+    const NamedDecl *Entity = nullptr;
+    bool RenameThrough = true;
+    bool Disagree = false;
+  };
+  /// The hover records of one extent: each expansion's texts, in arrival
+  /// order, by expansion id.
+  struct HoverGroup {
+    Extent Range;
+    std::vector<std::pair<uint64_t, std::vector<std::string>>> Texts;
+  };
+
+  std::vector<Invocation> Invocations;    // by extent
+  std::vector<ReferenceGroup> References; // by extent
+  std::vector<HoverGroup> Hovers;         // by extent
+};
+
+/// [Begin, End) offsets of every `ident ! (`, `ident ! [`, `ident ! {` and
+/// `ident ! < ... > (` in Toks, balanced on () [] {} (and <> before the
+/// call bracket, counting `>>` as two). The head must be tok::identifier or
+/// tok::raw_identifier: keywords (return, co_return, sizeof, ...) are never
+/// heads, and neither is the identifier right after `# define` (the name
+/// being defined: `#define NEG !(x)` has no head). An unbalanced invocation
+/// extends to the last token.
+std::vector<std::pair<unsigned, unsigned>>
+macroInvocationExtents(llvm::ArrayRef<syntax::Token> Toks,
+                       const SourceManager &SM);
+
+} // namespace clangd
+} // namespace clang
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANGD_MACRORECORDS_H

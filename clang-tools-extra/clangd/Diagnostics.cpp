@@ -12,6 +12,7 @@
 #include "Protocol.h"
 #include "SourceCode.h"
 #include "support/Logger.h"
+#include "clang/AST/Metafunction.h"
 #include "clang/Basic/AllDiagnostics.h" // IWYU pragma: keep
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticIDs.h"
@@ -637,6 +638,7 @@ void StoreDiags::BeginSourceFile(const LangOptions &Opts,
   if (PP) {
     OrigSrcMgr = &PP->getSourceManager();
   }
+  SwallowNotes = false;
 }
 
 void StoreDiags::EndSourceFile() {
@@ -679,11 +681,85 @@ static void fillNonLocationData(DiagnosticsEngine::Level DiagLevel,
                    .str();
 }
 
+/// The record remark Info carries, when its arguments and its first range
+/// have the transport's kinds: invocation (status, expansion, truncated:
+/// three ak_uint), reference (entity, rename, expansion: ak_nameddecl,
+/// ak_uint, ak_uint), hover (text, expansion: ak_std_string, ak_uint).
+static std::optional<MacroRecordRemark>
+macroRecordRemark(MacroRecordKind Kind, const clang::Diagnostic &Info) {
+  auto HasArgs = [&](std::initializer_list<DiagnosticsEngine::ArgumentKind>
+                         Kinds) {
+    if (Info.getNumArgs() != Kinds.size())
+      return false;
+    unsigned I = 0;
+    for (DiagnosticsEngine::ArgumentKind K : Kinds)
+      if (Info.getArgKind(I++) != K)
+        return false;
+    return true;
+  };
+  if (!Info.hasSourceManager() || Info.getNumRanges() == 0)
+    return std::nullopt;
+  MacroRecordRemark Record;
+  Record.Extent = Info.getRange(0);
+  Record.Sequence = 0;
+  switch (Kind) {
+  case MacroRecordKind::Invocation:
+    if (!HasArgs({DiagnosticsEngine::ak_uint, DiagnosticsEngine::ak_uint,
+                  DiagnosticsEngine::ak_uint}))
+      return std::nullopt;
+    Record.K = MacroRecordRemark::Kind::Invocation;
+    Record.Status = Info.getArgUInt(0);
+    Record.Expansion = Info.getArgUInt(1);
+    Record.Truncated = Info.getArgUInt(2) != 0;
+    return Record;
+  case MacroRecordKind::Reference:
+    if (!HasArgs({DiagnosticsEngine::ak_nameddecl, DiagnosticsEngine::ak_uint,
+                  DiagnosticsEngine::ak_uint}) ||
+        !Info.getRawArg(0))
+      return std::nullopt;
+    Record.K = MacroRecordRemark::Kind::Reference;
+    Record.Entity = reinterpret_cast<const NamedDecl *>(Info.getRawArg(0));
+    Record.RenameThrough = Info.getArgUInt(1) != 0;
+    Record.Expansion = Info.getArgUInt(2);
+    return Record;
+  case MacroRecordKind::Hover:
+    if (!HasArgs({DiagnosticsEngine::ak_std_string, DiagnosticsEngine::ak_uint}))
+      return std::nullopt;
+    Record.K = MacroRecordRemark::Kind::Hover;
+    Record.Text = Info.getArgStdStr(0);
+    Record.Expansion = Info.getArgUInt(1);
+    return Record;
+  case MacroRecordKind::None:
+  case MacroRecordKind::Role:
+  case MacroRecordKind::Completion:
+  case MacroRecordKind::Link:
+    break;
+  }
+  return std::nullopt;
+}
+
 void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
                                   const clang::Diagnostic &Info) {
-  if (Info.getID() == diag::remark_macro_completion)
+  // If the diagnostic was generated for a different SourceManager, skip it.
+  // This happens when a module is imported and needs to be implicitly built.
+  // The compilation of that module will use the same StoreDiags, but different
+  // SourceManager. Its macro roles and records are not the main file's.
+  if (OrigSrcMgr && Info.hasSourceManager() &&
+      OrigSrcMgr != &Info.getSourceManager()) {
+    IgnoreDiagnostics::log(DiagLevel, Info);
     return;
-  if (Info.getID() == diag::remark_macro_role) {
+  }
+
+  // Expression-macro roles and records are a private transport: collect them
+  // and drop them. Without -R flags, DiagnosticsEngine reports a role or
+  // completion remark even though it is ignored, and so drops the notes that
+  // follow it; it does not report the other records at all, so a note after
+  // one stays with the diagnostic before it. Do the same here: the other
+  // records neither set nor clear SwallowNotes.
+  switch (MacroRecordKind RecordKind = getMacroRecordKind(Info.getID())) {
+  case MacroRecordKind::None:
+    break;
+  case MacroRecordKind::Role:
     if (MacroRoleCollector && Info.hasSourceManager() &&
         Info.getLocation().isValid() && Info.getNumArgs() == 3 &&
         Info.getArgKind(0) == DiagnosticsEngine::ak_uint &&
@@ -697,15 +773,27 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
              static_cast<uint32_t>(Modifiers), Info.getArgUInt(2),
              MacroRoleCollector->size()});
     }
+    SwallowNotes = true;
+    return;
+  case MacroRecordKind::Completion:
+    SwallowNotes = true;
+    return;
+  case MacroRecordKind::Invocation:
+  case MacroRecordKind::Reference:
+  case MacroRecordKind::Hover:
+    if (MacroRecordCollector)
+      if (std::optional<MacroRecordRemark> Record =
+              macroRecordRemark(RecordKind, Info)) {
+        Record->Sequence = MacroRecordCollector->size();
+        MacroRecordCollector->push_back(std::move(*Record));
+      }
+    return;
+  case MacroRecordKind::Link:
     return;
   }
-
-  // If the diagnostic was generated for a different SourceManager, skip it.
-  // This happens when a module is imported and needs to be implicitly built.
-  // The compilation of that module will use the same StoreDiags, but different
-  // SourceManager.
-  if (OrigSrcMgr && Info.hasSourceManager() &&
-      OrigSrcMgr != &Info.getSourceManager()) {
+  if (!isNote(DiagLevel)) {
+    SwallowNotes = false;
+  } else if (SwallowNotes) {
     IgnoreDiagnostics::log(DiagLevel, Info);
     return;
   }

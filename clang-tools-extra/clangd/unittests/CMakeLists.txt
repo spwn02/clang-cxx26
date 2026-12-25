@@ -75,6 +75,7 @@ add_unittest(ClangdUnitTests ClangdTests
   LoggerTests.cpp
   LSPBinderTests.cpp
   LSPClient.cpp
+  MacroRecordsTests.cpp
   ModuleRenameTests.cpp
   ModulesActivityTests.cpp
   PrerequisiteModulesTest.cpp

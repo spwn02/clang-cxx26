@@ -22,6 +22,7 @@
 #include "IncludeCleaner.h"
 #include "IncludeFixer.h"
 #include "Preamble.h"
+#include "MacroRecords.h"
 #include "QuoteToken.h"
 #include "SourceCode.h"
 #include "TidyProvider.h"
@@ -445,6 +446,8 @@ ParsedAST::build(llvm::StringRef Filename, const ParseInputs &Inputs,
   StoreDiags ASTDiags;
   std::vector<MacroRoleRecord> MacroRoleRecords;
   ASTDiags.setMacroRoleCollector(&MacroRoleRecords);
+  std::vector<MacroRecordRemark> MacroRecordRemarks;
+  ASTDiags.setMacroRecordCollector(&MacroRecordRemarks);
   ASTDiags.setDiagCallback(
       [&ASTListeners](const clang::Diagnostic &D, clangd::Diag &Diag) {
         for (const auto &L : ASTListeners)
@@ -768,6 +771,8 @@ ParsedAST::build(llvm::StringRef Filename, const ParseInputs &Inputs,
   Result.QuoteTokens = std::make_unique<QuoteTokenTable>(
       QuoteTokenTable::build(Result.getASTContext(),
                              Result.getLocalTopLevelDecls()));
+  Result.MacroRecords = std::make_unique<MacroRecordTable>(
+      MacroRecordTable::build(Result.getSourceManager(), MacroRecordRemarks));
   llvm::move(getIncludeCleanerDiags(Result, Inputs.Contents, *Inputs.TFS),
              std::back_inserter(Result.Diags));
   return std::move(Result);
@@ -817,6 +822,9 @@ llvm::ArrayRef<const Decl *> ParsedAST::getLocalTopLevelDecls() const {
 const MainFileMacros &ParsedAST::getMacros() const { return Macros; }
 const QuoteTokenTable &ParsedAST::getQuoteTokenTable() const {
   return *QuoteTokens;
+}
+const MacroRecordTable &ParsedAST::getMacroRecordTable() const {
+  return *MacroRecords;
 }
 const std::vector<PragmaMark> &ParsedAST::getMarks() const { return Marks; }
 

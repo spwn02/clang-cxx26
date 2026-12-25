@@ -1,0 +1,276 @@
+//===--- MacroRecords.cpp - Expression-macro record table -----------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "MacroRecords.h"
+#include "clang/AST/Decl.h"
+#include "clang/Basic/SourceManager.h"
+#include "clang/Basic/TokenKinds.h"
+#include "llvm/ADT/STLExtras.h"
+#include <map>
+
+namespace clang::clangd {
+namespace {
+
+using Extent = MacroRecordTable::Extent;
+
+/// The main-file offsets of a record's extent; std::nullopt when it is not a
+/// character range within the main file.
+std::optional<Extent> mainFileExtent(const CharSourceRange &R,
+                                     const SourceManager &SM) {
+  if (!R.isCharRange() || !R.getBegin().isFileID() || !R.getEnd().isFileID())
+    return std::nullopt;
+  auto [BeginFID, Begin] = SM.getDecomposedLoc(R.getBegin());
+  auto [EndFID, End] = SM.getDecomposedLoc(R.getEnd());
+  if (BeginFID != SM.getMainFileID() || EndFID != BeginFID || End < Begin)
+    return std::nullopt;
+  return Extent{Begin, End};
+}
+
+/// The main-file offset of Loc; std::nullopt outside the main file.
+std::optional<unsigned> mainFileOffset(SourceLocation Loc,
+                                       const SourceManager &SM) {
+  if (Loc.isInvalid())
+    return std::nullopt;
+  auto [FID, Offset] = SM.getDecomposedLoc(SM.getFileLoc(Loc));
+  if (FID != SM.getMainFileID())
+    return std::nullopt;
+  return Offset;
+}
+
+bool covers(const Extent &E, unsigned Offset) {
+  return E.Begin <= Offset && Offset < E.End;
+}
+
+/// The group with the shortest extent that covers Loc, or null.
+template <class Group>
+const Group *innermost(const std::vector<Group> &Groups, SourceLocation Loc,
+                       const SourceManager &SM) {
+  std::optional<unsigned> Offset = mainFileOffset(Loc, SM);
+  if (!Offset)
+    return nullptr;
+  const Group *Best = nullptr;
+  for (const Group &G : Groups)
+    if (covers(G.Range, *Offset) &&
+        (!Best || G.Range.End - G.Range.Begin <
+                      Best->Range.End - Best->Range.Begin))
+      Best = &G;
+  return Best;
+}
+
+bool isOpenBracket(tok::TokenKind K) {
+  return K == tok::l_paren || K == tok::l_square || K == tok::l_brace;
+}
+
+bool isCloseBracket(tok::TokenKind K) {
+  return K == tok::r_paren || K == tok::r_square || K == tok::r_brace;
+}
+
+} // namespace
+
+MacroRecordTable
+MacroRecordTable::build(const SourceManager &SM,
+                        llvm::ArrayRef<MacroRecordRemark> Remarks) {
+  // The main file's records by extent, in arrival order.
+  using ByExtent = std::map<std::pair<unsigned, unsigned>,
+                            std::vector<const MacroRecordRemark *>>;
+  ByExtent Invocations, References, Hovers;
+  for (const MacroRecordRemark &R : Remarks) {
+    std::optional<Extent> E = mainFileExtent(R.Extent, SM);
+    if (!E)
+      continue;
+    std::pair<unsigned, unsigned> Key{E->Begin, E->End};
+    switch (R.K) {
+    case MacroRecordRemark::Kind::Invocation:
+      Invocations[Key].push_back(&R);
+      break;
+    case MacroRecordRemark::Kind::Reference:
+      References[Key].push_back(&R);
+      break;
+    case MacroRecordRemark::Kind::Hover:
+      Hovers[Key].push_back(&R);
+      break;
+    }
+  }
+
+  MacroRecordTable Table;
+  for (auto &[Key, Records] : Invocations) {
+    llvm::stable_sort(Records, [](const MacroRecordRemark *A,
+                                  const MacroRecordRemark *B) {
+      return A->Expansion < B->Expansion;
+    });
+    Invocation &I = Table.Invocations.emplace_back();
+    I.Range = {Key.first, Key.second};
+    for (const MacroRecordRemark *R : Records) {
+      I.Statuses.push_back(R->Status);
+      I.Expansions.push_back(static_cast<unsigned>(R->Expansion));
+      I.Truncated |= R->Truncated;
+    }
+  }
+  for (const auto &[Key, Records] : References) {
+    ReferenceGroup &G = Table.References.emplace_back();
+    G.Range = {Key.first, Key.second};
+    for (const MacroRecordRemark *R : Records) {
+      if (!G.Entity)
+        G.Entity = R->Entity;
+      else if (G.Entity->getCanonicalDecl() != R->Entity->getCanonicalDecl())
+        G.Disagree = true;
+      G.RenameThrough &= R->RenameThrough;
+    }
+  }
+  for (const auto &[Key, Records] : Hovers) {
+    HoverGroup &G = Table.Hovers.emplace_back();
+    G.Range = {Key.first, Key.second};
+    for (const MacroRecordRemark *R : Records) {
+      auto It = llvm::find_if(
+          G.Texts, [&](const auto &E) { return E.first == R->Expansion; });
+      if (It == G.Texts.end())
+        G.Texts.push_back({R->Expansion, {R->Text}});
+      else
+        It->second.push_back(R->Text);
+    }
+  }
+  return Table;
+}
+
+bool MacroRecordTable::contains(SourceLocation Loc,
+                                const SourceManager &SM) const {
+  return innermost(References, Loc, SM) || innermost(Hovers, Loc, SM);
+}
+
+std::optional<MacroRecordTable::Reference>
+MacroRecordTable::entity(SourceLocation Loc, const SourceManager &SM) const {
+  const ReferenceGroup *G = innermost(References, Loc, SM);
+  if (!G || G->Disagree)
+    return std::nullopt;
+  return Reference{G->Range, G->Entity, G->RenameThrough};
+}
+
+bool MacroRecordTable::referencesDisagree(SourceLocation Loc,
+                                          const SourceManager &SM) const {
+  const ReferenceGroup *G = innermost(References, Loc, SM);
+  return G && G->Disagree;
+}
+
+llvm::SmallVector<MacroRecordTable::Reference, 4>
+MacroRecordTable::refsTo(const NamedDecl *D) const {
+  llvm::SmallVector<Reference, 4> Result;
+  if (!D)
+    return Result;
+  const Decl *Canonical = D->getCanonicalDecl();
+  for (const ReferenceGroup &G : References)
+    if (!G.Disagree && G.Entity->getCanonicalDecl() == Canonical)
+      Result.push_back({G.Range, G.Entity, G.RenameThrough});
+  return Result;
+}
+
+std::vector<std::string>
+MacroRecordTable::hoverTexts(SourceLocation Loc,
+                             const SourceManager &SM) const {
+  std::vector<std::string> Result;
+  std::optional<unsigned> Offset = mainFileOffset(Loc, SM);
+  if (!Offset)
+    return Result;
+  std::vector<const HoverGroup *> Covering;
+  for (const HoverGroup &G : Hovers)
+    if (covers(G.Range, *Offset))
+      Covering.push_back(&G);
+  llvm::stable_sort(Covering, [](const HoverGroup *A, const HoverGroup *B) {
+    return A->Range.End - A->Range.Begin < B->Range.End - B->Range.Begin;
+  });
+  for (const HoverGroup *G : Covering) {
+    const std::vector<std::string> &First = G->Texts.front().second;
+    if (llvm::all_of(G->Texts,
+                     [&](const auto &E) { return E.second == First; }))
+      llvm::append_range(Result, First);
+  }
+  return Result;
+}
+
+const MacroRecordTable::Invocation *
+MacroRecordTable::invocationAt(unsigned HeadOffset) const {
+  auto It = llvm::lower_bound(Invocations, HeadOffset,
+                              [](const Invocation &I, unsigned Offset) {
+                                return I.Range.Begin < Offset;
+                              });
+  if (It == Invocations.end() || It->Range.Begin != HeadOffset)
+    return nullptr;
+  return &*It;
+}
+
+std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
+    llvm::StringRef Name, llvm::ArrayRef<syntax::Token> Spelled,
+    const SourceManager &SM,
+    llvm::function_ref<bool(unsigned Offset)> Proven) const {
+  return {};
+}
+
+std::vector<std::pair<unsigned, unsigned>>
+macroInvocationExtents(llvm::ArrayRef<syntax::Token> Toks,
+                       const SourceManager &SM) {
+  std::vector<std::pair<unsigned, unsigned>> Result;
+  if (Toks.empty())
+    return Result;
+  auto Begin = [&](const syntax::Token &T) {
+    return SM.getFileOffset(T.location());
+  };
+  auto End = [&](const syntax::Token &T) { return Begin(T) + T.length(); };
+  const unsigned LastEnd = End(Toks.back());
+  for (size_t I = 0; I + 2 < Toks.size(); ++I) {
+    const syntax::Token &Head = Toks[I];
+    if ((Head.kind() != tok::identifier &&
+         Head.kind() != tok::raw_identifier) ||
+        Toks[I + 1].kind() != tok::exclaim)
+      continue;
+    // The name a #define defines.
+    if (I >= 2 && Toks[I - 2].kind() == tok::hash &&
+        Toks[I - 1].text(SM) == "define")
+      continue;
+    size_t J = I + 2;
+    if (Toks[J].kind() == tok::less) {
+      // The template arguments before the call bracket.
+      int Angles = 0, Brackets = 0;
+      for (; J < Toks.size(); ++J) {
+        tok::TokenKind K = Toks[J].kind();
+        if (isOpenBracket(K))
+          ++Brackets;
+        else if (isCloseBracket(K))
+          --Brackets;
+        else if (Brackets > 0)
+          continue;
+        else if (K == tok::less)
+          ++Angles;
+        else if (K == tok::greater || K == tok::greatergreater) {
+          Angles -= K == tok::greater ? 1 : 2;
+          if (Angles <= 0)
+            break;
+        }
+      }
+      if (J == Toks.size()) {
+        Result.push_back({Begin(Head), LastEnd});
+        continue;
+      }
+      if (++J == Toks.size() || Toks[J].kind() != tok::l_paren)
+        continue;
+    } else if (!isOpenBracket(Toks[J].kind())) {
+      continue;
+    }
+    // The call bracket, balanced on () [] {}.
+    unsigned Depth = 0;
+    size_t K = J;
+    for (; K < Toks.size(); ++K) {
+      if (isOpenBracket(Toks[K].kind()))
+        ++Depth;
+      else if (isCloseBracket(Toks[K].kind()) && --Depth == 0)
+        break;
+    }
+    Result.push_back({Begin(Head), K < Toks.size() ? End(Toks[K]) : LastEnd});
+  }
+  return Result;
+}
+
+} // namespace clang::clangd

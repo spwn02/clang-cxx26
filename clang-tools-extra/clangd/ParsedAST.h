@@ -41,6 +41,7 @@ namespace clang {
 class HeuristicResolver;
 class Sema;
 namespace clangd {
+class MacroRecordTable;
 class QuoteTokenTable;
 
 /// Role records observed while parsing the current translation unit.
@@ -109,6 +110,8 @@ public:
   const MainFileMacros &getMacros() const;
   const QuoteTokenTable &getQuoteTokenTable() const;
   const MacroRoleTable &getMacroRoleTable() const { return MacroRoles; }
+  /// The expression-macro records of the main file.
+  const MacroRecordTable &getMacroRecordTable() const;
   /// Gets all pragma marks in the main file.
   const std::vector<PragmaMark> &getMarks() const;
   /// Tokens recorded while parsing the main file.
@@ -181,6 +184,7 @@ private:
   include_cleaner::PragmaIncludes PI;
   std::unique_ptr<HeuristicResolver> Resolver;
   std::unique_ptr<QuoteTokenTable> QuoteTokens;
+  std::unique_ptr<MacroRecordTable> MacroRecords;
 };
 
 } // namespace clangd

@@ -1,0 +1,338 @@
+//===-- MacroRecordsTests.cpp -----------------------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Annotations.h"
+#include "Compiler.h"
+#include "Diagnostics.h"
+#include "MacroRecords.h"
+#include "ParsedAST.h"
+#include "TestFS.h"
+#include "TestTU.h"
+#include "clang/Basic/LangOptions.h"
+#include "clang/Basic/SourceManager.h"
+#include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Lex/HeaderSearchOptions.h"
+#include "clang/Tooling/Syntax/Tokens.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/FileSystem.h"
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace clang {
+namespace clangd {
+namespace {
+
+using ::testing::Contains;
+using ::testing::ElementsAre;
+using ::testing::Field;
+using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::StartsWith;
+
+// The [Begin, End) offsets of an annotated range.
+std::pair<unsigned, unsigned> offsets(const Annotations &Test,
+                                      llvm::StringRef Name) {
+  llvm::Annotations::Range R = Test.llvm::Annotations::range(Name);
+  return {R.Begin, R.End};
+}
+
+std::pair<unsigned, unsigned> offsets(const MacroRecordTable::Extent &E) {
+  return {E.Begin, E.End};
+}
+
+const Diag *findDiag(const ParsedAST &AST, llvm::StringRef Message) {
+  for (const Diag &D : AST.getDiagnostics())
+    if (D.Message == Message)
+      return &D;
+  return nullptr;
+}
+
+TEST(MacroRecords, InvocationTable) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro ok(token_sequence ts) { return @@{ 1 }; }
+__macro bad(token_sequence ts) { (void)mx::__error(ts[0], "bad"); return @@{ 2 }; }
+int a = $a[[ok!(x)]];
+int b = $b[[bad!(y)]]; // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  llvm::ArrayRef<MacroRecordTable::Invocation> Invocations =
+      AST.getMacroRecordTable().invocations();
+  ASSERT_EQ(Invocations.size(), 2u);
+  EXPECT_EQ(offsets(Invocations[0].Range), offsets(Test, "a"));
+  EXPECT_THAT(Invocations[0].Statuses, ElementsAre(0u));
+  EXPECT_FALSE(Invocations[0].Truncated);
+  EXPECT_EQ(offsets(Invocations[1].Range), offsets(Test, "b"));
+  EXPECT_THAT(Invocations[1].Statuses, ElementsAre(1u));
+  EXPECT_FALSE(Invocations[1].Truncated);
+}
+
+TEST(MacroRecords, InvocationsDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The deferred invocation, then its two instantiations, the second of
+  // which reports a located error.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2)
+    (void)mx::__error(ts[0], "two refused");
+  return @@{ 1 };
+}
+template <int N> int pick() { return $dep[[dep!(N, tok)]]; }
+int i = pick<1>();
+int j = pick<2>(); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  EXPECT_EQ(Table.invocations().size(), 1u);
+  const MacroRecordTable::Invocation *Dep =
+      Table.invocationAt(offsets(Test, "dep").first);
+  ASSERT_NE(Dep, nullptr);
+  EXPECT_EQ(offsets(Dep->Range), offsets(Test, "dep"));
+  EXPECT_THAT(Dep->Statuses, ElementsAre(3u, 0u, 1u));
+  // Expansion ids come from a process-wide counter, so the test pins them as
+  // the -Rmacro-record run of this code does: E, E + 1, E + 2.
+  ASSERT_EQ(Dep->Expansions.size(), 3u);
+  unsigned E = Dep->Expansions.front();
+  EXPECT_THAT(Dep->Expansions, ElementsAre(E, E + 1, E + 2));
+  EXPECT_FALSE(Dep->Truncated);
+}
+
+TEST(MacroRecords, PreambleRecordsLost) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include "inc.h"
+int m = $m[[ok!(w)]];
+int w = undeclared_name; // error-ok
+)cpp");
+  // A header's records never reach the table. In the preamble they are never
+  // re-evaluated; after a declaration the header is parsed with the main
+  // file, and the main-file filter drops them.
+  for (llvm::StringRef Prefix : {"", "int first_decl;\n"}) {
+    SCOPED_TRACE(Prefix);
+    TestTU TU = TestTU::withCode(Prefix.str() +
+                                 withReflectionOperator(Test.code()));
+    useRealLibcxx(TU);
+    TU.AdditionalFiles["inc.h"] = withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+using std::meta::token_sequence;
+__macro ok(token_sequence ts) { return @@{ 1 }; }
+int h = ok!(z);
+)cpp");
+    ParsedAST AST = TU.build();
+    llvm::ArrayRef<MacroRecordTable::Invocation> Invocations =
+        AST.getMacroRecordTable().invocations();
+    ASSERT_EQ(Invocations.size(), 1u);
+    auto [Begin, End] = offsets(Test, "m");
+    EXPECT_EQ(offsets(Invocations[0].Range),
+              std::make_pair(unsigned(Prefix.size() + Begin),
+                             unsigned(Prefix.size() + End)));
+    EXPECT_THAT(AST.getDiagnostics(),
+                Not(Contains(Field(&Diag::Message, StartsWith("macro ")))));
+    EXPECT_THAT(AST.getDiagnostics(),
+                ElementsAre(Field(
+                    &Diag::Message,
+                    "use of undeclared identifier 'undeclared_name'")));
+  }
+}
+
+TEST(MacroRecords, ImplicitModuleRecordsIgnored) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The module is built while the main file is parsed. That build reports
+  // through the same StoreDiags, with its own SourceManager.
+  TestTU TU = TestTU::withCode(R"cpp(
+#include "modular.h"
+int use = ok!(w);
+)cpp");
+  useRealLibcxx(TU);
+  TU.ExtraArgs.push_back("-fmodule-map-file=" + testPath("m.modulemap"));
+  TU.ExtraArgs.push_back("-fmodules");
+  TU.ExtraArgs.push_back("-fimplicit-modules");
+  // libc++'s own module map would make <__meta/token_locations.h> a module
+  // import; keep it textual.
+  TU.ExtraArgs.push_back("-fno-implicit-module-maps");
+  TU.AdditionalFiles["modular.h"] = withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro ok(token_sequence ts) {
+  (void)mx::__role(ts[0], mx::__semantic_token_kind::type);
+  return @@{ 1 };
+}
+inline int in_module = ok!(m);
+)cpp");
+  TU.AdditionalFiles["m.modulemap"] = R"modulemap(
+    module M {
+      header "modular.h"
+    }
+)modulemap";
+  // No preamble: a preamble would build the module itself (its remarks go to
+  // the preamble's StoreDiags), and a main-file parse after a preamble turns
+  // the predefined macros off, so a module it builds cannot include libc++.
+  MockFS FS;
+  ParseInputs Inputs = TU.inputs(FS);
+  StoreDiags Diags;
+  std::unique_ptr<CompilerInvocation> CI =
+      buildCompilerInvocation(Inputs, Diags);
+  ASSERT_TRUE(CI);
+  llvm::SmallString<128> ModuleCache;
+  ASSERT_FALSE(
+      llvm::sys::fs::createUniqueDirectory("module-cache", ModuleCache));
+  llvm::scope_exit DeleteModuleCache(
+      [&] { llvm::sys::fs::remove_directories(ModuleCache); });
+  CI->getHeaderSearchOpts().ModuleCachePath = ModuleCache.str().str();
+  std::optional<ParsedAST> AST =
+      ParsedAST::build(testPath(TU.Filename), Inputs, std::move(CI),
+                       Diags.take(), /*Preamble=*/nullptr);
+  ASSERT_TRUE(AST);
+  // The module's build reports its role and invocation here too (before the
+  // SourceManager check, its role was recorded). Only the main file's remain;
+  // its invocation expanded, so the module was imported.
+  EXPECT_EQ(AST->getMacroRoleTable().Records.size(), 1u);
+  EXPECT_EQ(AST->getMacroRecordTable().invocations().size(), 1u);
+}
+
+TEST(MacroRecords, SwallowedRemarkTakesItsNotes) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A role recorded in a template instantiation must not hand the
+  // instantiation context to the warning before it.
+  TestTU TU = TestTU::withCode(withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro roled(token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  (void)mx::__role(ts[0], mx::__semantic_token_kind::type);
+  return @@{ 1 };
+}
+#warning first
+template <class T> int f() { return roled!(t); }
+int x = f<int>();
+)cpp"));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const Diag *Warning = findDiag(AST, "first");
+  ASSERT_NE(Warning, nullptr);
+  EXPECT_THAT(Warning->Notes, Not(Contains(Field(&Note::Message,
+                                                 StartsWith("in instantiation "
+                                                            "of")))));
+}
+
+TEST(MacroRecords, ReplayedRoleTakesItsNotes) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A role recorded while template arguments are deduced is replayed when
+  // the specialization is used, followed by the deduction context it was
+  // recorded in. Those notes belong to the swallowed remark, as
+  // DiagnosticsEngine drops them after the remark when it is ignored.
+  // (n is not constant at the definition, so the invocation is deferred.)
+  TestTU TU = TestTU::withCode(withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n))
+    (void)mx::__role(ts[0], mx::__semantic_token_kind::type);
+  return @@{ 1 };
+}
+template <int N, class = decltype(dep!(N, tok))> int d(int) { return 0; }
+#warning first
+int e = d<1>(0);
+)cpp"));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const Diag *Warning = findDiag(AST, "first");
+  ASSERT_NE(Warning, nullptr);
+  EXPECT_THAT(Warning->Notes, IsEmpty());
+}
+
+TEST(MacroRecords, RecordKeepsFollowingNote) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The outer macro's "in expansion of" note comes after the inner
+  // invocation's record. Without -Rmacro-record the record is not reported
+  // at all, so the note stays with the error; so it does in clangd.
+  TestTU TU = TestTU::withCode(withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro wrap(token_sequence ts) { return @@{ \(ts) + 1 }; }
+__macro inner(token_sequence ts) { (void)mx::__error(ts[0], "located"); return @@{ 0 }; }
+int w = wrap!(inner!(x)); // error-ok
+)cpp"));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const Diag *Error = findDiag(AST, "located");
+  ASSERT_NE(Error, nullptr);
+  EXPECT_THAT(Error->Notes,
+              Contains(Field(&Note::Message,
+                             "in expansion of expression macro 'wrap'")));
+}
+
+// The [Begin, End) offsets of the first occurrence of Text in Code.
+std::pair<unsigned, unsigned> span(llvm::StringRef Code, llvm::StringRef Text) {
+  size_t Begin = Code.find(Text);
+  EXPECT_NE(Begin, llvm::StringRef::npos) << Text;
+  return {unsigned(Begin), unsigned(Begin + Text.size())};
+}
+
+std::vector<std::pair<unsigned, unsigned>> extents(llvm::StringRef Code) {
+  SourceManagerForFile Owner("t.cpp", Code);
+  const SourceManager &SM = Owner.get();
+  LangOptions LangOpts;
+  LangOpts.CPlusPlus = true;
+  LangOpts.CPlusPlus20 = true;
+  return macroInvocationExtents(
+      syntax::tokenize(SM.getMainFileID(), SM, LangOpts), SM);
+}
+
+TEST(MacroRecords, ExtentsScan) {
+  llvm::StringRef Code = "int a = f!(x (y) z); int b = g!<n<1>>(q); return "
+                         "!(count); h![k]; m!{ }; t!(open";
+  EXPECT_THAT(extents(Code),
+              ElementsAre(span(Code, "f!(x (y) z)"), span(Code, "g!<n<1>>(q)"),
+                          span(Code, "h![k]"), span(Code, "m!{ }"),
+                          span(Code, "t!(open")));
+
+  // The name a #define defines is never a head.
+  llvm::StringRef Defines = "#define NEG !(x)\n#define CALL ignore!(target)\n";
+  EXPECT_THAT(extents(Defines), ElementsAre(span(Defines, "ignore!(target)")));
+
+  // An invocation inside another has its own extent.
+  llvm::StringRef Nested = "int v = wrap!(inner!(x));";
+  EXPECT_THAT(extents(Nested), ElementsAre(span(Nested, "wrap!(inner!(x))"),
+                                           span(Nested, "inner!(x)")));
+}
+
+} // namespace
+} // namespace clangd
+} // namespace clang

@@ -29,6 +29,7 @@
 #include <vector>
 
 namespace clang {
+class NamedDecl;
 namespace tidy {
 class ClangTidyContext;
 } // namespace tidy
@@ -62,6 +63,20 @@ struct MacroRoleRecord {
   uint32_t Modifiers = 0;
   uint64_t Expansion = 0;
   uint64_t Sequence = 0;
+};
+
+/// A record remark of an expression-macro expansion (-Rmacro-record).
+struct MacroRecordRemark {
+  enum class Kind { Invocation, Reference, Hover }; // slice 3 adds Link
+  Kind K;
+  CharSourceRange Extent;            // the remark's first range
+  uint64_t Expansion;
+  uint64_t Sequence;                 // arrival order
+  unsigned Status = 0;               // Invocation
+  bool Truncated = false;            // Invocation
+  const NamedDecl *Entity = nullptr; // Reference
+  bool RenameThrough = false;        // Reference
+  std::string Text;                  // Hover
 };
 
 /// Contains basic information about a diagnostic.
@@ -179,6 +194,11 @@ public:
   void setMacroRoleCollector(std::vector<MacroRoleRecord> *Collector) {
     MacroRoleCollector = Collector;
   }
+  /// Collects the invocation, reference and hover records of expression-macro
+  /// expansions, swallowed like roles.
+  void setMacroRecordCollector(std::vector<MacroRecordRemark> *Collector) {
+    MacroRecordCollector = Collector;
+  }
 
 private:
   void flushLastDiag();
@@ -188,11 +208,16 @@ private:
   DiagCallback DiagCB = nullptr;
   std::vector<Diag> Output;
   std::vector<MacroRoleRecord> *MacroRoleCollector = nullptr;
+  std::vector<MacroRecordRemark> *MacroRecordCollector = nullptr;
   std::optional<LangOptions> LangOpts;
   std::optional<Diag> LastDiag;
   std::optional<FullSourceLoc> LastDiagLoc;  // Valid only when LastDiag is set.
   bool LastDiagOriginallyError = false;      // Valid only when LastDiag is set.
   SourceManager *OrigSrcMgr = nullptr;
+  /// Set by a swallowed macro role or completion remark: the notes that
+  /// follow it are its own, and are dropped with it. Any later diagnostic
+  /// that is neither a note nor a macro record clears it.
+  bool SwallowNotes = false;
 
   llvm::DenseSet<std::pair<unsigned, unsigned>> IncludedErrorLocations;
 };
