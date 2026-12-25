@@ -1004,6 +1004,17 @@ bool Parser::ParseMacroTemplateArguments(
 StmtResult Parser::ParseStmtMacroInvocation(ParsedStmtContext StmtCtx) {
   assert(isStartOfStmtMacroInvocation());
 
+  // The arguments are parsed outside of any full-expression, and the
+  // statements of the expansion parse theirs in evaluation contexts of their
+  // own, which do not see the variables that the arguments may odr-use. When
+  // the expansion is a declaration, no full-expression completes in this
+  // context to decide them, and they would be left behind at the end of the
+  // function body. The invocation completes the way a full-expression does:
+  // what is not decided by then is an odr-use. (This also covers every error
+  // return below.)
+  auto CompleteOdrUseDecisions =
+      llvm::make_scope_exit([&] { Actions.CleanupVarDeclMarking(); });
+
   CXXScopeSpec SS;
   if (Tok.is(tok::annot_cxxscope)) {
     Actions.RestoreNestedNameSpecifierAnnotation(Tok.getAnnotationValue(),
