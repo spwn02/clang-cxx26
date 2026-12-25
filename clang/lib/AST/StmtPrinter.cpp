@@ -22,6 +22,7 @@
 #include "clang/AST/DeclOpenACC.h"
 #include "clang/AST/DeclOpenMP.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
@@ -127,6 +128,7 @@ namespace {
     void PrintRawDecl(Decl *D);
     void PrintRawDeclStmt(const DeclStmt *S);
     void PrintRawIfStmt(IfStmt *If);
+    void PrintCaseConditionContinuations(const ExpandedCaseCondition &Expanded);
     void PrintRawCXXCatchStmt(CXXCatchStmt *Catch);
     void PrintCallArgs(CallExpr *E);
     void PrintRawSEHExceptHandler(SEHExceptStmt *S);
@@ -338,22 +340,32 @@ void StmtPrinter::PrintRawIfStmt(IfStmt *If) {
     return;
   }
 
+  // The written handler and the rest of the condition of a statement whose
+  // case condition was expanded (C++29) are in the instantiations of the
+  // condition; the statement holds an empty compound statement for the handler.
+  ExpandedCaseCondition Expanded;
+  if (If->getCond())
+    Expanded = getExpandedCaseCondition(If->getCond());
+
   OS << "if (";
   if (If->getInit())
     PrintInitStmt(If->getInit(), 4);
   if (const DeclStmt *DS = If->getConditionVariableDeclStmt())
     PrintRawDeclStmt(DS);
-  else
+  else {
     PrintExpr(If->getCond());
+    PrintCaseConditionContinuations(Expanded);
+  }
   OS << ')';
 
-  if (auto *CS = dyn_cast<CompoundStmt>(If->getThen())) {
+  Stmt *Then = Expanded.Handler ? Expanded.Handler : If->getThen();
+  if (auto *CS = dyn_cast<CompoundStmt>(Then)) {
     OS << ' ';
     PrintRawCompoundStmt(CS);
     OS << (If->getElse() ? " " : NL);
   } else {
     OS << NL;
-    PrintStmt(If->getThen());
+    PrintStmt(Then);
     if (If->getElse()) Indent();
   }
 
@@ -371,6 +383,14 @@ void StmtPrinter::PrintRawIfStmt(IfStmt *If) {
       OS << NL;
       PrintStmt(If->getElse());
     }
+  }
+}
+
+void StmtPrinter::PrintCaseConditionContinuations(
+    const ExpandedCaseCondition &Expanded) {
+  for (Stmt *Continuation : Expanded.Continuations) {
+    OS << " && ";
+    PrintExpr(cast<Expr>(Continuation));
   }
 }
 
@@ -392,13 +412,18 @@ void StmtPrinter::VisitSwitchStmt(SwitchStmt *Node) {
 }
 
 void StmtPrinter::VisitWhileStmt(WhileStmt *Node) {
+  ExpandedCaseCondition Expanded;
+  if (Node->getCond())
+    Expanded = getExpandedCaseCondition(Node->getCond());
   Indent() << "while (";
   if (const DeclStmt *DS = Node->getConditionVariableDeclStmt())
     PrintRawDeclStmt(DS);
-  else
+  else {
     PrintExpr(Node->getCond());
+    PrintCaseConditionContinuations(Expanded);
+  }
   OS << ")" << NL;
-  PrintStmt(Node->getBody());
+  PrintStmt(Expanded.Handler ? Expanded.Handler : Node->getBody());
 }
 
 void StmtPrinter::VisitDoStmt(DoStmt *Node) {
@@ -418,6 +443,9 @@ void StmtPrinter::VisitDoStmt(DoStmt *Node) {
 }
 
 void StmtPrinter::VisitForStmt(ForStmt *Node) {
+  ExpandedCaseCondition Expanded;
+  if (Node->getCond())
+    Expanded = getExpandedCaseCondition(Node->getCond());
   Indent() << "for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 5);
@@ -425,15 +453,17 @@ void StmtPrinter::VisitForStmt(ForStmt *Node) {
     OS << (Node->getCond() ? "; " : ";");
   if (const DeclStmt *DS = Node->getConditionVariableDeclStmt())
     PrintRawDeclStmt(DS);
-  else if (Node->getCond())
+  else if (Node->getCond()) {
     PrintExpr(Node->getCond());
+    PrintCaseConditionContinuations(Expanded);
+  }
   OS << ";";
-  if (Node->getInc()) {
+  if (Expr *Inc = Node->getInc() ? Node->getInc() : Expanded.Increment) {
     OS << " ";
-    PrintExpr(Node->getInc());
+    PrintExpr(Inc);
   }
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Expanded.Handler ? Expanded.Handler : Node->getBody());
 }
 
 void StmtPrinter::VisitObjCForCollectionStmt(ObjCForCollectionStmt *Node) {
@@ -3412,6 +3442,11 @@ void StmtPrinter::PrintMatchPattern(const MatchPattern *Pattern) {
       WrittenType.print(OS, Policy);
       OS << ' ';
       Decomposition->printName(OS, Policy);
+    } else if (const auto *Expansion =
+                   WrittenType->getAs<PackExpansionType>()) {
+      // A pack is written 'auto ...rest', not 'auto rest...'.
+      Expansion->getPattern().print(OS, Policy);
+      OS << " ..." << D->getName();
     } else {
       WrittenType.print(OS, Policy, D->getName());
     }
