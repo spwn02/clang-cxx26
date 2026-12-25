@@ -33,7 +33,6 @@
 #include "llvm/Testing/Annotations/Annotations.h"
 #include "llvm/Testing/Support/Error.h"
 #include "llvm/Testing/Support/SupportHelpers.h"
-#include "llvm/Support/FileSystem.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include <condition_variable>
@@ -5293,27 +5292,6 @@ TEST(CompletionTest, FuzzyMatchMacro) {
                   ElementsAre(named("_gl_frob"), named("_gl_foo")));
     }
   }
-}
-
-
-// The fork extension tests use the real libc++ headers (the TU needs the clang
-// resource directory for <stddef.h> and the predefined macros).
-bool realLibcxxAvailable() {
-  return llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_INCLUDE) &&
-         llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_BUILD_INCLUDE) &&
-         llvm::sys::fs::is_directory(CLANGD_TEST_RESOURCE_DIR);
-}
-void useRealLibcxx(TestTU &TU) {
-  TU.ExtraArgs = {"-std=c++29",
-                  "-nostdinc++",
-                  "-resource-dir",
-                  CLANGD_TEST_RESOURCE_DIR,
-                  "-isystem",
-                  CLANGD_TEST_LIBCXX_INCLUDE,
-                  "-idirafter",
-                  CLANGD_TEST_LIBCXX_BUILD_INCLUDE};
-  TU.OverlayRealFileSystemForModules = true;
-  TU.PredefineMacros = true;
 }
 
 TEST(CompletionTest, MacroSuppliedRawArgument) {

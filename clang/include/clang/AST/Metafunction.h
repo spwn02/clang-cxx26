@@ -142,6 +142,17 @@ enum class MacroRecordKind {
   Link
 };
 
+/// The most records of a kind that Sema emits for one evaluation. The
+/// evaluator keeps one more, so Sema can tell that records were dropped.
+/// Roles are not capped.
+constexpr unsigned MacroCompletionRecordCap = 128;
+constexpr unsigned MacroReferenceRecordCap = 4096;
+constexpr unsigned MacroHoverRecordCap = 1024;
+constexpr unsigned MacroLinkRecordCap = 4096;
+/// The most bytes of hover text, over all hovers, that Sema emits for one
+/// evaluation.
+constexpr unsigned MacroHoverTextCap = 256 * 1024;
+
 /// The record kind of a diagnostic ID; None for every other ID.
 MacroRecordKind getMacroRecordKind(unsigned DiagID);
 

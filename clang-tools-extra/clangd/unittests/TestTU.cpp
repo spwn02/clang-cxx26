@@ -17,6 +17,7 @@
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Frontend/CompilerInvocation.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ScopedPrinter.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
@@ -265,6 +266,25 @@ const NamedDecl &findUnqualifiedDecl(ParsedAST &AST, llvm::StringRef Name) {
         return true;
     return false;
   });
+}
+
+bool realLibcxxAvailable() {
+  return llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_INCLUDE) &&
+         llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_BUILD_INCLUDE) &&
+         llvm::sys::fs::is_directory(CLANGD_TEST_RESOURCE_DIR);
+}
+
+void useRealLibcxx(TestTU &TU) {
+  TU.ExtraArgs = {"-std=c++29",
+                  "-nostdinc++",
+                  "-resource-dir",
+                  CLANGD_TEST_RESOURCE_DIR,
+                  "-isystem",
+                  CLANGD_TEST_LIBCXX_INCLUDE,
+                  "-idirafter",
+                  CLANGD_TEST_LIBCXX_BUILD_INCLUDE};
+  TU.OverlayRealFileSystemForModules = true;
+  TU.PredefineMacros = true;
 }
 
 } // namespace clangd

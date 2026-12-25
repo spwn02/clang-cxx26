@@ -438,6 +438,39 @@ TEST(DiagnosticTest, InstantiationDoesNotSpellAnInlineNamespace) {
     EXPECT_THAT(Note, Not(HasSubstr("__v1")));
 }
 
+TEST(DiagnosticsTest, MacroRemarkKeepsInstantiationNote) {
+  // clangd asks for the macro role remarks and drops them. A role remark
+  // emitted in a template instantiation must not take the "in instantiation
+  // of" note from the next error at that depth.
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  TestTU TU = TestTU::withCode(withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro roled(token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  (void)mx::__role(ts[0], mx::__semantic_token_kind::type);
+  return @@{ 1 };
+}
+template <class T> int ctxf() { int r = roled!(t); return T::missing + r; }
+int k = ctxf<int>(); // error-ok
+  )cpp"));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const auto &Diags = AST.getDiagnostics();
+  auto Error = llvm::find_if(Diags, [](const clangd::Diag &D) {
+    return D.Message == "type 'int' cannot be used prior to '::' because it "
+                        "has no members";
+  });
+  ASSERT_NE(Error, Diags.end());
+  EXPECT_THAT(Error->Notes,
+              Contains(Field(
+                  &Note::Message,
+                  ::testing::StartsWith("in instantiation of function template "
+                                        "specialization 'ctxf<int>'"))));
+}
+
 TEST(DiagnosticTest, MakeUnique) {
   // We usually miss diagnostics from header functions as we don't parse them.
   // std::make_unique is an exception.

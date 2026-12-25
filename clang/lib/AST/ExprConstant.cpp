@@ -12110,14 +12110,16 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
             unsigned Limit = ~0u;
             switch (RecordKind) {
             case MacroRecordKind::Completion:
-              Limit = 129;
+              Limit = MacroCompletionRecordCap + 1;
               break;
             case MacroRecordKind::Reference:
+              Limit = MacroReferenceRecordCap + 1;
+              break;
             case MacroRecordKind::Link:
-              Limit = 4097;
+              Limit = MacroLinkRecordCap + 1;
               break;
             case MacroRecordKind::Hover:
-              Limit = 1025;
+              Limit = MacroHoverRecordCap + 1;
               break;
             default:
               break;

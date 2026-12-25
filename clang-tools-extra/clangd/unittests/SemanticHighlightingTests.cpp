@@ -24,7 +24,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ScopedPrinter.h"
 #include "llvm/Support/raw_ostream.h"
 #include "gmock/gmock.h"
@@ -1559,26 +1558,6 @@ int *$Variable[[x]] = new int;
   Cfg.SemanticTokens.DisabledModifiers = {"Declaration", "Definition"};
   WithContextValue WithCfg(Config::Key, std::move(Cfg));
   checkHighlightings(AnnotatedCode, {}, ~ScopeModifierMask);
-}
-
-// The fork extension tests use the real libc++ headers (the TU needs the clang
-// resource directory for <stddef.h> and the predefined macros).
-bool realLibcxxAvailable() {
-  return llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_INCLUDE) &&
-         llvm::sys::fs::is_directory(CLANGD_TEST_LIBCXX_BUILD_INCLUDE) &&
-         llvm::sys::fs::is_directory(CLANGD_TEST_RESOURCE_DIR);
-}
-void useRealLibcxx(TestTU &TU) {
-  TU.ExtraArgs = {"-std=c++29",
-                  "-nostdinc++",
-                  "-resource-dir",
-                  CLANGD_TEST_RESOURCE_DIR,
-                  "-isystem",
-                  CLANGD_TEST_LIBCXX_INCLUDE,
-                  "-idirafter",
-                  CLANGD_TEST_LIBCXX_BUILD_INCLUDE};
-  TU.OverlayRealFileSystemForModules = true;
-  TU.PredefineMacros = true;
 }
 
 TEST(SemanticHighlighting, MacroRoleTable) {

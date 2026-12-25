@@ -42,6 +42,13 @@ inline std::string withReflectionOperator(llvm::StringRef Code) {
   return Out;
 }
 
+struct TestTU;
+// The fork extension tests use the real libc++ headers (the TU needs the clang
+// resource directory for <stddef.h> and the predefined macros). A test that
+// calls useRealLibcxx skips itself when realLibcxxAvailable() is false.
+bool realLibcxxAvailable();
+void useRealLibcxx(TestTU &TU);
+
 struct TestTU {
   static TestTU withCode(llvm::StringRef Code) {
     TestTU TU;

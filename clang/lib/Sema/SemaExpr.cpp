@@ -8359,6 +8359,91 @@ bool Sema::CheckMacroArgumentEvaluation(const TokenSequenceData &Expansion,
   return ::CheckMacroArgumentEvaluation(*this, Stmts, ArgOVEs);
 }
 
+/// The status of a macro invocation record (remark_macro_invocation).
+enum MacroInvocationStatus : unsigned {
+  /// The body returned an expansion.
+  MIS_Expanded = 0,
+  /// The body reported located errors and returned: its records are
+  /// delivered.
+  MIS_LocatedError = 1,
+  /// Every other failure: no records are delivered.
+  MIS_Failed = 2,
+  /// The body asked to wait for instantiation.
+  MIS_Deferred = 3,
+};
+
+/// Drops references past 4096, hovers past 1024 or past 256 KiB of text,
+/// links past 4096, from Diags in place; returns true when it dropped any.
+static bool trimMacroRecords(SmallVectorImpl<PartialDiagnosticAt> &Diags) {
+  unsigned References = 0, Hovers = 0, Links = 0;
+  uint64_t HoverText = 0;
+  bool HoversDropped = false, Dropped = false;
+  llvm::erase_if(Diags, [&](PartialDiagnosticAt &PD) {
+    bool Drop = false;
+    switch (getMacroRecordKind(PD.second.getDiagID())) {
+    case MacroRecordKind::Reference:
+      Drop = ++References > MacroReferenceRecordCap;
+      break;
+    case MacroRecordKind::Link:
+      Drop = ++Links > MacroLinkRecordCap;
+      break;
+    case MacroRecordKind::Hover:
+      // A hover whose text would cross the total is dropped, not cut, and so
+      // is every later one. (The evaluator already cut each text.)
+      if (!HoversDropped) {
+        HoverText += PD.second.getStringArg(0).size();
+        HoversDropped =
+            ++Hovers > MacroHoverRecordCap || HoverText > MacroHoverTextCap;
+      }
+      Drop = HoversDropped;
+      break;
+    case MacroRecordKind::None:
+    case MacroRecordKind::Role:
+    case MacroRecordKind::Completion:
+    case MacroRecordKind::Invocation:
+      break;
+    }
+    Dropped |= Drop;
+    return Drop;
+  });
+  return Dropped;
+}
+
+/// Emits a macro record remark (role, completion, invocation, reference,
+/// hover, link) through DiagnosticsEngine::Report, bypassing
+/// Sema::EmitDiagnostic and its PrintContextStack. In a SFINAE context it
+/// uses S.Diag(Loc, PD), so the trap suppresses it as today.
+static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
+                                  const PartialDiagnostic &PD) {
+  assert(getMacroRecordKind(PD.getDiagID()) != MacroRecordKind::None &&
+         "not a macro record remark");
+  if (S.isSFINAEContext()) {
+    S.Diag(Loc, PD);
+    return;
+  }
+  // Sema::EmitDiagnostic would print the instantiation context after the
+  // remark, and the next error at this depth would then get none. Tools ask
+  // for the remarks and drop them, so the error would lose its context.
+  S.Context.setPrintingPolicy(S.getPrintingPolicy());
+  PD.Emit(S.getDiagnostics().Report(Loc, PD.getDiagID()));
+}
+
+/// Emits remark_macro_invocation at Fn's name with the mapped extent,
+/// through emitMacroRecordRemark. Does nothing when mapRecordRange refuses
+/// the extent.
+static void emitMacroInvocationRecord(Sema &S, Expr *Fn,
+                                      SourceLocation RParenLoc,
+                                      unsigned Status, uint64_t Expansion,
+                                      bool Truncated) {
+  std::optional<CharSourceRange> Range = mapRecordRange(
+      S.getSourceManager(), S.getLangOpts(), Fn->getExprLoc(), RParenLoc);
+  if (!Range)
+    return;
+  PartialDiagnostic PD = S.PDiag(diag::remark_macro_invocation);
+  PD << Status << Expansion << unsigned(Truncated) << *Range;
+  emitMacroRecordRemark(S, Range->getBegin(), PD);
+}
+
 bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
                                   SourceLocation LParenLoc,
                                   ArrayRef<Expr *> Args,
@@ -8414,6 +8499,15 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       CurFPFeatureOverrides(), Proto->getNumParams(), UsesADL);
   if (ConvertArgumentsForCall(TheCall, Fn, Macro, Proto, Args, RParenLoc))
     return true;
+
+  // From here on every path ends with the invocation record, after
+  // everything else the evaluation emits. A path that sets no status failed.
+  MacroInvocationStatus InvocationStatus = MIS_Failed;
+  bool RecordsTruncated = false;
+  auto EmitInvocationRecord = llvm::make_scope_exit([&] {
+    emitMacroInvocationRecord(*this, Fn, RParenLoc, InvocationStatus,
+                              MacroRoleExpansionID, RecordsTruncated);
+  });
 
   if (!Macro->getBody() && Macro->getTemplateInstantiationPattern())
     InstantiateFunctionDefinition(LParenLoc, Macro, /*Recursive=*/true,
@@ -8496,9 +8590,20 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       InvocationContext = cast<Decl>(DC);
       break;
     }
-  if (!Expr::EvaluateMacroBody(Macro, ParamValues, Result, Context, Notes,
-                               InvocationContext, ParamInits, &Recovery) ||
-      !Result.isTokenSequence()) {
+  bool Evaluated =
+      Expr::EvaluateMacroBody(Macro, ParamValues, Result, Context, Notes,
+                              InvocationContext, ParamInits, &Recovery);
+  RecordsTruncated = trimMacroRecords(Notes);
+  // Re-emits the records of one kind, in arrival order, with the expansion id.
+  auto EmitRecords = [&](MacroRecordKind Kind) {
+    for (const PartialDiagnosticAt &PD : Notes)
+      if (getMacroRecordKind(PD.second.getDiagID()) == Kind) {
+        PartialDiagnostic Record(PD.second);
+        Record << MacroRoleExpansionID;
+        emitMacroRecordRemark(*this, PD.first, Record);
+      }
+  };
+  if (!Evaluated || !Result.isTokenSequence()) {
     // std::meta::expand_at_instantiation() in a templated context: the
     // expansion waits for instantiation, where the macro is evaluated again.
     bool WaitsForInstantiation =
@@ -8508,6 +8613,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     if (WaitsForInstantiation) {
       if (Deferred) {
         *Deferred = true;
+        InvocationStatus = MIS_Deferred;
         return true;
       }
       Diag(LParenLoc, diag::err_macro_expand_at_instantiation_unsupported)
@@ -8535,11 +8641,10 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       }
       // The body returned: its roles are still delivered, after the located
       // diagnostics. Completion candidates of a failed expansion are not.
-      if (Result.isTokenSequence())
-        for (const PartialDiagnosticAt &PD : Notes)
-          if (getMacroRecordKind(PD.second.getDiagID()) ==
-              MacroRecordKind::Role)
-            Diag(PD.first, PD.second) << MacroRoleExpansionID;
+      if (Result.isTokenSequence()) {
+        InvocationStatus = MIS_LocatedError;
+        EmitRecords(MacroRecordKind::Role);
+      }
       // A recovery expansion the body recorded stands in for the failed one,
       // for a caller that can use it. The program stays ill-formed: the
       // located errors were reported.
@@ -8580,23 +8685,23 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
   }
   // Keep role remarks after every located warning/note pair. Remark diagnostics
   // are ignored by default, and must not interrupt the warning/note parentage.
-  for (const PartialDiagnosticAt &PD : Notes)
-    if (getMacroRecordKind(PD.second.getDiagID()) == MacroRecordKind::Role)
-      Diag(PD.first, PD.second) << MacroRoleExpansionID;
+  EmitRecords(MacroRecordKind::Role);
   unsigned MacroCompletionCount = 0;
   bool MacroCompletionOverflow = false;
   for (const PartialDiagnosticAt &PD : Notes)
     if (getMacroRecordKind(PD.second.getDiagID()) ==
         MacroRecordKind::Completion) {
-      if (MacroCompletionCount++ < 128)
-        Diag(PD.first, PD.second);
+      if (MacroCompletionCount++ < MacroCompletionRecordCap)
+        emitMacroRecordRemark(*this, PD.first, PD.second);
       else
         MacroCompletionOverflow = true;
     }
   if (MacroCompletionOverflow)
-    Diag(LParenLoc, diag::remark_macro_completion)
-        << 255u << StringRef() << StringRef() << StringRef() << StringRef()
-        << 0u;
+    emitMacroRecordRemark(*this, LParenLoc,
+                          PDiag(diag::remark_macro_completion)
+                              << 255u << StringRef() << StringRef()
+                              << StringRef() << StringRef() << 0u);
+  InvocationStatus = MIS_Expanded;
   Expansion = Result.getTokenSequence();
   return false;
 }
@@ -8644,7 +8749,11 @@ ExprResult Sema::BuildExpressionMacroExpansion(
   // and its value category: the enclosing expression is checked against the
   // type, as it would be against the expansion's. One of no fixed type (void,
   // or a placeholder such as an overload set or a bound member function) is
-  // untyped: nothing that uses it is checked.
+  // untyped: it is not type-checked, so nothing that uses it reports an error.
+  // A constraint that contains one is still unsatisfied, as is any constraint
+  // that contains an error: a static_assert of a concept defined by it fails
+  // with the note that the constraint depends on a previously diagnosed
+  // expression.
   if (Recovered) {
     Expr *E = Parsed.get();
     QualType T = E->getType();
