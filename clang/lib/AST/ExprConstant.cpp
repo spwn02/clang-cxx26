@@ -23211,6 +23211,15 @@ static bool EvaluateSharedDeclarationProjections(
 }
 
 bool IntExprEvaluator::VisitMatchTestExpr(const MatchTestExpr *E) {
+  // A test whose pattern still has to be specialized per candidate (an
+  // or-pattern that declares variables, a braced alternative, a pack of
+  // inferred arity) has no semantic state yet: the projections the evaluation
+  // follows are created by the specialization. The parser folds such a
+  // condition before it expands it, for instance to sequence the operands of
+  // `and`, so it is not a constant here.
+  if (E->needsCaseInstantiation())
+    return Error(E);
+
   // Keep full-expression objects in the enclosing frame, even at namespace
   // scope, rather than in a frame that ends with the test.
   BlockScopeRAII MatchScope(Info);
