@@ -1316,6 +1316,47 @@ TEST(RenameTest, PatternMatching) {
           return match ([[sub]]) { case 0 => 1; case _ => [[sub]]; };
         }
       )cpp",
+      // The alternatives of an or-pattern declare one variable: renaming it
+      // from any of its declarations or from a use edits all of them (#608).
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int [[v^v]]] or [int [[vv]], 0] = p) return [[vv]];
+          return 0;
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int [[vv]]] or [int [[v^v]], 0] = p) return [[vv]];
+          return 0;
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          if (case [0, int [[vv]]] or [int [[vv]], 0] = p) return [[v^v]];
+          return 0;
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          return match (p) {
+            case [0, int [[v^v]]] or [int [[vv]], 0] => [[vv]];
+            case _ => 0;
+          };
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p) {
+          return match (p) {
+            case [0, int [[vv]]] or [int [[v^v]], 0] => [[vv]];
+            case _ => 0;
+          };
+        }
+      )cpp",
   };
   llvm::StringRef NewName = "NewName";
   for (llvm::StringRef T : Tests) {

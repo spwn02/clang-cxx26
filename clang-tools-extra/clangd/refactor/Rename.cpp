@@ -36,6 +36,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -571,12 +572,93 @@ quoteTokenRenameEdits(ParsedAST &AST, const NamedDecl &ND,
   return Edits;
 }
 
+// Every alternative of an or-pattern declares the same names, and the code
+// after the pattern uses the name of the alternative that matched: the
+// declarations in the alternatives are one entity, which a rename edits as a
+// whole. The AST has a separate variable per alternative (and per
+// instantiation of the pattern), and the uses belong to the first of them. This
+// finds the variables that the or-pattern containing \p Var declares under the
+// name of \p Var (the same position in every instantiation of the pattern
+// identifies it).
+class OrPatternSiblings : public RecursiveASTVisitor<OrPatternSiblings> {
+public:
+  OrPatternSiblings(const VarDecl &Var,
+                    llvm::SmallPtrSetImpl<const NamedDecl *> &Siblings)
+      : Var(Var), Siblings(Siblings) {}
+
+  bool VisitMatchTestExpr(MatchTestExpr *Test) {
+    scan(Test->getPattern());
+    for (const MatchTestInstantiation &Instantiation :
+         Test->getInstantiations())
+      scan(Instantiation.Pattern);
+    return true;
+  }
+
+  bool VisitMatchSelectExpr(MatchSelectExpr *Select) {
+    for (const MatchCase &Case : Select->getCases())
+      scan(Case.Pattern);
+    for (const MatchCaseInstantiation &Case : Select->getCaseInstantiations())
+      scan(Case.Pattern);
+    return true;
+  }
+
+private:
+  using Declarations = llvm::SmallVector<const VarDecl *, 4>;
+
+  static void collectDeclarations(const MatchPattern *P,
+                                  llvm::StringMap<Declarations> &ByName) {
+    if (!P)
+      return;
+    if (const auto *Declaration = dyn_cast<DeclarationPattern>(P))
+      if (const VarDecl *Declared = Declaration->getDeclaration();
+          Declared && Declared->getIdentifier())
+        ByName[Declared->getName()].push_back(Declared);
+    for (const MatchPattern *Child : P->children())
+      collectDeclarations(Child, ByName);
+  }
+
+  void scan(const MatchPattern *P) {
+    if (!P)
+      return;
+    if (const auto *Or = dyn_cast<OrPattern>(P)) {
+      llvm::StringMap<Declarations> ByName;
+      for (const MatchPattern *Alternative : Or->alternatives())
+        collectDeclarations(Alternative, ByName);
+      // What the code after the pattern uses.
+      for (const VarDecl *Binding : Or->bindings())
+        if (Binding->getIdentifier())
+          ByName[Binding->getName()].push_back(Binding);
+      auto Group = ByName.find(Var.getName());
+      if (Group != ByName.end() &&
+          llvm::any_of(Group->second, [&](const VarDecl *Declared) {
+            return Declared == &Var ||
+                   Declared->getLocation() == Var.getLocation();
+          }))
+        Siblings.insert(Group->second.begin(), Group->second.end());
+    }
+    for (const MatchPattern *Child : P->children())
+      scan(Child);
+  }
+
+  const VarDecl &Var;
+  llvm::SmallPtrSetImpl<const NamedDecl *> &Siblings;
+};
+
 // Return all rename occurrences in the main file.
 std::vector<SourceLocation> findOccurrencesWithinFile(ParsedAST &AST,
                                                       const NamedDecl &ND) {
   trace::Span Tracer("FindOccurrencesWithinFile");
   assert(canonicalRenameDecl(&ND) == &ND &&
          "ND should be already canonicalized.");
+
+  // The declarations that stand for ND: ND, and the variables the other
+  // alternatives of an or-pattern declare under its name.
+  llvm::SmallPtrSet<const NamedDecl *, 4> Targets;
+  Targets.insert(&ND);
+  if (const auto *Var = dyn_cast<VarDecl>(&ND);
+      Var && Var->isPatternVariable() && Var->getIdentifier())
+    for (Decl *TopLevelDecl : AST.getLocalTopLevelDecls())
+      OrPatternSiblings(*Var, Targets).TraverseDecl(TopLevelDecl);
 
   std::vector<SourceLocation> Results;
   for (Decl *TopLevelDecl : AST.getLocalTopLevelDecls()) {
@@ -586,7 +668,7 @@ std::vector<SourceLocation> findOccurrencesWithinFile(ParsedAST &AST,
           if (Ref.Targets.empty())
             return;
           for (const auto *Target : Ref.Targets) {
-            if (canonicalRenameDecl(Target) == &ND) {
+            if (Targets.contains(canonicalRenameDecl(Target))) {
               Results.push_back(Ref.NameLoc);
               return;
             }
@@ -594,6 +676,12 @@ std::vector<SourceLocation> findOccurrencesWithinFile(ParsedAST &AST,
         },
         AST.getHeuristicResolver());
   }
+  // A declaration that the pattern and an instantiation of it share reports
+  // the same position more than once.
+  llvm::sort(Results, [](SourceLocation L, SourceLocation R) {
+    return L.getRawEncoding() < R.getRawEncoding();
+  });
+  Results.erase(llvm::unique(Results), Results.end());
 
   return Results;
 }
