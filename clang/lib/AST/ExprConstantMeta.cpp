@@ -1226,14 +1226,23 @@ bool Metafunction::evaluate(APValue &Result, ASTContext &C,
                             ArrayRef<Expr *> Args, Decl *ContainingDecl) const {
   Meta.SetThrowCallback(std::move(Thrower));
   bool OwnedFailure = false;
+  bool WaitsForInstantiation = false;
   DiagFn OwnedDiagnoser = [&](SourceLocation Loc,
                               unsigned DiagID) -> PartialDiagnostic & {
-    OwnedFailure = true;
+    // An operand that is only known once the template around it is
+    // instantiated is not an invalid one: the call waits for the
+    // instantiation, which only the diagnostic itself can tell the caller. It
+    // must not become a std::meta::exception, which the caller cannot tell
+    // apart from a real failure.
+    if (DiagID == diag::metafn_expand_at_instantiation)
+      WaitsForInstantiation = true;
+    else
+      OwnedFailure = true;
     return Diagnoser(Loc, DiagID);
   };
   bool Failed = ImplFn(Result, C, Meta, Evaluator, OwnedDiagnoser,
                        AllowInjection, ResultTy, Range, Args, ContainingDecl);
-  if (Failed && Throws && OwnedFailure)
+  if (Failed && Throws && OwnedFailure && !WaitsForInstantiation)
     return Meta.ThrowMetaException(Range.getBegin(),
                                    "invalid reflection operand");
   return Failed;
@@ -5300,6 +5309,25 @@ bool template_of(APValue &Result, ASTContext &C, MetaActions &Meta,
   llvm_unreachable("unknown reflection kind");
 }
 
+// A reflection of something that is only known once the template around it is
+// instantiated: a dependent type, or a declaration inside a template (the class
+// around a macro invocation in a class template, say). A reflection can also
+// travel as a value, as std::meta::reflect_constant() makes it.
+static bool isDependentReflection(const APValue &RV) {
+  if (!RV.isReflection())
+    return false;
+  switch (RV.getReflectionKind()) {
+  case ReflectionKind::Type:
+    return RV.getReflectedType()->isDependentType();
+  case ReflectionKind::Declaration:
+    return RV.getReflectedDecl()->isTemplated();
+  case ReflectionKind::Value:
+    return isDependentReflection(RV.getReflectedValue());
+  default:
+    return false;
+  }
+}
+
 static bool CanActAsTemplateArg(const APValue &RV) {
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Type:
@@ -5428,6 +5456,10 @@ bool substitute(APValue &Result, ASTContext &C, MetaActions &Meta,
       if (!Evaluator(Unwrapped, Synthesized, true) ||
           !Unwrapped.isReflection())
         return true;
+      if (isDependentReflection(Unwrapped))
+        return Diagnoser(Range.getBegin(),
+                         diag::metafn_expand_at_instantiation)
+               << Range;
       if (!CanActAsTemplateArg(Unwrapped))
         return Meta.ThrowMetaException(Range.getBegin(),
                                        "reflection cannot be a template argument");
@@ -9281,11 +9313,24 @@ bool reflect_invoke(APValue &Result, ASTContext &C, MetaActions &Meta,
   if (!Evaluator(FnRefl, Args[0], true))
     return true;
 
+  // Neither a function nor an argument that is only known once the template
+  // around it is instantiated can be called now: the expansion waits for the
+  // instantiation, as it does for a value-dependent macro argument.
+  auto WaitForInstantiation = [&]() -> bool {
+    return Diagnoser(Range.getBegin(), diag::metafn_expand_at_instantiation)
+           << Range;
+  };
+  if (isDependentReflection(FnRefl))
+    return WaitForInstantiation();
+
   SmallVector<TemplateArgument, 4> ExplicitTArgs;
   {
     SmallVector<APValue, 4> Reflections;
     if (!UnpackReflectionsIntoVector(Reflections, Args[1], Args[2]))
       llvm_unreachable("failed to unpack template arguments from vector?");
+
+    if (llvm::any_of(Reflections, isDependentReflection))
+      return WaitForInstantiation();
 
     if (Reflections.size() > 0 && !FnRefl.isReflectedTemplate())
       return DiagnoseReflectionKind(Diagnoser, Range, "a template",
@@ -9320,6 +9365,9 @@ bool reflect_invoke(APValue &Result, ASTContext &C, MetaActions &Meta,
     SmallVector<APValue, 4> Reflections;
     if (!UnpackReflectionsIntoVector(Reflections, Args[3], Args[4]))
       llvm_unreachable("failed to unpack function arguments from vector?");
+
+    if (llvm::any_of(Reflections, isDependentReflection))
+      return WaitForInstantiation();
 
     for (APValue RV : Reflections) {
       if (RV.isReflectedObject()) {
