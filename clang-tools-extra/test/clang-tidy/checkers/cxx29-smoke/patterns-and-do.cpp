@@ -75,8 +75,9 @@ static_assert(braced_pattern({0, 1, 0}) == 1); // NOLINT(modernize-use-designate
 static_assert(braced_pattern({1, 0, 2}) == 2); // NOLINT(modernize-use-designated-initializers,readability-magic-numbers)
 
 constexpr int condition(Pair value) { // NOLINT(modernize-use-trailing-return-type)
-  if (case [int first, auto ...rest] = value)
+  if (case [int first, auto ...rest] = value) {
     return first + (... + rest);
+  }
   return 0;
 }
 
