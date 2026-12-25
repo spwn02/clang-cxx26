@@ -12,7 +12,8 @@
 // RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -verify %t/use.cpp
 // RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -verify -DMEMBER %t/use.cpp
 // RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -verify -DRESULT %t/use.cpp
-// RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -verify -DCOMPLETE %t/use.cpp
+// RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -verify -DHOLDER %t/use.cpp
+// RUN: %clang -std=c++29 -fmodule-file=box=%t/box.pcm -fsyntax-only -Xclang -code-completion-at=%t/complete.cpp:2:69 %t/complete.cpp | FileCheck %s
 
 //--- box.cppm
 export module box;
@@ -58,7 +59,7 @@ static_assert(member_use() == 1);
 // A postcondition with a result name, on a specialization the module did not
 // instantiate.
 static_assert(Box<long>{}.sum(3) == 4);
-#elif defined(COMPLETE)
+#elif defined(HOLDER)
 // A class template that holds a Box member, instantiated here.
 template <class T> struct Holder {
   Box<T> b_;
@@ -69,3 +70,10 @@ static_assert(!Holder<char>{}.has());
 static_assert(sizeof(Box<unsigned>) > 0);
 static_assert(sizeof(Box<long>) > 0);
 #endif
+
+//--- complete.cpp
+import box;
+template <class T> struct W { Box<T> b_; bool f() const { return b_.has(); } };
+// Completion after `b_.` instantiates Box<T> members through the module.
+// CHECK-DAG: COMPLETION: has : [#bool#]has()[# const#]
+// CHECK-DAG: COMPLETION: unwrap : [#decltype(auto)#]unwrap()
