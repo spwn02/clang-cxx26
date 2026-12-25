@@ -10,10 +10,13 @@
 #include "Annotations.h"
 #include "Config.h"
 #include "Hover.h"
+#include "MacroRecords.h"
 #include "Protocol.h"
+#include "SourceCode.h"
 #include "TestFS.h"
 #include "TestIndex.h"
 #include "TestTU.h"
+#include "XRefs.h"
 #include "index/MemIndex.h"
 #include "clang/AST/Attr.h"
 #include "clang/Format/Format.h"
@@ -1793,6 +1796,77 @@ int use_zz() { return zz; }
   EXPECT_EQ(H->Name, "zz");
   ASSERT_TRUE(H->Type);
   EXPECT_EQ(H->Type->Type, "int");
+}
+
+TEST(Hover, MacroReference) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int target = 1; struct widget {}; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
+__macro ref_bad(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+int a = ref!($ok[[tar$okp^get]]);
+int b = ref_bad!($bad[[wid$badp^get]]); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  // The token is not in the expansion: only the record says what it means.
+  auto HI = getHover(AST, Code.point("okp"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "target");
+  EXPECT_EQ(HI->Kind, index::SymbolKind::Variable);
+  EXPECT_EQ(HI->NamespaceScope, "lib::");
+  EXPECT_EQ(HI->SymRange, Code.range("ok"));
+  // A located error after which the body returned (status 1) still delivers
+  // the reference.
+  HI = getHover(AST, Code.point("badp"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "widget");
+}
+
+TEST(Hover, MacroReferenceDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two instantiations of one invocation name different entities for tok.
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int target = 1; struct widget {}; }
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2) {
+    (void)mx::__refers_to(ts[0], @@lib::widget);
+    (void)mx::__error(ts[0], "two refused");
+  } else {
+    (void)mx::__refers_to(ts[0], @@lib::target);
+  }
+  return @@{ 1 };
+}
+template <int N> int pick() { return dep!(N, t$tok^ok); }
+int i = pick<1>();
+int j = pick<2>(); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Loc =
+      sourceLocationInMainFile(AST.getSourceManager(), Code.point("tok"));
+  ASSERT_TRUE(static_cast<bool>(Loc));
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  EXPECT_TRUE(Records.referencesDisagree(*Loc, AST.getSourceManager()));
+  EXPECT_FALSE(Records.entity(*Loc, AST.getSourceManager()));
+  // No guess from the AST either.
+  auto HI = getHover(AST, Code.point("tok"), format::getLLVMStyle(), nullptr);
+  EXPECT_FALSE(HI) << HI->Name;
+  EXPECT_TRUE(locateSymbolAt(AST, Code.point("tok"), nullptr).empty());
+  EXPECT_TRUE(findDocumentHighlights(AST, Code.point("tok")).empty());
+  EXPECT_TRUE(
+      findReferences(AST, Code.point("tok"), 0, nullptr).References.empty());
 }
 
 TEST(Hover, DoExpressions) {

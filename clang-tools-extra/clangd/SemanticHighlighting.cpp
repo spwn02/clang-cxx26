@@ -10,6 +10,7 @@
 #include "Compiler.h"
 #include "Config.h"
 #include "FindTarget.h"
+#include "MacroRecords.h"
 #include "ParsedAST.h"
 #include "Preamble.h"
 #include "Protocol.h"
@@ -3346,6 +3347,33 @@ getSemanticHighlightings(ParsedAST &AST, bool IncludeInactiveRegionTokens,
                                 : Existing->Modifiers | RoleModifiers;
     Existing->Kind = *Kind;
     Existing->Modifiers = Filter.maskModifiers(Merged);
+  }
+
+  // An agreeing macro reference record of one token gives the token its
+  // entity's kind, unless a role record names the token: the role wins.
+  const SourceManager &SM = AST.getSourceManager();
+  for (const MacroRecordTable::Reference &Ref :
+       AST.getMacroRecordTable().references()) {
+    auto TokenRange = macroRoleRange(
+        AST, SM.getComposedLoc(SM.getMainFileID(), Ref.Range.Begin));
+    if (!TokenRange || *TokenRange != extentRange(Ref.Range, SM) ||
+        RolesByToken.count(*TokenRange))
+      continue;
+    const std::optional<HighlightingKind> Kind =
+        kindForDecl(Ref.Entity, AST.getHeuristicResolver());
+    if (!Kind || !Filter.isHighlightKindActive(*Kind))
+      continue;
+    auto Existing = llvm::find_if(Result, [&](const HighlightingToken &Token) {
+      return Token.R == *TokenRange;
+    });
+    if (Existing == Result.end()) {
+      Result.push_back(HighlightingToken{*Kind, 0, *TokenRange});
+      continue;
+    }
+    // As for a role: an Unknown token's modifiers are not worth keeping.
+    if (Existing->Kind == HighlightingKind::Unknown)
+      Existing->Modifiers = 0;
+    Existing->Kind = *Kind;
   }
   llvm::sort(Result);
   return Result;

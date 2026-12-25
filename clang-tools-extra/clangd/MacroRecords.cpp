@@ -7,7 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "MacroRecords.h"
+#include "SourceCode.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TokenKinds.h"
 #include "llvm/ADT/STLExtras.h"
@@ -40,6 +42,15 @@ std::optional<unsigned> mainFileOffset(SourceLocation Loc,
   if (FID != SM.getMainFileID())
     return std::nullopt;
   return Offset;
+}
+
+/// The declaration that clangd's features take for an entity: a template's
+/// templated declaration, as FindTarget and the index report it.
+const NamedDecl *targetDecl(const NamedDecl *D) {
+  if (const auto *TD = dyn_cast<TemplateDecl>(D))
+    if (const NamedDecl *Templated = TD->getTemplatedDecl())
+      return Templated;
+  return D;
 }
 
 bool covers(const Extent &E, unsigned Offset) {
@@ -115,9 +126,10 @@ MacroRecordTable::build(const SourceManager &SM,
     ReferenceGroup &G = Table.References.emplace_back();
     G.Range = {Key.first, Key.second};
     for (const MacroRecordRemark *R : Records) {
+      const NamedDecl *Entity = targetDecl(R->Entity);
       if (!G.Entity)
-        G.Entity = R->Entity;
-      else if (G.Entity->getCanonicalDecl() != R->Entity->getCanonicalDecl())
+        G.Entity = Entity;
+      else if (G.Entity->getCanonicalDecl() != Entity->getCanonicalDecl())
         G.Disagree = true;
       G.RenameThrough &= R->RenameThrough;
     }
@@ -161,9 +173,17 @@ MacroRecordTable::refsTo(const NamedDecl *D) const {
   llvm::SmallVector<Reference, 4> Result;
   if (!D)
     return Result;
-  const Decl *Canonical = D->getCanonicalDecl();
+  const Decl *Canonical = targetDecl(D)->getCanonicalDecl();
   for (const ReferenceGroup &G : References)
     if (!G.Disagree && G.Entity->getCanonicalDecl() == Canonical)
+      Result.push_back({G.Range, G.Entity, G.RenameThrough});
+  return Result;
+}
+
+std::vector<MacroRecordTable::Reference> MacroRecordTable::references() const {
+  std::vector<Reference> Result;
+  for (const ReferenceGroup &G : References)
+    if (!G.Disagree)
       Result.push_back({G.Range, G.Entity, G.RenameThrough});
   return Result;
 }
@@ -207,6 +227,13 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
     const SourceManager &SM,
     llvm::function_ref<bool(unsigned Offset)> Proven) const {
   return {};
+}
+
+Range extentRange(const MacroRecordTable::Extent &E, const SourceManager &SM) {
+  FileID Main = SM.getMainFileID();
+  return halfOpenToRange(
+      SM, CharSourceRange::getCharRange(SM.getComposedLoc(Main, E.Begin),
+                                        SM.getComposedLoc(Main, E.End)));
 }
 
 std::vector<std::pair<unsigned, unsigned>>

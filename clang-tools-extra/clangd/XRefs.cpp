@@ -11,6 +11,7 @@
 #include "FindTarget.h"
 #include "Headers.h"
 #include "IncludeCleaner.h"
+#include "MacroRecords.h"
 #include "ParsedAST.h"
 #include "Protocol.h"
 #include "Quality.h"
@@ -167,6 +168,15 @@ getDeclAtPositionWithRelations(ParsedAST &AST, SourceLocation Pos,
                                ASTNodeKind *NodeKind = nullptr) {
   unsigned Offset = AST.getSourceManager().getDecomposedSpellingLoc(Pos).second;
   std::vector<std::pair<const NamedDecl *, DeclRelationSet>> Result;
+  // A macro reference record says what the token means. When the expansions
+  // disagree on it, nothing does: the AST would only guess.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  if (MacroRecords.referencesDisagree(Pos, AST.getSourceManager()))
+    return Result;
+  if (auto Ref = MacroRecords.entity(Pos, AST.getSourceManager())) {
+    Result.emplace_back(Ref->Entity, DeclRelationSet());
+    return Result;
+  }
   if (AST.getQuoteTokenTable().contains(Pos, AST.getSourceManager())) {
     const auto *Resolution =
         AST.getQuoteTokenTable().lookup(Pos, AST.getSourceManager());
@@ -797,6 +807,27 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
     elog("locateSymbolAt failed to convert position to source location: {0}",
          CurLoc.takeError());
     return {};
+  }
+
+  // A macro reference record says what the token means. When the expansions
+  // disagree on it, nothing does: the AST and the fallbacks would only guess.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+    return {};
+  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
+    const NamedDecl *D = getPreferredDecl(Ref->Entity);
+    auto Loc =
+        makeLocation(AST.getASTContext(), nameLocation(*D, SM), MainFilePath);
+    if (!Loc)
+      return {};
+    LocatedSymbol Symbol;
+    Symbol.Name = printName(AST.getASTContext(), *D);
+    Symbol.PreferredDeclaration = *Loc;
+    Symbol.ID = getSymbolID(D);
+    if (const NamedDecl *Def = getDefinition(D))
+      Symbol.Definition = makeLocation(AST.getASTContext(),
+                                       nameLocation(*Def, SM), MainFilePath);
+    return {std::move(Symbol)};
   }
 
   const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
@@ -1467,6 +1498,33 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
     return {};
   }
   std::vector<DocumentHighlight> Result;
+  // The macro reference records of the targets, wherever the cursor is.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  auto AddRecordHighlights = [&](llvm::ArrayRef<const NamedDecl *> Targets) {
+    for (const NamedDecl *D : Targets)
+      for (const MacroRecordTable::Reference &Ref : MacroRecords.refsTo(D)) {
+        Range R = extentRange(Ref.Range, SM);
+        if (llvm::any_of(Result, [&](const DocumentHighlight &Existing) {
+              return Existing.range == R;
+            }))
+          continue;
+        DocumentHighlight DH;
+        DH.range = R;
+        DH.kind = DocumentHighlightKind::Text;
+        Result.push_back(std::move(DH));
+      }
+  };
+  // A macro reference record says what the token means. When the expansions
+  // disagree on it, nothing does: the AST would only guess.
+  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+    return Result;
+  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
+    const NamedDecl *Targets[] = {Ref->Entity};
+    for (const auto &R : findRefs(Targets, AST, /*PerToken=*/true))
+      Result.push_back(toHighlight(R, SM));
+    AddRecordHighlights(Targets);
+    return Result;
+  }
   unsigned Offset =
       AST.getSourceManager().getDecomposedSpellingLoc(*CurLoc).second;
   auto TryTree = [&](SelectionTree ST) {
@@ -1491,6 +1549,7 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
         // and different kinds, deduplicate them.
         for (const auto &Ref : findRefs(TargetDecls, AST, /*PerToken=*/true))
           Result.push_back(toHighlight(Ref, SM));
+        AddRecordHighlights(TargetDecls);
         return true;
       }
       auto ControlFlow = relatedControlFlow(*N);
@@ -1769,6 +1828,20 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
         if (QuoteRef.Role == QuoteTokenRole::Declaration)
           Result.Attributes |= ReferencesResult::Declaration |
                                ReferencesResult::Definition;
+        Results.References.push_back(std::move(Result));
+      }
+    }
+    // The macro reference records of the targets, wherever the cursor is.
+    for (const NamedDecl *D : TargetsInMainFile) {
+      for (const auto &Ref : AST.getMacroRecordTable().refsTo(D)) {
+        Range R = extentRange(Ref.Range, SM);
+        if (llvm::any_of(Results.References, [&](const auto &Existing) {
+              return Existing.Loc.uri == URIMainFile && Existing.Loc.range == R;
+            }))
+          continue;
+        ReferencesResult::Reference Result;
+        Result.Loc.uri = URIMainFile;
+        Result.Loc.range = R;
         Results.References.push_back(std::move(Result));
       }
     }

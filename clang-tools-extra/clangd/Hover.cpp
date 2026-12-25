@@ -14,6 +14,7 @@
 #include "FindTarget.h"
 #include "Headers.h"
 #include "IncludeCleaner.h"
+#include "MacroRecords.h"
 #include "ParsedAST.h"
 #include "Protocol.h"
 #include "QuoteToken.h"
@@ -1283,6 +1284,18 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
     HoverInfo Contents = getHoverContents(Link->Decls.front(), PP, Index, TB);
     Contents.SymRange = Link->R;
     return Contents;
+  }
+
+  // A macro reference record says what the token means. When the expansions
+  // disagree on it, nothing does: the AST would only guess.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+    return std::nullopt;
+  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
+    HoverCountMetric.record(1, "macro-reference");
+    HoverInfo HI = getHoverContents(Ref->Entity, PP, Index, TB);
+    HI.SymRange = extentRange(Ref->Range, SM);
+    return HI;
   }
 
   if (AST.getQuoteTokenTable().contains(*CurLoc, SM)) {

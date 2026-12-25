@@ -1708,6 +1708,70 @@ int use = new_kinds!($string[[s1]] $keyword[[s2]] $number[[s3]] $regexp[[s4]] $d
   }
 }
 
+TEST(SemanticHighlighting, MacroReferenceKind) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int target = 1; struct widget {}; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
+__macro ref_field(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::widget);
+  (void)mx::__role(ts[0], mx::__semantic_token_kind::field);
+  return @@{ 0 };
+}
+__macro ref_pair(token_sequence ts) { (void)mx::__refers_to(ts[0], ts[1], @@lib::widget); return @@{ 0 }; }
+int a = ref!($ok[[target]]);
+int f = ref_field!($field[[widget]]);
+int p = ref_pair!($first[[first]] $second[[second]]);
+// Keep this block last: the instantiations are evaluated at the end.
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2) {
+    (void)mx::__refers_to(ts[0], @@lib::widget);
+    (void)mx::__error(ts[0], "two refused");
+  } else {
+    (void)mx::__refers_to(ts[0], @@lib::target);
+  }
+  return @@{ 1 };
+}
+template <int N> int pick() { return dep!(N, $tok[[tok]]); }
+int i = pick<1>();
+int j = pick<2>(); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Tokens =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto At = [&](llvm::StringRef Name) -> const HighlightingToken * {
+    Range R = Test.range(Name);
+    for (const auto &T : Tokens)
+      if (T.R == R)
+        return &T;
+    return nullptr;
+  };
+  // The tokens are not in the expansions; only the records colour them.
+  // A single-token reference colours its token as its entity.
+  const HighlightingToken *Ok = At("ok");
+  ASSERT_NE(Ok, nullptr);
+  EXPECT_EQ(Ok->Kind, HighlightingKind::Variable);
+  // A role at the token wins over the reference (a class).
+  const HighlightingToken *Field = At("field");
+  ASSERT_NE(Field, nullptr);
+  EXPECT_EQ(Field->Kind, HighlightingKind::Field);
+  // A reference of two tokens colours neither.
+  EXPECT_EQ(At("first"), nullptr);
+  EXPECT_EQ(At("second"), nullptr);
+  // Expansions that disagree on the entity give the token no kind: it keeps
+  // the dependent-name highlighting of the template.
+  const HighlightingToken *Tok = At("tok");
+  ASSERT_NE(Tok, nullptr);
+  EXPECT_EQ(Tok->Kind, HighlightingKind::Unknown);
+}
+
 TEST(SemanticHighlighting, MacroRecoveryHole) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";

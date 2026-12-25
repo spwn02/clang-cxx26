@@ -9,13 +9,19 @@
 #include "Annotations.h"
 #include "Compiler.h"
 #include "Diagnostics.h"
+#include "Hover.h"
 #include "MacroRecords.h"
 #include "ParsedAST.h"
+#include "SemanticHighlighting.h"
+#include "SourceCode.h"
 #include "TestFS.h"
 #include "TestTU.h"
+#include "XRefs.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Format/Format.h"
 #include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Index/IndexSymbol.h"
 #include "clang/Lex/HeaderSearchOptions.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/STLExtras.h"
@@ -129,6 +135,7 @@ TEST(MacroRecords, PreambleRecordsLost) {
   Annotations Test(R"cpp(
 #include "inc.h"
 int m = $m[[ok!(w)]];
+int r = $ri[[ref!($r[[target]])]];
 int w = undeclared_name; // error-ok
 )cpp");
   // A header's records never reach the table. In the preamble they are never
@@ -141,18 +148,29 @@ int w = undeclared_name; // error-ok
     useRealLibcxx(TU);
     TU.AdditionalFiles["inc.h"] = withReflectionOperator(R"cpp(
 #include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
 using std::meta::token_sequence;
+namespace lib { int target = 1; }
 __macro ok(token_sequence ts) { return @@{ 1 }; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
 int h = ok!(z);
+int hr = ref!(target);
 )cpp");
     ParsedAST AST = TU.build();
+    auto Shifted = [&](llvm::StringRef Name) {
+      auto [Begin, End] = offsets(Test, Name);
+      return std::make_pair(unsigned(Prefix.size() + Begin),
+                            unsigned(Prefix.size() + End));
+    };
     llvm::ArrayRef<MacroRecordTable::Invocation> Invocations =
         AST.getMacroRecordTable().invocations();
-    ASSERT_EQ(Invocations.size(), 1u);
-    auto [Begin, End] = offsets(Test, "m");
-    EXPECT_EQ(offsets(Invocations[0].Range),
-              std::make_pair(unsigned(Prefix.size() + Begin),
-                             unsigned(Prefix.size() + End)));
+    ASSERT_EQ(Invocations.size(), 2u);
+    EXPECT_EQ(offsets(Invocations[0].Range), Shifted("m"));
+    EXPECT_EQ(offsets(Invocations[1].Range), Shifted("ri"));
+    // The header's reference to lib::target is lost as well.
+    auto Refs = AST.getMacroRecordTable().refsTo(&findDecl(AST, "lib::target"));
+    ASSERT_EQ(Refs.size(), 1u);
+    EXPECT_EQ(offsets(Refs[0].Range), Shifted("r"));
     EXPECT_THAT(AST.getDiagnostics(),
                 Not(Contains(Field(&Diag::Message, StartsWith("macro ")))));
     EXPECT_THAT(AST.getDiagnostics(),
@@ -160,6 +178,105 @@ int h = ok!(z);
                     &Diag::Message,
                     "use of undeclared identifier 'undeclared_name'")));
   }
+}
+
+TEST(MacroRecords, InnermostReference) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A reference of two tokens and one of the first token: at a token, the
+  // shortest extent that covers it says what it means.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int target = 1; struct widget {}; }
+__macro nest(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], ts[1], @@lib::widget);
+  (void)mx::__refers_to(ts[0], @@lib::target);
+  return @@{ 0 };
+}
+int v = $head^nest!($pair[[$a[[al$ap^pha]] $b[[be$bp^ta]]]]);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  auto At = [&](llvm::StringRef Point) {
+    auto Loc = sourceLocationInMainFile(SM, Test.point(Point));
+    EXPECT_TRUE(static_cast<bool>(Loc)) << Point;
+    return Loc ? *Loc : SourceLocation();
+  };
+  std::optional<MacroRecordTable::Reference> Alpha = Table.entity(At("ap"), SM);
+  ASSERT_TRUE(Alpha);
+  EXPECT_EQ(Alpha->Entity->getQualifiedNameAsString(), "lib::target");
+  EXPECT_EQ(offsets(Alpha->Range), offsets(Test, "a"));
+  std::optional<MacroRecordTable::Reference> Beta = Table.entity(At("bp"), SM);
+  ASSERT_TRUE(Beta);
+  EXPECT_EQ(Beta->Entity->getQualifiedNameAsString(), "lib::widget");
+  EXPECT_EQ(offsets(Beta->Range), offsets(Test, "pair"));
+  EXPECT_FALSE(Table.referencesDisagree(At("ap"), SM));
+  EXPECT_TRUE(Table.contains(At("ap"), SM));
+  EXPECT_TRUE(Table.contains(At("bp"), SM));
+  EXPECT_FALSE(Table.contains(At("head"), SM));
+  // Each entity has its own reference.
+  auto Widget = Table.refsTo(&findDecl(AST, "lib::widget"));
+  ASSERT_EQ(Widget.size(), 1u);
+  EXPECT_EQ(offsets(Widget[0].Range), offsets(Test, "pair"));
+  auto Target = Table.refsTo(&findDecl(AST, "lib::target"));
+  ASSERT_EQ(Target.size(), 1u);
+  EXPECT_EQ(offsets(Target[0].Range), offsets(Test, "a"));
+}
+
+TEST(MacroRecords, UnnamedEntity) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // An unnamed parameter is an entity without a name (entity='' in the
+  // remark). The reference is served as any other: the declaration has a
+  // location where the name would be.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+void f(int$param^);
+__macro param(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], std::meta::parameters_of(@@f)[0]);
+  return @@{ 0 };
+}
+int a = param!($rec[[p$recp^p]]);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  auto Loc = sourceLocationInMainFile(SM, Test.point("recp"));
+  ASSERT_TRUE(static_cast<bool>(Loc));
+  auto Ref = AST.getMacroRecordTable().entity(*Loc, SM);
+  ASSERT_TRUE(Ref);
+  EXPECT_EQ(Ref->Entity->getName(), "");
+
+  auto HI = getHover(AST, Test.point("recp"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Kind, index::SymbolKind::Parameter);
+  EXPECT_EQ(HI->Name, "(anonymous)");
+  EXPECT_EQ(HI->SymRange, Test.range("rec"));
+
+  auto Symbols = locateSymbolAt(AST, Test.point("recp"), nullptr);
+  ASSERT_EQ(Symbols.size(), 1u);
+  EXPECT_EQ(Symbols[0].PreferredDeclaration.range.start, Test.point("param"));
+
+  EXPECT_THAT(findDocumentHighlights(AST, Test.point("recp")),
+              ElementsAre(Field(&DocumentHighlight::range, Test.range("rec"))));
+  EXPECT_THAT(findReferences(AST, Test.point("recp"), 0, nullptr).References,
+              IsEmpty());
+
+  auto Tokens =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto Token = llvm::find_if(Tokens, [&](const HighlightingToken &T) {
+    return T.R == Test.range("rec");
+  });
+  ASSERT_NE(Token, Tokens.end());
+  EXPECT_EQ(Token->Kind, HighlightingKind::Parameter);
 }
 
 TEST(MacroRecords, ImplicitModuleRecordsIgnored) {

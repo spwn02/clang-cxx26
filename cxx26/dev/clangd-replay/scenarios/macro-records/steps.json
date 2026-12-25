@@ -1,0 +1,6 @@
+[
+ {"line": 1, "col": 0, "request": "textDocument/semanticTokens/full", "legend": true, "label": "semantic-tokens", "pre": 4000, "wait": 500},
+ {"hover": true, "line": 6, "col": 13, "label": "hover-ref", "pre": 300, "wait": 500},
+ {"line": 6, "col": 13, "label": "definition-ref", "pre": 300, "wait": 500, "request": "textDocument/definition"},
+ {"line": 1, "col": 0, "diagnostics": "diagnostics", "pre": 300, "wait": 300}
+]

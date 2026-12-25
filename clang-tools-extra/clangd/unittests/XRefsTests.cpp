@@ -2590,6 +2590,90 @@ int use_zz() { return $use[[zz]]; }
                                    rangeIs(Code.range("use"))));
 }
 
+// K3: a macro says what a token of its arguments means (mx::__refers_to).
+constexpr llvm::StringLiteral MacroReferenceCode = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int $tdecl[[tar$decl^get]] = 1; struct widget {}; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
+__macro ref_bad(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+int a = ref!($ok[[tar$okp^get]]);
+int b = ref_bad!($bad[[wid$badp^get]]); // error-ok
+)cpp";
+
+TEST(TokenSequenceNavigation, MacroReferenceDefinition) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroReferenceCode);
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  EXPECT_THAT(
+      locateSymbolAt(AST, Code.point("okp"), nullptr),
+      ElementsAre(sym("target", Code.range("tdecl"), Code.range("tdecl"))));
+}
+
+TEST(TokenSequenceNavigation, MacroReferenceReferences) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroReferenceCode);
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  // At the declaration no record covers the cursor: the AST path adds the
+  // records that refer to the declaration.
+  EXPECT_THAT(findReferences(AST, Code.point("decl"), 0, nullptr).References,
+              UnorderedElementsAre(rangeIs(Code.range("tdecl")),
+                                   rangeIs(Code.range("ok"))));
+}
+
+TEST(TokenSequenceNavigation, MacroReferenceHighlights) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroReferenceCode);
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto RangeIs = [](const Range &R) {
+    return ::testing::Field(&DocumentHighlight::range, R);
+  };
+  EXPECT_THAT(findDocumentHighlights(AST, Code.point("okp")),
+              UnorderedElementsAre(RangeIs(Code.range("tdecl")),
+                                   RangeIs(Code.range("ok"))));
+  EXPECT_THAT(findDocumentHighlights(AST, Code.point("decl")),
+              UnorderedElementsAre(RangeIs(Code.range("tdecl")),
+                                   RangeIs(Code.range("ok"))));
+}
+
+TEST(TokenSequenceNavigation, MacroReferenceTemplate) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The record names the template; clangd's targets are the templated
+  // declaration.
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { template <class T> struct $decl[[b$declp^ox]] {}; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::box); return @@{ 0 }; }
+int a = ref!($rec[[b$recp^ox]]);
+lib::$use[[box]]<int> u;
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("recp"), nullptr),
+              ElementsAre(sym("box", Code.range("decl"), Code.range("decl"))));
+  for (llvm::StringRef Point : {"declp", "recp"}) {
+    SCOPED_TRACE(Point);
+    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr).References,
+                UnorderedElementsAre(rangeIs(Code.range("decl")),
+                                     rangeIs(Code.range("use")),
+                                     rangeIs(Code.range("rec"))));
+  }
+}
+
 TEST(DoExpressionNavigation, GoToTypeOfDoReturn) {
   Annotations HeaderA(R"cpp(
     struct $Target[[Target]] {};

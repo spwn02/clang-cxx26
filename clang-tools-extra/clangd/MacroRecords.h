@@ -52,6 +52,8 @@ public:
   };
   struct Reference {
     Extent Range;
+    /// The entity as clangd's features target it: for a template, its
+    /// templated declaration.
     const NamedDecl *Entity;
     bool RenameThrough;
   };
@@ -66,8 +68,11 @@ public:
                                   const SourceManager &SM) const;
   /// True when reference records at Loc disagree on the entity.
   bool referencesDisagree(SourceLocation Loc, const SourceManager &SM) const;
-  /// Every agreeing reference whose canonical entity is D's canonical decl.
+  /// Every agreeing reference whose canonical entity is D's canonical decl
+  /// (a template's templated declaration for a template).
   llvm::SmallVector<Reference, 4> refsTo(const NamedDecl *D) const;
+  /// Every agreeing reference, by extent.
+  std::vector<Reference> references() const;
   /// Hover texts covering Loc, innermost extent first; an extent whose
   /// expansions recorded different texts contributes nothing.
   std::vector<std::string> hoverTexts(SourceLocation Loc,
@@ -109,6 +114,9 @@ private:
   std::vector<ReferenceGroup> References; // by extent
   std::vector<HoverGroup> Hovers;         // by extent
 };
+
+/// The range of a main-file extent.
+Range extentRange(const MacroRecordTable::Extent &E, const SourceManager &SM);
 
 /// [Begin, End) offsets of every `ident ! (`, `ident ! [`, `ident ! {` and
 /// `ident ! < ... > (` in Toks, balanced on () [] {} (and <> before the
