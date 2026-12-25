@@ -6906,8 +6906,15 @@ void Parser::ParseDirectDeclarator(Declarator &D) {
     // This might be a C++17 structured binding.
     if (Tok.is(tok::l_square) &&
         (!D.mayOmitIdentifier() || D.isIdentifierOmissionAllowed()) &&
-        D.getCXXScopeSpec().isEmpty())
-      return ParseDecompositionDeclarator(D);
+        D.getCXXScopeSpec().isEmpty()) {
+      if (ParseDecompositionDeclarator(D))
+        return;
+      // The brackets are not a binding list, and the declarator may omit its
+      // identifier (a declaration pattern whose declarator is abstract, as in
+      // `case int [3]` or the misspelled `case P [auto a, auto b]`): they are
+      // an array declarator, so parse them as the abstract declarator they are
+      // below.
+    }
 
     // Don't parse FOO:BAR as if it were a typo for FOO::BAR inside a class, in
     // this context it is a bitfield. Also in range-based for statement colon
@@ -7266,7 +7273,7 @@ void Parser::ParseDirectDeclarator(Declarator &D) {
   }
 }
 
-void Parser::ParseDecompositionDeclarator(Declarator &D) {
+bool Parser::ParseDecompositionDeclarator(Declarator &D) {
   assert(Tok.is(tok::l_square));
 
   TentativeParsingAction PA(*this);
@@ -7413,10 +7420,17 @@ void Parser::ParseDecompositionDeclarator(Declarator &D) {
 
   if (!ParseBindingList(ParseBindingList, nullptr, /*IsNested=*/false)) {
     PA.Revert();
-    return ParseMisplacedBracketDeclarator(D);
+    // A declarator that may omit its identifier (a declaration pattern) has an
+    // abstract array declarator here, which the caller parses: a misplaced
+    // bracket needs a declarator-id that comes after it.
+    if (D.mayOmitIdentifier())
+      return false;
+    ParseMisplacedBracketDeclarator(D);
+    return true;
   }
 
   PA.Commit();
+  return true;
 }
 
 void Parser::ParseParenDeclarator(Declarator &D) {

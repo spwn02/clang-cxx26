@@ -2832,7 +2832,11 @@ private:
   /// Note, any additional constructs added here may need corresponding changes
   /// in isConstructorDeclarator.
   void ParseDirectDeclarator(Declarator &D);
-  void ParseDecompositionDeclarator(Declarator &D);
+  /// Parse a structured binding declarator. Returns false, having consumed
+  /// nothing, when the brackets are not a binding list and the declarator may
+  /// omit its identifier: they are then the array declarator of an abstract
+  /// declarator (a declaration pattern), which the caller parses.
+  bool ParseDecompositionDeclarator(Declarator &D);
 
   /// ParseParenDeclarator - We parsed the declarator D up to a paren.  This is
   /// only called before the identifier, so these are most likely just grouping
