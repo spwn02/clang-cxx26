@@ -1110,7 +1110,6 @@ void AggExprEmitter::VisitStmtExpr(const StmtExpr *E) {
 }
 
 void AggExprEmitter::VisitDoExpr(const DoExpr *E) {
-  CodeGenFunction::StmtExprEvaluation eval(CGF);
   // A glvalue do-expression yields a reference: EmitDoExpr returns a slot
   // holding a `T*`, so go through the lvalue path and copy the referent into
   // the destination slot.

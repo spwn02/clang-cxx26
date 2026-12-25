@@ -515,7 +515,6 @@ ComplexPairTy ComplexExprEmitter::VisitStmtExpr(const StmtExpr *E) {
 }
 
 ComplexPairTy ComplexExprEmitter::VisitDoExpr(const DoExpr *E) {
-  CodeGenFunction::StmtExprEvaluation eval(CGF);
   // A glvalue do-expression yields a reference: EmitDoExpr returns a slot
   // holding a `T*`, so go through the lvalue path to load the referent.
   if (E->isGLValue())

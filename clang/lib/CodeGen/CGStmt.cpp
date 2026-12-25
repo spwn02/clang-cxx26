@@ -2247,6 +2247,16 @@ Address CodeGenFunction::EmitDoExpr(const DoExpr &E, AggValueSlot AVS) {
   }
   PushLifetimeExtendedCleanups(OldLifetimeExtendedSize);
 
+  // The init declarations above are emitted with the conditional state of the
+  // do-expression itself: when it is one branch of ?:, && or ||, their cleanups
+  // are conditional too, and an init declaration whose branch is not taken is
+  // not destroyed at the end of the full-expression. The body is different: its
+  // locals and temporaries are destroyed in the body's own scopes, so the
+  // cleanups in it are not conditional just because the do-expression is, as
+  // in a statement expression (see StmtExprEvaluation).
+  ConditionalEvaluation *SavedOutermostConditional = OutermostConditional;
+  OutermostConditional = nullptr;
+
   JumpDest EndBlock = getJumpDestInCurrentScope("doexpr.end");
   // The NRVO candidate is looked up out of this frame when its declaration is
   // emitted, so a second emission of the same body aliases that emission's
@@ -2271,6 +2281,7 @@ Address CodeGenFunction::EmitDoExpr(const DoExpr &E, AggValueSlot AVS) {
     }
   }
 
+  OutermostConditional = SavedOutermostConditional;
   DoExprStack.pop_back();
 
   // Emit the join block.
@@ -2279,7 +2290,6 @@ Address CodeGenFunction::EmitDoExpr(const DoExpr &E, AggValueSlot AVS) {
 }
 
 LValue CodeGenFunction::EmitDoExprLValue(const DoExpr *E) {
-  CodeGenFunction::StmtExprEvaluation eval(*this);
   Address PtrSlot = EmitDoExpr(*E, AggValueSlot::ignored());
   // PtrSlot holds a `T*`. Load it and turn it into an LValue of T.
   llvm::Value *Ptr = Builder.CreateLoad(PtrSlot);
