@@ -25857,10 +25857,15 @@ static bool ExtractStringFromArg(EvalInfo &Info, Expr *Arg,
     return true;
   }
 
+  // The operand is a subexpression of the evaluation that is running:
+  // EvaluateAsRValue is the entry point of a top-level evaluation, and its
+  // CheckMemoryLeaks would report every allocation that the enclosing
+  // evaluation still holds, such as a std::vector in the calling macro body,
+  // as a leak.
   if (Arg->getType()->isCharType()) {
     // Char argument: append as single character.
     APValue Val;
-    if (!EvaluateAsRValue(Info, Arg, Val))
+    if (!EvaluateOperandAsRValue(Info, Arg, Val))
       return false;
     Result.push_back(static_cast<char>(Val.getInt().getExtValue()));
     return true;
@@ -25869,7 +25874,7 @@ static bool ExtractStringFromArg(EvalInfo &Info, Expr *Arg,
   if (Arg->getType()->isIntegralOrEnumerationType()) {
     // Integer argument: convert to decimal string.
     APValue Val;
-    if (!EvaluateAsRValue(Info, Arg, Val))
+    if (!EvaluateOperandAsRValue(Info, Arg, Val))
       return false;
     Val.getInt().toString(Result, 10);
     return true;
@@ -25900,7 +25905,7 @@ static bool ExtractStringFromArg(EvalInfo &Info, Expr *Arg,
       if (!EvaluateLValue(Arg, LV, Info))
         return false;
       LV.moveInto(Val);
-    } else if (!EvaluateAsRValue(Info, Arg, Val)) {
+    } else if (!EvaluateOperandAsRValue(Info, Arg, Val)) {
       return false;
     }
 
