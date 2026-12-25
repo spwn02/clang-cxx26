@@ -1618,11 +1618,16 @@ void ASTWriter::WriteControlBlock(Preprocessor &PP, StringRef isysroot) {
       Record.push_back(M.StandardCXXModule);
 
       // We don't want to hard code the information about imported modules
-      // in the C++20 named modules.
+      // in the C++20 named modules: no size, timestamp or file name. We do
+      // record the signature of the imported module file, so that a reader
+      // refuses a module file whose dependency was rebuilt (its declaration
+      // IDs would name other entities). #486, #543
       if (M.StandardCXXModule) {
         Record.push_back(0);
         Record.push_back(0);
         Record.push_back(0);
+
+        llvm::append_range(Blob, M.Signature);
       } else {
         // If we have calculated signature, there is no need to store
         // the size or timestamp.

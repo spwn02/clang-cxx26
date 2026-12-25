@@ -1,7 +1,7 @@
-// A module file whose dependency was rebuilt differently (C++20 named-module
-// imports record no signature of what they import) names declarations that
-// no longer exist. The compiler reports that the module file is out of date
-// and stops; it must not assert or crash (#486).
+// A module file whose dependency was rebuilt differently names declarations
+// that no longer exist. A C++20 named-module import records the signature of
+// what it imports, so the compiler reports that the dependency is out of date
+// before it reads a declaration, and stops; it must not assert or crash (#486).
 //
 // RUN: rm -rf %t && mkdir -p %t && split-file %s %t
 // RUN: %clang_cc1 -std=c++20 -emit-reduced-module-interface %t/a1.cppm -o %t/a.pcm
@@ -10,7 +10,8 @@
 // RUN: %clang_cc1 -std=c++20 -emit-reduced-module-interface %t/a2.cppm -o %t/a.pcm
 // RUN: not %clang_cc1 -std=c++20 -fmodule-file=A=%t/a.pcm -fmodule-file=B=%t/b.pcm -fsyntax-only %t/u.cpp 2>&1 | FileCheck %s
 //
-// CHECK: fatal error: malformed or corrupted precompiled file: 'declaration of unexpected kind '{{.*}}' read from a module file; the module file is out of date with the module files it imports'
+// CHECK: error: module file '{{.*}}a.pcm' is out of date and needs to be rebuilt: signature mismatch
+// CHECK-NOT: unexpected kind
 
 //--- a1.cppm
 export module A;

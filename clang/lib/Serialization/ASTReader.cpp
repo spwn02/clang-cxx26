@@ -3450,7 +3450,17 @@ ASTReader::ReadControlBlock(ModuleFile &F,
         return Missing;
       }
 
-      if (!IsImportingStdCXXModule) {
+      if (IsImportingStdCXXModule) {
+        // A module file records the signature of each named module it imports
+        // after the name; one written before that records none and is not
+        // checked.
+        if (Blob.size() >= ASTFileSignature::size) {
+          StringRef SignatureBytes = Blob.substr(0, ASTFileSignature::size);
+          StoredSignature = ASTFileSignature::create(SignatureBytes.begin(),
+                                                     SignatureBytes.end());
+          Blob = Blob.substr(ASTFileSignature::size);
+        }
+      } else {
         StoredSize = (off_t)Record[Idx++];
         StoredModTime = (time_t)Record[Idx++];
 
