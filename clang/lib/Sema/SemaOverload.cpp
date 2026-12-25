@@ -94,6 +94,19 @@ static ExprResult CreateFunctionRefExpr(
 static bool differOnlyInFunctionLanguageLinkage(Sema &S, QualType From,
                                                 QualType To);
 
+// Whether the function type From is the function type To or converts to it by a
+// function pointer conversion ([conv.fctptr]), when the language linkage of the
+// function types is not taken into account. A difference in it ([dcl.link]p1)
+// is diagnosed where the conversion is performed, also when it comes with a
+// function pointer conversion.
+static bool isFunctionConversionIgnoringLanguageLinkage(Sema &S, QualType From,
+                                                        QualType To) {
+  QualType ErasedFrom = eraseFunctionLanguageLinkage(S.Context, From);
+  QualType ErasedTo = eraseFunctionLanguageLinkage(S.Context, To);
+  return S.Context.hasSameUnqualifiedType(ErasedFrom, ErasedTo) ||
+         S.IsFunctionConversion(ErasedFrom, ErasedTo);
+}
+
 static bool IsStandardConversion(Sema &S, Expr* From, QualType ToType,
                                  bool InOverloadResolution,
                                  StandardConversionSequence &SCS,
@@ -2403,10 +2416,10 @@ static bool IsStandardConversion(Sema &S, Expr* From, QualType ToType,
         QualType ToFnType = S.ExtractUnqualifiedFunctionType(ToType);
         if (!S.IsFunctionConversion(FromType, ToFnType) &&
             // as it is if only the language linkage differs ([dcl.link]p1),
+            // also together with a function pointer conversion (noexcept),
             // which is diagnosed below
-            !S.Context.hasSameUnqualifiedType(
-                eraseFunctionLanguageLinkage(S.Context, ToFnType),
-                eraseFunctionLanguageLinkage(S.Context, FromType)))
+            !isFunctionConversionIgnoringLanguageLinkage(S, FromType,
+                                                         ToFnType))
           // otherwise, only a boolean conversion is standard
           if (!ToType->isBooleanType())
             return false;
@@ -14181,9 +14194,8 @@ private:
   bool candidateHasExactlyCorrectType(const FunctionDecl *FD) {
     return Context.hasSameUnqualifiedType(TargetFunctionType, FD->getType()) ||
            S.IsFunctionConversion(FD->getType(), TargetFunctionType) ||
-           Context.hasSameUnqualifiedType(
-               eraseFunctionLanguageLinkage(Context, TargetFunctionType),
-               eraseFunctionLanguageLinkage(Context, FD->getType()));
+           isFunctionConversionIgnoringLanguageLinkage(S, FD->getType(),
+                                                       TargetFunctionType);
   }
 
   /// \return true if A is considered a better overload candidate for the
