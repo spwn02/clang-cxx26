@@ -15155,16 +15155,37 @@ TreeTransform<Derived>::TransformOpaqueValueExpr(OpaqueValueExpr *E) {
 
 template <typename Derived>
 ExprResult TreeTransform<Derived>::TransformRecoveryExpr(RecoveryExpr *E) {
+  // A RecoveryExpr is never evaluated, so its children are never a
+  // consteval-only value in a runtime context: the raw token sequence argument
+  // that a failed expression macro invocation keeps as a child is one, and
+  // transforming it records it, which would report the value a second time at
+  // each instantiation, after the error that caused the recovery. Forget what
+  // transforming the children records.
+  llvm::SmallPtrSet<Expr *, 4> ConstevalOnlyBefore =
+      SemaRef.ExprEvalContexts.back().ConstevalOnly;
+  auto ForgetConstevalOnlyChildren = [&] {
+    auto &ConstevalOnly = SemaRef.ExprEvalContexts.back().ConstevalOnly;
+    llvm::SmallVector<Expr *, 4> Added;
+    for (Expr *Recorded : ConstevalOnly)
+      if (!ConstevalOnlyBefore.contains(Recorded))
+        Added.push_back(Recorded);
+    for (Expr *Recorded : Added)
+      ConstevalOnly.erase(Recorded);
+  };
+
   llvm::SmallVector<Expr *, 8> Children;
   bool Changed = false;
   for (Expr *C : E->subExpressions()) {
     ExprResult NewC = getDerived().TransformExpr(C);
-    if (NewC.isInvalid())
+    if (NewC.isInvalid()) {
+      ForgetConstevalOnlyChildren();
       return ExprError();
+    }
     Children.push_back(NewC.get());
 
     Changed |= NewC.get() != C;
   }
+  ForgetConstevalOnlyChildren();
   if (!getDerived().AlwaysRebuild() && !Changed)
     return E;
   // (E->getType() alone would make an lvalue or xvalue of a non-dependent type
