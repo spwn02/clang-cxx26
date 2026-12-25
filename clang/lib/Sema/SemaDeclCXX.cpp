@@ -11883,7 +11883,12 @@ void Sema::MarkClassAllocationFunctionsReferenced(CXXRecordDecl *RD,
                 (T->isEnumeralType() && T->getAsTagDecl()->getIdentifier() &&
                  T->getAsTagDecl()->getName() == "align_val_t");
       }
-      if (Usual) {
+      // The definition odr-uses the function but does not designate it
+      // ([dcl.fct.def.delete]): a deleted function is not ill-formed here, only
+      // a new-expression, a delete-expression or the definition of a virtual
+      // destructor ([class.dtor]) that names it is. A deleted function needs
+      // no definition to be marked either.
+      if (Usual && !FD->isDeleted()) {
         // The deallocation function of a virtual destructor is diagnosed where
         // the destructor is defined.
         if (VirtualDestructor || !DiagnoseUseOfDecl(FD, Loc))
