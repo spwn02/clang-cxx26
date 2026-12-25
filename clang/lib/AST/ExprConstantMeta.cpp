@@ -1014,6 +1014,11 @@ static bool lambda_may_capture(APValue &Result, ASTContext &C,
                                DiagFn Diagnoser, bool AllowInjection,
                                QualType ResultTy, SourceRange Range,
                                ArrayRef<Expr *> Args, Decl *ContainingDecl);
+static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
+                            EvalFn Evaluator, DiagFn Diagnoser,
+                            bool AllowInjection, QualType ResultTy,
+                            SourceRange Range, ArrayRef<Expr *> Args,
+                            Decl *ContainingDecl);
 static bool readStringArguments(ASTContext &C, EvalFn Evaluator,
                                 SourceRange Range, Expr *LenArg, Expr *DataArg,
                                 std::string &Out,
@@ -1203,6 +1208,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 10, 10, macro_complete },
   { Metafunction::MFRK_bool, 1, 1, macro_recover },
   { Metafunction::MFRK_bool, 0, 0, lambda_may_capture },
+  { Metafunction::MFRK_bool, 3, 4, macro_refers_to },
 };
 constexpr const unsigned NumMetafunctions = sizeof(Metafunctions) /
                                             sizeof(Metafunction);
@@ -1543,6 +1549,36 @@ static NamedDecl *findTypeDecl(QualType QT) {
     D = findTypeDecl(DTT->getUnderlyingType());
 
   return D;
+}
+
+/// The NamedDecl a reflection designates, following source_location_of's
+/// switch: a declaration, a template, a namespace (not the global one), a
+/// parameter, a type with a declaration (findTypeDecl). nullptr otherwise.
+static const NamedDecl *getReflectedNamedDecl(const APValue &R) {
+  if (!R.isReflection())
+    return nullptr;
+  switch (R.getReflectionKind()) {
+  case ReflectionKind::Type:
+    return findTypeDecl(R.getReflectedType());
+  case ReflectionKind::Declaration:
+    return R.getReflectedDecl();
+  case ReflectionKind::Template:
+    return R.getReflectedTemplate().getAsTemplateDecl();
+  case ReflectionKind::Namespace:
+    return dyn_cast_or_null<NamedDecl>(R.getReflectedNamespace());
+  case ReflectionKind::Parameter:
+    return R.getReflectedParameter();
+  case ReflectionKind::BaseSpecifier:
+  case ReflectionKind::Annotation:
+  case ReflectionKind::Expression:
+  case ReflectionKind::Object:
+  case ReflectionKind::Value:
+  case ReflectionKind::Null:
+  case ReflectionKind::DataMemberSpec:
+  case ReflectionKind::DeclarationSpec:
+    return nullptr;
+  }
+  llvm_unreachable("unknown reflection kind");
 }
 
 static bool findTypeDeclLoc(APValue &Result, ASTContext &C, EvalFn Evaluator,
@@ -3076,6 +3112,52 @@ static bool macro_token_role(APValue &Result, ASTContext &C, MetaActions &Meta,
         Diagnoser(RoleLoc, diag::remark_macro_role);
     PD << static_cast<unsigned>(Kind) << static_cast<unsigned>(Modifiers);
   }
+  return SetAndSucceed(Result, makeBool(C, true));
+}
+
+// std::meta::__x::__refers_to(token[, token], info, bool): records that the
+// tokens mean the entity the reflection designates, as a macro reference
+// record (remark_macro_reference) over the tokens' extent.
+static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
+                            EvalFn Evaluator, DiagFn Diagnoser,
+                            bool AllowInjection, QualType ResultTy,
+                            SourceRange Range, ArrayRef<Expr *> Args,
+                            Decl *ContainingDecl) {
+  assert(ResultTy->isBooleanType());
+  if (Args.size() < 3)
+    return true;
+
+  const bool IsRange = Args.size() == 4;
+  const unsigned EntityIndex = IsRange ? 2 : 1;
+  std::optional<Token> First, Last;
+  if (!getSingleToken(Evaluator, Args[0], First) || !First)
+    return true;
+  if (IsRange && (!getSingleToken(Evaluator, Args[1], Last) || !Last))
+    return true;
+
+  APValue Entity, RenameValue;
+  if (!Evaluator(Entity, Args[EntityIndex], true) || !Entity.isReflection() ||
+      !Evaluator(RenameValue, Args[EntityIndex + 1], true) ||
+      !RenameValue.isInt())
+    return true;
+  const bool RenameThrough = RenameValue.getInt().getBoolValue();
+
+  // The tokens' extent in the file: a token in a preprocessor macro argument
+  // is taken at its spelling, and both ends must come from one use of one
+  // argument (mapRecordRange). No extent, or a reflection that designates no
+  // declaration, records nothing and reports false; only API misuse fails
+  // evaluation.
+  std::optional<CharSourceRange> Extent = mapRecordRange(
+      C.getSourceManager(), C.getLangOpts(), First->getLocation(),
+      IsRange ? Last->getLocation() : First->getLocation());
+  const NamedDecl *ND = getReflectedNamedDecl(Entity);
+  if (!Extent || !ND)
+    return SetAndSucceed(Result, makeBool(C, false));
+
+  PartialDiagnostic &PD =
+      Diagnoser(Extent->getBegin(), diag::remark_macro_reference);
+  PD << ND << unsigned(RenameThrough);
+  PD << *Extent;
   return SetAndSucceed(Result, makeBool(C, true));
 }
 

@@ -172,6 +172,21 @@ consteval bool __role(token __first, token __last,
                         __kind, __modifiers);
 }
 
+// The token (or the tokens __first..__last) means the entity __entity
+// designates. Returns false, recording nothing, when the reflection has no
+// declaration or the tokens have no single file extent.
+consteval bool __refers_to(token __where, info __entity,
+                           bool __rename_through = false) {
+  return __metafunction(__detail::__metafn_macro_refers_to, __where, __entity,
+                        __rename_through);
+}
+
+consteval bool __refers_to(token __first, token __last, info __entity,
+                           bool __rename_through = false) {
+  return __metafunction(__detail::__metafn_macro_refers_to, __first, __last,
+                        __entity, __rename_through);
+}
+
 // A fix-it suggestion attached to a located expression-macro diagnostic.
 // Replacement and removal ranges include both endpoint tokens.
 struct __diagnostic_fixit {

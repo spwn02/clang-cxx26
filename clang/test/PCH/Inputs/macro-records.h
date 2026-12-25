@@ -4,3 +4,6 @@ using std::meta::token_sequence;
 namespace mx = std::meta::__x;
 
 __macro rec(token_sequence ts) { return ^^{ 1 }; }
+
+namespace hdr { inline int thing = 0; }
+__macro refer(token_sequence ts) { (void)mx::__refers_to(ts[0], ^^hdr::thing, true); return ^^{ 1 }; }
