@@ -68,21 +68,38 @@ void PrettyStackTraceParserEntry::print(raw_ostream &OS) const {
   }
 
   const Preprocessor &PP = P.getPreprocessor();
-  Tok.getLocation().print(OS, PP.getSourceManager());
+  const SourceManager &SM = PP.getSourceManager();
+  const SourceLocation Loc = Tok.getLocation();
+
+  // This runs because something has already gone wrong, possibly inside the
+  // lexer with the current token only half written, so its location can be
+  // anything. SourceLocation::print and SourceManager::getCharacterData assert
+  // on an offset that no file entry covers (neither a local nor a loaded one),
+  // and an abort from here would bury the original fault under an assertion
+  // that has nothing to do with it.
+  if (!SM.isLoadedSourceLocation(Loc) &&
+      !SM.isInSLocAddrSpace(Loc, SourceLocation(), SM.getNextLocalOffset())) {
+    OS << "<invalid location> parser at a location outside the source "
+          "manager\n";
+    return;
+  }
+
+  Loc.print(OS, SM);
   if (Tok.isAnnotation()) {
     OS << ": at annotation token\n";
   } else {
     // Do the equivalent of PP.getSpelling(Tok) except for the parts that would
-    // allocate memory.
+    // allocate memory. The length is as unreliable as the location, so it is
+    // clamped to what the buffer holds.
     bool Invalid = false;
-    const SourceManager &SM = P.getPreprocessor().getSourceManager();
-    unsigned Length = Tok.getLength();
-    const char *Spelling = SM.getCharacterData(Tok.getLocation(), &Invalid);
-    if (Invalid) {
+    std::pair<FileID, unsigned> Spelling = SM.getDecomposedSpellingLoc(Loc);
+    StringRef Buffer = SM.getBufferData(Spelling.first, &Invalid);
+    if (Invalid || Spelling.second > Buffer.size()) {
       OS << ": unknown current parser token\n";
       return;
     }
-    OS << ": current parser token '" << StringRef(Spelling, Length) << "'\n";
+    OS << ": current parser token '"
+       << Buffer.substr(Spelling.second, Tok.getLength()) << "'\n";
   }
 }
 

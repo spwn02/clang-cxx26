@@ -1071,12 +1071,21 @@ struct PragmaDebugHandler : public PragmaHandler {
       llvm::TimeRegion R(&T);
       if (!PP.getPreprocessorOpts().DisablePragmaDebugCrash)
         LLVM_BUILTIN_TRAP;
-    } else if (II->isStr("parser_crash")) {
+    } else if (II->isStr("parser_crash") ||
+               II->isStr("parser_crash_bad_location")) {
       if (!PP.getPreprocessorOpts().DisablePragmaDebugCrash) {
         Token Crasher;
         Crasher.startToken();
         Crasher.setKind(tok::annot_pragma_parser_crash);
-        Crasher.setAnnotationRange(SourceRange(Tok.getLocation()));
+        SourceLocation Loc = Tok.getLocation();
+        // parser_crash_bad_location leaves the parser's current token at a
+        // location no file entry of the source manager covers, as a lexer that
+        // crashed halfway leaves it, to test that the parser's entry in the
+        // stack trace survives it.
+        if (II->isStr("parser_crash_bad_location"))
+          Loc = SourceLocation::getFromRawEncoding(
+              PP.getSourceManager().getNextLocalOffset() + 1);
+        Crasher.setAnnotationRange(SourceRange(Loc));
         PP.EnterToken(Crasher, /*IsReinject*/ false);
       }
     } else if (II->isStr("dump")) {
