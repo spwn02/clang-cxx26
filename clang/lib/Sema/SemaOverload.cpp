@@ -5916,6 +5916,23 @@ TryReferenceInit(Sema &S, Expr *Init, QualType DeclType,
       return ICS;
     }
 
+    // [dcl.init.ref]p5.4 (CWG2801): the result E of the conversion function
+    // direct-initializes the reference, and T1 shall not be reference-related
+    // to the type of E. A result that is related but not compatible (a
+    // 'V *' for a 'const V *&&') cannot bind through a temporary either: the
+    // initialization (TryRefInitWithConversionFunction) rejects it, so the
+    // conversion sequence must not exist for overload resolution.
+    if (const auto *Conv =
+            dyn_cast<CXXConversionDecl>(ICS.UserDefined.ConversionFunction)) {
+      QualType ResultType = Conv->getConversionType().getNonReferenceType();
+      if (S.CompareReferenceRelationship(DeclLoc, T1, ResultType) ==
+              Sema::Ref_Related &&
+          DiffersOnlyInCVRQualifiers(S.Context, T1, ResultType)) {
+        ICS.setBad(BadConversionSequence::no_conversion, Init, DeclType);
+        return ICS;
+      }
+    }
+
     ICS.UserDefined.After.ReferenceBinding = true;
     ICS.UserDefined.After.IsLvalueReference = !isRValRef;
     ICS.UserDefined.After.BindsToFunctionLvalue = false;
