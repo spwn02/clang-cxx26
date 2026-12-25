@@ -8412,15 +8412,23 @@ static bool trimMacroRecords(SmallVectorImpl<PartialDiagnosticAt> &Diags) {
 /// Emits a macro record remark (role, completion, invocation, reference,
 /// hover, link) through DiagnosticsEngine::Report, bypassing
 /// Sema::EmitDiagnostic and its PrintContextStack. In a SFINAE context it
-/// uses S.Diag(Loc, PD), so the trap suppresses it as today.
+/// uses S.Diag(Loc, PD), so the trap suppresses it as today. Otherwise an
+/// invocation, reference, hover or link record that is ignored at Loc is not
+/// reported at all: reported and ignored, it would drop the notes that follow
+/// it, which default-mode output had before these records existed. Roles and
+/// completions are reported even when ignored, as they always were.
 static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
                                   const PartialDiagnostic &PD) {
-  assert(getMacroRecordKind(PD.getDiagID()) != MacroRecordKind::None &&
-         "not a macro record remark");
+  MacroRecordKind Kind = getMacroRecordKind(PD.getDiagID());
+  assert(Kind != MacroRecordKind::None && "not a macro record remark");
   if (S.isSFINAEContext()) {
     S.Diag(Loc, PD);
     return;
   }
+  // Ruling C1, narrowed (not the plan's body): skip ignored -Rmacro-record.
+  if (Kind != MacroRecordKind::Role && Kind != MacroRecordKind::Completion &&
+      S.getDiagnostics().isIgnored(PD.getDiagID(), Loc))
+    return;
   // Sema::EmitDiagnostic would print the instantiation context after the
   // remark, and the next error at this depth would then get none. Tools ask
   // for the remarks and drop them, so the error would lose its context.
