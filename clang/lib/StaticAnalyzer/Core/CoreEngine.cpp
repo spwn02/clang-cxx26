@@ -28,6 +28,7 @@
 #include "clang/StaticAnalyzer/Core/PathSensitive/ExprEngine.h"
 #include "clang/StaticAnalyzer/Core/PathSensitive/FunctionSummary.h"
 #include "clang/StaticAnalyzer/Core/PathSensitive/WorkList.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/TimeProfiler.h"
@@ -355,6 +356,27 @@ void CoreEngine::HandleBlockEntrance(const BlockEntrance &L,
     HandleBlockExit(L.getBlock(), Pred);
 }
 
+/// The condition that the block \p B of a match tests, if it is the guard of a
+/// case ('case P if (cond)'): the CFG gives it the two successors of a branch
+/// (the case's handler and the next case) and evaluates the condition last.
+/// The block that tests a pattern has no element, and the pattern test is not
+/// modeled.
+static const Stmt *getMatchGuardCondition(const CFGBlock *B) {
+  if (B->succ_size() != 2)
+    return nullptr;
+  // The last element that is a statement is the value of the condition; the
+  // elements after it (the destructors of its temporaries) are not.
+  for (CFGElement Elem : llvm::reverse(*B)) {
+    std::optional<CFGStmt> CS = Elem.getAs<CFGStmt>();
+    if (!CS)
+      continue;
+    const Stmt *Last = CS->getStmt();
+    // A temporary's cleanup is a branch of its own (HandleCleanupTemporaryBranch).
+    return isa<Expr>(Last) && !isa<CXXBindTemporaryExpr>(Last) ? Last : nullptr;
+  }
+  return nullptr;
+}
+
 void CoreEngine::HandleBlockExit(const CFGBlock * B, ExplodedNode *Pred) {
   if (const Stmt *Term = B->getTerminatorStmt()) {
     switch (Term->getStmtClass()) {
@@ -391,6 +413,14 @@ void CoreEngine::HandleBlockExit(const CFGBlock * B, ExplodedNode *Pred) {
       case Stmt::MatchSelectExprClass:
       case Stmt::MatchTestExprClass:
       case Stmt::CaseConditionExprClass:
+        // The guard of a case (C++29) is a branch: the case is taken where the
+        // condition holds, the next one where it does not.
+        if (const Stmt *Guard = getMatchGuardCondition(B)) {
+          HandleBranch(Guard, Term, B, Pred);
+          return;
+        }
+        [[fallthrough]];
+
       case Stmt::CXXTryStmtClass:
         // A match selection, a match test or a pattern condition (C++29)
         // chooses among its successors by testing patterns that are not
