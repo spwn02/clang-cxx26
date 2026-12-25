@@ -6021,6 +6021,26 @@ namespace {
     // Allow to fill pointee's type locations, e.g.,
     //   int __attr * __attr * __attr *p;
     void VisitPointerTypeLoc(PointerTypeLoc TL) { Visit(TL.getNextTypeLoc()); }
+
+    // The locations of the qualifier of a named type that is written through a
+    // type specifier. A type specifier that came without source information,
+    // such as the type of a variable that a macro spliced back into a cast or
+    // a declaration, writes no scope, but the type keeps the qualifier it was
+    // declared with. Give that qualifier trivial locations so that the location
+    // agrees with the type. A scope written in front of a type that has none is
+    // dropped for the same reason.
+    NestedNameSpecifierLoc getQualifierLocFor(NestedNameSpecifier Qualifier) {
+      NestedNameSpecifierLoc QualifierLoc =
+          DS.getTypeSpecScope().getWithLocInContext(Context);
+      if (QualifierLoc.getNestedNameSpecifier() == Qualifier)
+        return QualifierLoc;
+      if (!Qualifier)
+        return NestedNameSpecifierLoc();
+      NestedNameSpecifierLocBuilder Builder;
+      Builder.MakeTrivial(Context, Qualifier, DS.getTypeSpecTypeNameLoc());
+      return Builder.getWithLocInContext(Context);
+    }
+
     void VisitTypedefTypeLoc(TypedefTypeLoc TL) {
       if (DS.getTypeSpecType() == TST_typename) {
         TypeSourceInfo *TInfo = nullptr;
@@ -6033,7 +6053,7 @@ namespace {
       TL.set(TL.getTypePtr()->getKeyword() != ElaboratedTypeKeyword::None
                  ? DS.getTypeSpecTypeLoc()
                  : SourceLocation(),
-             DS.getTypeSpecScope().getWithLocInContext(Context),
+             getQualifierLocFor(TL.getTypePtr()->getQualifier()),
              DS.getTypeSpecTypeNameLoc());
     }
     void VisitUnresolvedUsingTypeLoc(UnresolvedUsingTypeLoc TL) {
@@ -6048,7 +6068,7 @@ namespace {
       TL.set(TL.getTypePtr()->getKeyword() != ElaboratedTypeKeyword::None
                  ? DS.getTypeSpecTypeLoc()
                  : SourceLocation(),
-             DS.getTypeSpecScope().getWithLocInContext(Context),
+             getQualifierLocFor(TL.getTypePtr()->getQualifier()),
              DS.getTypeSpecTypeNameLoc());
     }
     void VisitUsingTypeLoc(UsingTypeLoc TL) {
@@ -6063,7 +6083,7 @@ namespace {
       TL.set(TL.getTypePtr()->getKeyword() != ElaboratedTypeKeyword::None
                  ? DS.getTypeSpecTypeLoc()
                  : SourceLocation(),
-             DS.getTypeSpecScope().getWithLocInContext(Context),
+             getQualifierLocFor(TL.getTypePtr()->getQualifier()),
              DS.getTypeSpecTypeNameLoc());
     }
     void VisitObjCInterfaceTypeLoc(ObjCInterfaceTypeLoc TL) {
@@ -6242,24 +6262,7 @@ namespace {
                                          ElaboratedTypeKeyword::None
                                      ? DS.getTypeSpecTypeLoc()
                                      : SourceLocation());
-      NestedNameSpecifierLoc QualifierLoc =
-          DS.getTypeSpecScope().getWithLocInContext(Context);
-      // A type specifier that came without source information, such as the
-      // type of a variable that a macro spliced back into a cast, writes no
-      // scope, but the type keeps the qualifier it was declared with. Give
-      // that qualifier trivial locations so that the location agrees with the
-      // type.
-      NestedNameSpecifier Qualifier = TL.getTypePtr()->getQualifier();
-      if (QualifierLoc.getNestedNameSpecifier() != Qualifier) {
-        if (Qualifier) {
-          NestedNameSpecifierLocBuilder Builder;
-          Builder.MakeTrivial(Context, Qualifier, DS.getTypeSpecTypeNameLoc());
-          QualifierLoc = Builder.getWithLocInContext(Context);
-        } else {
-          QualifierLoc = NestedNameSpecifierLoc();
-        }
-      }
-      TL.setQualifierLoc(QualifierLoc);
+      TL.setQualifierLoc(getQualifierLocFor(TL.getTypePtr()->getQualifier()));
       TL.setNameLoc(DS.getTypeSpecTypeNameLoc());
     }
     void VisitAtomicTypeLoc(AtomicTypeLoc TL) {

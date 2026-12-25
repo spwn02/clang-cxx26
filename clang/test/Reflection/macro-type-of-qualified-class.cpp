@@ -6,9 +6,15 @@
 // from the (empty) scope, which asserted in TagTypeLoc::setQualifierLoc. A
 // reflection of the type itself (`^^ns::S`) has no qualifier and always worked.
 //
+// The same holds for a typedef or alias, and for a name that a using-declaration
+// brought in, once it is below a pointer: only the outermost alias is removed
+// from the type of the variable, so the qualified alias reaches the cast and
+// asserted in the location of its type as well.
+//
 // The assertion names no function, so each form is in its own function: comment
 // out the others to find the one that regresses.
 
+#include <cstddef>
 #include <meta>
 #include <type_traits>
 
@@ -27,7 +33,17 @@ struct N {
 };
 } // namespace inner
 using Alias = S;
+typedef S TD;
+template <class T>
+struct B {
+  using type = T;
+};
 } // namespace ns
+
+namespace imported {
+using ns::S;
+using ns::Alias;
+} // namespace imported
 
 struct G {
   int g;
@@ -81,6 +97,60 @@ void qualified_struct_local_variable() {
   static_assert(std::is_same_v<decltype(my_fwd!(local)), ns::S &&>);
 }
 
+// An alias or a using-declaration of a qualified name, below a pointer.
+void alias_pointer(ns::Alias *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), ns::S *&&>);
+}
+
+void typedef_pointer(ns::TD *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), ns::S *&&>);
+}
+
+void const_alias_pointer(const ns::Alias *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), const ns::S *&&>);
+}
+
+void alias_pointer_to_pointer(ns::Alias **p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), ns::S **&&>);
+}
+
+void using_declared_struct_pointer(imported::S *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), ns::S *&&>);
+}
+
+void using_declared_alias_pointer(imported::Alias *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), ns::S *&&>);
+}
+
+void member_typedef_pointer(ns::B<int>::type *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), int *&&>);
+}
+
+void standard_size_pointer(std::size_t *p) {
+  static_assert(std::is_same_v<decltype(my_fwd!(p)), std::size_t *&&>);
+}
+
+void alias_local_variable() {
+  ns::Alias *local = nullptr;
+  static_assert(std::is_same_v<decltype(my_fwd!(local)), ns::S *&&>);
+}
+
+// A scope that is written in front of a type that has none has nothing to
+// qualify. It is ignored, as it already was for `int`. FIXME: this should be
+// diagnosed.
+template <class T>
+macro my_scoped(T &&value) {
+  return ^^{ static_cast<ns::\(type_of(value))&&>(\(value)) };
+}
+
+void scope_in_front_of_unqualified_struct(G p) {
+  static_assert(std::is_same_v<decltype(my_scoped!(p)), G &&>);
+}
+
+void scope_in_front_of_int(int p) {
+  static_assert(std::is_same_v<decltype(my_scoped!(p)), int &&>);
+}
+
 // The forms that did not assert before keep working.
 void unqualified_struct(G p) {
   static_assert(std::is_same_v<decltype(my_fwd!(p)), G &&>);
@@ -106,6 +176,17 @@ template <class T>
 struct Holder {
   template <class... Args> // expected-note {{template parameter is declared here}}
   explicit Holder(ns::S Args &&...args) // expected-error {{declaration of 'Args' shadows template parameter}} expected-error {{expected ')'}} expected-note {{to match this '('}} expected-note {{'Args' declared here}}
+      : value(my_fwd!(args)...) { // expected-error {{use of undeclared identifier 'args'; did you mean 'Args'?}} expected-error {{pack expansion does not contain any unexpanded parameter packs}}
+  }
+
+  T value;
+};
+
+// The same state with the parameter being a pointer to an alias.
+template <class T>
+struct HolderOfAlias {
+  template <class... Args> // expected-note {{template parameter is declared here}}
+  explicit HolderOfAlias(ns::Alias *Args &&...args) // expected-error {{declaration of 'Args' shadows template parameter}} expected-error {{expected ')'}} expected-note {{to match this '('}} expected-note {{'Args' declared here}}
       : value(my_fwd!(args)...) { // expected-error {{use of undeclared identifier 'args'; did you mean 'Args'?}} expected-error {{pack expansion does not contain any unexpanded parameter packs}}
   }
 
