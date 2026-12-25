@@ -89,11 +89,32 @@ template <class T> void body_uses_binding_in_template() {
   }
 }
 
-// The finished forms still work.
+// The finished forms still work: the variables are registered until the check
+// of the pattern, which has to find them, and they are not forgotten twice.
+struct Pair {
+  int x;
+  int y;
+};
+
+struct PairRange {
+  Pair *begin();
+  Pair *end();
+};
+
 void finished(Range r) {
   for (case auto t : r) {
     (void)t;
   }
   for (case 1 : r) {
   }
+}
+
+int finished_structured(PairRange r) {
+  int sum = 0;
+  for (case [auto a, auto b] : r) {
+    sum += a + b + sizeof(a);
+    auto l = [a, &b] { return a + b; };
+    sum += l();
+  }
+  return sum;
 }
