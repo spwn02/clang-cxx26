@@ -2,12 +2,13 @@
 
 // A condition that declares a variable through a case pattern registers it as
 // having its initializer parsed. A condition that is left unfinished, as it is
-// while it is being typed, used to leave it registered, and the end of the
-// translation unit asserted ("Didn't unmark var as having its initializer
-// parsed"). Each form is in its own function so that a leak points at the form
-// that leaks.
+// while it is being typed, or whose pattern or subject is rejected, used to
+// leave it registered, and the end of the translation unit asserted ("Didn't
+// unmark var as having its initializer parsed"). The assertion names no
+// function, so each form is in its own function to keep the test readable when
+// a form regresses: comment out the others to find it.
 
-struct P { int x; };
+struct P { int x; int y; };
 
 void if_without_equal(int x) {
   if (case auto t) { // expected-error {{expected '=' after pattern}}
@@ -69,8 +70,64 @@ void if_non_constant_pattern(int x, int n) { // expected-note {{declared here}}
   }
 }
 
-// The finished forms still work, and a binding of the same name from an
-// earlier unfinished condition does not interfere.
+// A binding that is referenced in an unevaluated operand of its own pattern is
+// rejected by the check of the completed pattern, which has to forget the
+// declarations too.
+void if_binding_in_sizeof(P p) {
+  if (case [auto a, int first, sizeof(first)] = p) { // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}}
+  }
+}
+
+void if_binding_in_alignof(P p) {
+  if (case [auto a, int first, alignof(first)] = p) { // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}} expected-warning {{'alignof' applied to an expression is a GNU extension}}
+  }
+}
+
+void if_nested_binding_in_sizeof(P p) {
+  if (case [auto a, [int first, sizeof(first)]] = p) { // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}}
+  }
+}
+
+void while_binding_in_sizeof(P p) {
+  while (case [auto a, int first, sizeof(first)] = p) { // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}}
+  }
+}
+
+void switch_binding_in_sizeof(P p) {
+  switch (case [auto a, int first, sizeof(first)] = p) { // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}}
+  }
+}
+
+// match arms share the check of the completed pattern.
+int match_arm_binding_in_sizeof(P p) {
+  return match (p) {
+    case [auto a, int first, sizeof(first)] => 1; // expected-error {{pattern binding 'first' cannot be used within the pattern that introduces it}}
+    case _ => 0;
+  };
+}
+
+// The other exits that precede the check of the completed pattern.
+void if_pattern_as_init_statement(int x) {
+  if (case auto t = x; x) { // expected-error {{a pattern condition cannot be used as an init-statement}}
+  }
+}
+
+void if_pattern_in_own_subject(int b) {
+  if (case [auto a, int b] = b) { // expected-error {{pattern binding 'b' cannot be used in its own subject initializer}}
+  }
+}
+
+struct Abstract {
+  virtual void f() = 0; // expected-note {{unimplemented pure virtual method 'f' in 'Abstract'}}
+};
+Abstract make();
+
+void if_abstract_subject() {
+  if (case auto t = make()) { // expected-error {{return type 'Abstract' is an abstract class}}
+  }
+}
+
+// The finished forms still work.
 void finished(int x) {
   if (case auto t = x) {
     (void)t;

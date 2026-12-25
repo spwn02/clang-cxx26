@@ -2220,6 +2220,16 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   Sema::ConditionResult SecondPart;
   ExprResult Collection;
   ForRangeInfo ForRangeInfo;
+  // A pattern range-for registers its variables as having their initializer
+  // parsed, and only the check of the pattern, which needs a usable range-for
+  // statement, unregisters them. Keep them registered while the body is parsed,
+  // so that a use of an undeduced variable is diagnosed, and forget them on
+  // every exit that never checked the pattern.
+  llvm::scope_exit DiscardRangePatternDeclarations([&] {
+    if (ForRangeInfo.Pattern)
+      Actions.DiscardUninitializedMatchPatternDeclarations(
+          ForRangeInfo.Pattern);
+  });
   FullExprArg ThirdPart(Actions);
   Sema::ConditionResult PatternRangeCondition;
 

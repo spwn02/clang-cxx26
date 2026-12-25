@@ -4,8 +4,13 @@
 // the range-for statement provides. A range that fails to parse or to analyse
 // leaves no range-for statement and so no condition, and the filter used to be
 // built anyway and asserted in ActOnIfStmt ("If statement: missing condition").
-// Each form is in its own function so that a crash points at the form that
-// crashes.
+// The assertion names no function, so each form is in its own function: comment
+// out the others to find the one that regresses.
+//
+// The binding of such a loop is never deduced, because the check of the pattern
+// needs the range-for statement. It has to stay registered as being initialized
+// while the body is parsed, so that a use of it in the body is diagnosed and
+// does not reach code that needs its type (a capture, sizeof, ...).
 
 struct Range {
   int *begin();
@@ -39,6 +44,48 @@ void range_names_the_binding() {
 
 void undeclared_range_in_expansion() {
   template for (case auto t : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+  }
+}
+
+void body_uses_binding_in_default_capture() {
+  for (case auto t : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+    auto l = [=] { return t; }; // expected-error {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+void body_captures_binding() {
+  for (case auto t : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+    auto l = [t] { return t; }; // expected-error 2 {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+void body_takes_sizeof_binding() {
+  for (case auto t : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+    auto n = sizeof(t); // expected-error {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+void body_uses_binding_of_non_range() {
+  for (case auto t : 5) { // expected-error {{invalid range expression of type 'int'; no viable 'begin' function available}}
+    auto l = [=] { return t; }; // expected-error {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+void body_uses_binding_of_missing_range() {
+  for (case auto t : ) { // expected-error {{expected expression}}
+    auto l = [t = t] { return 1; }; // expected-error {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+void body_captures_structured_binding() {
+  for (case [auto a, auto b] : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+    auto l = [a] { return a; }; // expected-error 2 {{variable 'a' declared with deduced type 'auto' cannot appear in its own initializer}}
+  }
+}
+
+template <class T> void body_uses_binding_in_template() {
+  for (case auto t : nope) { // expected-error {{use of undeclared identifier 'nope'}}
+    auto l = [=] { return t; }; // expected-error {{variable 't' declared with deduced type 'auto' cannot appear in its own initializer}}
   }
 }
 

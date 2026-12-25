@@ -4189,10 +4189,7 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
   // The variables the pattern declares stay registered as having their
   // initializer parsed until the completed pattern is checked, so an exit
   // before that, such as a missing `=` or subject while the condition is being
-  // typed, has to forget them or the end of the translation unit asserts. A
-  // range-for's pattern is done with its initializer once the range has been
-  // parsed, and the later steps of the for statement may give up before they
-  // check it, so it takes this exit too.
+  // typed, has to forget them or the end of the translation unit asserts.
   llvm::scope_exit DiscardPatternDeclarations(
       [&] { Actions.DiscardUninitializedMatchPatternDeclarations(Pattern); });
   if (Actions.CheckConstantExpressionPatterns(Pattern))
@@ -4220,6 +4217,10 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
     for (Decl *D : Decls)
       getCurScope()->RemoveDecl(D);
     RestorePatternDecls.release();
+    // The for statement owns the pattern from here: its variables stay
+    // registered while the body is parsed and are forgotten there if the
+    // statement never checks the pattern.
+    DiscardPatternDeclarations.release();
     MatchTestScope.Exit();
     if (InjectedDecls) {
       *InjectedDecls = Decls;

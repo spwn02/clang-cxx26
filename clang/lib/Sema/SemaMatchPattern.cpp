@@ -3673,8 +3673,10 @@ bool Sema::CheckCompleteMatchPattern(Expr *Subject, MatchPattern *Pattern,
   }
   if (!State.CheckedBindingReferences) {
     State.CheckedBindingReferences = true;
-    if (checkPatternBindingReferences(*this, Pattern))
+    if (checkPatternBindingReferences(*this, Pattern)) {
+      DiscardUninitializedMatchPatternDeclarations(Pattern);
       return true;
+    }
   }
   State.get(Pattern);
   bool Invalid = CheckCompleteMatchPatternImpl(Subject, Pattern, State,
