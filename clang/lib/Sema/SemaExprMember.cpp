@@ -162,10 +162,10 @@ static IMAKind ClassifyImplicitMemberAccess(Sema &SemaRef,
       // that is neither declared 'static' nor with an explicit object
       // parameter could instantiate to a static or non-static member function.
       couldInstantiateToStatic = MD->getDependentSpecializationInfo();
-    } else {
+    } else if (SemaRef.getCurrentContractEntry()) {
       // A static or explicit object member function has no 'this', whatever
-      // scope was entered for a part of its declaration parsed before the
-      // function existed (see Sema::getCurrentThisType).
+      // scope was entered for a contract specifier (see
+      // Sema::getCurrentThisType).
       isStaticOrExplicitContext = true;
     }
   }

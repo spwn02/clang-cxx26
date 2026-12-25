@@ -1272,10 +1272,13 @@ QualType Sema::getCurrentThisType() {
   if (CXXMethodDecl *method = dyn_cast<CXXMethodDecl>(DC)) {
     if (method->isImplicitObjectMemberFunction())
       ThisTy = method->getThisType().getNonReferenceType();
-    else
+    else if (getCurrentContractEntry())
       // A static member function and an explicit object member function have
-      // no 'this', whatever scope was entered for a part of its declaration
-      // that was parsed before the function existed (a contract specifier).
+      // no 'this', whatever scope was entered for a contract specifier, which
+      // is parsed before the function exists or after it was declared. The
+      // other parts of such a declaration that are parsed with that scope
+      // entered (a noexcept-specifier) are diagnosed once the function is
+      // complete, by checkThisInStaticMemberFunctionType.
       ThisTy = QualType();
   }
 
