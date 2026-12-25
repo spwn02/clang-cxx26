@@ -2864,10 +2864,20 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
   // whatever its declaration context says: at namespace scope it is declared
   // in the namespace and reports static storage, but it is not an object with
   // static storage duration a constant expression can designate.
-  if (IsGlobal)
+  // The same holds for a temporary that a pattern variable extends: a
+  // reference pattern variable binds to the subject, and the temporary of a
+  // subject that is a prvalue takes the storage duration of the variable that
+  // extends it.
+  if (IsGlobal) {
     if (const auto *Var = dyn_cast_or_null<VarDecl>(BaseVD);
         Var && Info.MatchExprLocalVarDecls.contains(Var))
       IsGlobal = false;
+    else if (const auto *MTE = dyn_cast_or_null<MaterializeTemporaryExpr>(BaseE))
+      if (const auto *Extending =
+              dyn_cast_or_null<VarDecl>(MTE->getExtendingDecl());
+          Extending && Info.MatchExprLocalVarDecls.contains(Extending))
+        IsGlobal = false;
+  }
   bool IsFrameLocal = !IsGlobal && !isTemplateArgument(Kind) &&
                      isConstexprReferenceableFromEvaluatingDecl(Info, Base);
   if (!IsGlobal && !IsFrameLocal) {
@@ -11633,8 +11643,16 @@ public:
       if (EvaluateStmt(InitResult, Info, Init) != ESR_Succeeded)
         return false;
     }
-    if (E->getHoldingVar() && !EvaluateDecl(Info, E->getHoldingVar()))
-      return false;
+    // The variable that holds the subject is created by this evaluation and
+    // ends with the full-expression, like the one a match test creates: at
+    // namespace scope it would otherwise read as a constexpr object of static
+    // storage whose address a constant expression may designate, and at block
+    // scope as a variable of the function that encloses the initialized one.
+    if (const VarDecl *HoldingVar = E->getHoldingVar()) {
+      Info.MatchExprLocalVarDecls.insert(HoldingVar);
+      if (!EvaluateDecl(Info, HoldingVar))
+        return false;
+    }
     if (!E->getHoldingVar() && E->getSubject()->getType()->isVoidType() &&
         !EvaluateIgnoredValue(Info, E->getSubject()))
       return false;
