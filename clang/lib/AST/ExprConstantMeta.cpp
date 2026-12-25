@@ -5443,6 +5443,15 @@ bool substitute(APValue &Result, ASTContext &C, MetaActions &Meta,
   SmallVector<TemplateArgument, 4> ExpandedTArgs;
   expandTemplateArgPacks(TArgs, ExpandedTArgs);
 
+  // A template argument that names something dependent (the class around a
+  // macro invocation in a template, say) has no specialization to form yet:
+  // the expansion waits for instantiation, as it does for a value-dependent
+  // macro argument.
+  if (llvm::any_of(ExpandedTArgs,
+                   [](const TemplateArgument &A) { return A.isDependent(); }))
+    return Diagnoser(Range.getBegin(), diag::metafn_expand_at_instantiation)
+           << Range;
+
   // Lookup cached specialization; if found, return it.
   llvm::FoldingSetNodeID ID;
   {
@@ -9296,6 +9305,14 @@ bool reflect_invoke(APValue &Result, ASTContext &C, MetaActions &Meta,
     }
 
     expandTemplateArgPacks(TArgs, ExplicitTArgs);
+
+    // As for substitute(): a dependent template argument cannot be formed into
+    // a function to call until instantiation.
+    if (llvm::any_of(ExplicitTArgs, [](const TemplateArgument &A) {
+          return A.isDependent();
+        }))
+      return Diagnoser(Range.getBegin(), diag::metafn_expand_at_instantiation)
+             << Range;
   }
 
   SmallVector<Expr *, 4> ArgExprs;

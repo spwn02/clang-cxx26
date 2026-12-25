@@ -520,7 +520,8 @@ public:
       DeclResult Result = S.CheckVarTemplateId(TD, InstantiateLoc,
                                                InstantiateLoc, TAListInfo,
                                                /*SetWrittenArgs=*/false);
-      if (Result.isInvalid())
+      // A dependent specialization is not formed: there is no declaration.
+      if (Result.isInvalid() || !Result.get())
         return nullptr;
       Spec = cast<VarTemplateSpecializationDecl>(Result.get());
 
