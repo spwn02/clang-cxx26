@@ -858,12 +858,25 @@ void Sema::InstantiateContractSpecifier(
   LocalInstantiationScope Scope(*this, true);
 
   SmallVector<ContractStmt *> NewContracts;
-  for (auto *CS : PatternCSD->contracts()) {
-    StmtResult NewStmt = SubstStmt(CS, TemplateArgs);
-    if (NewStmt.isInvalid())
-      IsInvalid = true;
-    else
-      NewContracts.push_back(NewStmt.getAs<ContractStmt>());
+  {
+    // As when the contract specifier is parsed (ParseLexedFunctionContracts),
+    // substitute it in a function scope of its own. PushContractScope records
+    // the contract on the innermost function scope: without one of our own,
+    // a callee whose contract is instantiated from this contract (through a
+    // MarkFunctionReferenced) would find that scope already in a contract,
+    // and a lambda in the contract would be the outermost function scope, which
+    // the capture machinery does not expect (it pairs every function and lambda
+    // declaration context with a function scope).
+    Sema::FunctionScopeRAII PopFunctionScope(*this);
+    PushFunctionScope();
+
+    for (auto *CS : PatternCSD->contracts()) {
+      StmtResult NewStmt = SubstStmt(CS, TemplateArgs);
+      if (NewStmt.isInvalid())
+        IsInvalid = true;
+      else
+        NewContracts.push_back(NewStmt.getAs<ContractStmt>());
+    }
   }
 
   ContractSpecifierDecl *NewCSD = BuildContractSpecifierDecl(
