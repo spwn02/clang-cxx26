@@ -29,6 +29,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/ScopedPrinter.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include <memory>
@@ -226,6 +227,65 @@ int v = $head^nest!($pair[[$a[[al$ap^pha]] $b[[be$bp^ta]]]]);
   auto Target = Table.refsTo(&findDecl(AST, "lib::target"));
   ASSERT_EQ(Target.size(), 1u);
   EXPECT_EQ(offsets(Target[0].Range), offsets(Test, "a"));
+}
+
+TEST(MacroRecords, DisagreementServesNothing) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two records of one expansion name different entities for a token that
+  // the body splices, so the AST resolves it (plain! is the control).
+  // Nothing is served there: no guess from the AST.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int target = 1; struct widget {}; }
+using lib::target;
+__macro both(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::widget);
+  (void)mx::__refers_to(ts[0], @@lib::target);
+  return @@{ \(ts[0]) };
+}
+__macro plain(token_sequence ts) { return @@{ \(ts[0]) }; }
+int k = both!($both[[tar$bothp^get]]);
+int p = plain!(tar$plainp^get);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  auto Loc = sourceLocationInMainFile(SM, Test.point("bothp"));
+  ASSERT_TRUE(static_cast<bool>(Loc));
+  EXPECT_TRUE(AST.getMacroRecordTable().referencesDisagree(*Loc, SM));
+
+  // Without a record the AST resolves the token.
+  auto Control =
+      getHover(AST, Test.point("plainp"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Control);
+  EXPECT_EQ(Control->Name, "target");
+  EXPECT_FALSE(locateSymbolAt(AST, Test.point("plainp"), nullptr).empty());
+  EXPECT_FALSE(findDocumentHighlights(AST, Test.point("plainp")).empty());
+  EXPECT_FALSE(
+      findReferences(AST, Test.point("plainp"), 0, nullptr).References.empty());
+
+  auto HI = getHover(AST, Test.point("bothp"), format::getLLVMStyle(), nullptr);
+  EXPECT_FALSE(HI) << HI->Name;
+  // At the token and right after it.
+  for (Position P : {Test.point("bothp"), Test.range("both").end}) {
+    SCOPED_TRACE(llvm::to_string(P));
+    EXPECT_THAT(locateSymbolAt(AST, P, nullptr), IsEmpty());
+    EXPECT_THAT(findDocumentHighlights(AST, P), IsEmpty());
+    EXPECT_THAT(findReferences(AST, P, 0, nullptr).References, IsEmpty());
+  }
+  // No colour from the records (the first names a class): the token keeps
+  // its AST kind.
+  auto Tokens =
+      getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
+  auto Token = llvm::find_if(Tokens, [&](const HighlightingToken &T) {
+    return T.R == Test.range("both");
+  });
+  ASSERT_NE(Token, Tokens.end());
+  EXPECT_EQ(Token->Kind, HighlightingKind::Variable);
 }
 
 TEST(MacroRecords, UnnamedEntity) {

@@ -44,12 +44,29 @@ std::optional<unsigned> mainFileOffset(SourceLocation Loc,
   return Offset;
 }
 
-/// The declaration that clangd's features take for an entity: a template's
-/// templated declaration, as FindTarget and the index report it.
-const NamedDecl *targetDecl(const NamedDecl *D) {
+/// The declaration that clangd's features take for an entity, as FindTarget
+/// (with its TemplatePattern relation) and the index report it: a template's
+/// templated declaration, and an implicit instantiation's pattern. An
+/// explicit specialization stays itself.
+const NamedDecl *normalizedEntity(const NamedDecl *D) {
   if (const auto *TD = dyn_cast<TemplateDecl>(D))
     if (const NamedDecl *Templated = TD->getTemplatedDecl())
-      return Templated;
+      D = Templated;
+  if (const auto *RD = dyn_cast<CXXRecordDecl>(D)) {
+    if (const CXXRecordDecl *Pattern = RD->getTemplateInstantiationPattern())
+      return Pattern;
+    // A specialization that was never instantiated has no pattern yet: its
+    // primary template's, as FindTarget falls back to.
+    if (RD->getTemplateSpecializationKind() == TSK_Undeclared)
+      if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+        return Spec->getSpecializedTemplate()->getTemplatedDecl();
+  } else if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+    if (const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern())
+      return Pattern;
+  } else if (const auto *VD = dyn_cast<VarDecl>(D)) {
+    if (const VarDecl *Pattern = VD->getTemplateInstantiationPattern())
+      return Pattern;
+  }
   return D;
 }
 
@@ -126,7 +143,7 @@ MacroRecordTable::build(const SourceManager &SM,
     ReferenceGroup &G = Table.References.emplace_back();
     G.Range = {Key.first, Key.second};
     for (const MacroRecordRemark *R : Records) {
-      const NamedDecl *Entity = targetDecl(R->Entity);
+      const NamedDecl *Entity = normalizedEntity(R->Entity);
       if (!G.Entity)
         G.Entity = Entity;
       else if (G.Entity->getCanonicalDecl() != Entity->getCanonicalDecl())
@@ -156,16 +173,43 @@ bool MacroRecordTable::contains(SourceLocation Loc,
 
 std::optional<MacroRecordTable::Reference>
 MacroRecordTable::entity(SourceLocation Loc, const SourceManager &SM) const {
-  const ReferenceGroup *G = innermost(References, Loc, SM);
-  if (!G || G->Disagree)
-    return std::nullopt;
-  return Reference{G->Range, G->Entity, G->RenameThrough};
+  return referenceAt(Loc, SM).Ref;
 }
 
 bool MacroRecordTable::referencesDisagree(SourceLocation Loc,
                                           const SourceManager &SM) const {
-  const ReferenceGroup *G = innermost(References, Loc, SM);
-  return G && G->Disagree;
+  return referenceAt(Loc, SM).Disagree;
+}
+
+MacroRecordTable::ReferenceLookup
+MacroRecordTable::referenceAt(SourceLocation Loc,
+                              const SourceManager &SM) const {
+  ReferenceLookup Result;
+  if (const ReferenceGroup *G = innermost(References, Loc, SM)) {
+    if (G->Disagree)
+      Result.Disagree = true;
+    else
+      Result.Ref = Reference{G->Range, G->Entity, G->RenameThrough};
+  }
+  return Result;
+}
+
+MacroRecordTable::ReferenceLookup
+MacroRecordTable::referenceTouching(SourceLocation Loc,
+                                    const syntax::TokenBuffer &TB) const {
+  const SourceManager &SM = TB.sourceManager();
+  if (!Loc.isFileID() || SM.getFileID(Loc) != SM.getMainFileID())
+    return referenceAt(Loc, SM);
+  llvm::ArrayRef<syntax::Token> Touching =
+      syntax::spelledTokensTouching(Loc, TB);
+  if (Touching.empty())
+    return referenceAt(Loc, SM);
+  for (const syntax::Token &Tok : llvm::reverse(Touching)) {
+    ReferenceLookup Result = referenceAt(Tok.location(), SM);
+    if (Result.Disagree || Result.Ref)
+      return Result;
+  }
+  return {};
 }
 
 llvm::SmallVector<MacroRecordTable::Reference, 4>
@@ -173,7 +217,7 @@ MacroRecordTable::refsTo(const NamedDecl *D) const {
   llvm::SmallVector<Reference, 4> Result;
   if (!D)
     return Result;
-  const Decl *Canonical = targetDecl(D)->getCanonicalDecl();
+  const Decl *Canonical = normalizedEntity(D)->getCanonicalDecl();
   for (const ReferenceGroup &G : References)
     if (!G.Disagree && G.Entity->getCanonicalDecl() == Canonical)
       Result.push_back({G.Range, G.Entity, G.RenameThrough});

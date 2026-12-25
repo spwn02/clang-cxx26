@@ -2612,6 +2612,11 @@ TEST(TokenSequenceNavigation, MacroReferenceDefinition) {
   EXPECT_THAT(
       locateSymbolAt(AST, Code.point("okp"), nullptr),
       ElementsAre(sym("target", Code.range("tdecl"), Code.range("tdecl"))));
+  // Right after the token, as for a C++ name (the token on the left counts
+  // when the one on the right does not resolve).
+  EXPECT_THAT(
+      locateSymbolAt(AST, Code.range("ok").end, nullptr),
+      ElementsAre(sym("target", Code.range("tdecl"), Code.range("tdecl"))));
 }
 
 TEST(TokenSequenceNavigation, MacroReferenceReferences) {
@@ -2644,6 +2649,9 @@ TEST(TokenSequenceNavigation, MacroReferenceHighlights) {
   EXPECT_THAT(findDocumentHighlights(AST, Code.point("decl")),
               UnorderedElementsAre(RangeIs(Code.range("tdecl")),
                                    RangeIs(Code.range("ok"))));
+  EXPECT_THAT(findDocumentHighlights(AST, Code.range("ok").end),
+              UnorderedElementsAre(RangeIs(Code.range("tdecl")),
+                                   RangeIs(Code.range("ok"))));
 }
 
 TEST(TokenSequenceNavigation, MacroReferenceTemplate) {
@@ -2672,6 +2680,52 @@ lib::$use[[box]]<int> u;
                                      rangeIs(Code.range("use")),
                                      rangeIs(Code.range("rec"))));
   }
+}
+
+TEST(TokenSequenceNavigation, MacroReferenceSpecialization) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A record that names an implicit instantiation means its pattern, as
+  // clangd's targets do. An explicit specialization stays itself.
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib {
+template <class T> struct $decl[[b$declp^ox]] {};
+template <> struct $exdecl[[box]]<char> {};
+}
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::box<int>); return @@{ 0 }; }
+__macro ref_char(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::box<char>); return @@{ 0 }; }
+int a = ref!($rec[[b$recp^x]]);
+int c = ref_char!(c$charp^x);
+lib::$use[[b$usep^ox]]<int> u;
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("recp"), nullptr),
+              ElementsAre(sym("box", Code.range("decl"), Code.range("decl"))));
+  for (llvm::StringRef Point : {"declp", "usep", "recp"}) {
+    SCOPED_TRACE(Point);
+    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr).References,
+                UnorderedElementsAre(rangeIs(Code.range("decl")),
+                                     rangeIs(Code.range("use")),
+                                     rangeIs(Code.range("rec"))));
+  }
+  auto RangeIs = [](const Range &R) {
+    return ::testing::Field(&DocumentHighlight::range, R);
+  };
+  for (llvm::StringRef Point : {"usep", "recp"}) {
+    SCOPED_TRACE(Point);
+    EXPECT_THAT(findDocumentHighlights(AST, Code.point(Point)),
+                UnorderedElementsAre(RangeIs(Code.range("decl")),
+                                     RangeIs(Code.range("use")),
+                                     RangeIs(Code.range("rec"))));
+  }
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("charp"), nullptr),
+              ElementsAre(sym("box<char>", Code.range("exdecl"),
+                              Code.range("exdecl"))));
 }
 
 TEST(DoExpressionNavigation, GoToTypeOfDoReturn) {

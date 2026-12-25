@@ -53,9 +53,17 @@ public:
   struct Reference {
     Extent Range;
     /// The entity as clangd's features target it: for a template, its
-    /// templated declaration.
+    /// templated declaration; for an implicit instantiation, its pattern.
     const NamedDecl *Entity;
     bool RenameThrough;
+  };
+  /// What the reference records say at a location.
+  struct ReferenceLookup {
+    /// The expansions recording the innermost extent name different
+    /// entities: the location means nothing that clangd can tell.
+    bool Disagree = false;
+    /// The reference, when the records of the innermost extent agree.
+    std::optional<Reference> Ref;
   };
 
   static MacroRecordTable build(const SourceManager &SM,
@@ -68,8 +76,17 @@ public:
                                   const SourceManager &SM) const;
   /// True when reference records at Loc disagree on the entity.
   bool referencesDisagree(SourceLocation Loc, const SourceManager &SM) const;
+  /// The innermost reference extent covering Loc.
+  ReferenceLookup referenceAt(SourceLocation Loc,
+                              const SourceManager &SM) const;
+  /// The reference at a cursor, tried as SelectionTree::createEach tries it:
+  /// the spelled token on its right, then the one on its left (a cursor right
+  /// after a token). The first of them that a reference extent covers
+  /// decides. With no token touching the cursor, Loc itself.
+  ReferenceLookup referenceTouching(SourceLocation Loc,
+                                    const syntax::TokenBuffer &TB) const;
   /// Every agreeing reference whose canonical entity is D's canonical decl
-  /// (a template's templated declaration for a template).
+  /// (normalised as Reference::Entity is).
   llvm::SmallVector<Reference, 4> refsTo(const NamedDecl *D) const;
   /// Every agreeing reference, by extent.
   std::vector<Reference> references() const;

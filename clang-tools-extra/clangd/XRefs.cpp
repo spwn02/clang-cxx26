@@ -170,11 +170,12 @@ getDeclAtPositionWithRelations(ParsedAST &AST, SourceLocation Pos,
   std::vector<std::pair<const NamedDecl *, DeclRelationSet>> Result;
   // A macro reference record says what the token means. When the expansions
   // disagree on it, nothing does: the AST would only guess.
-  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
-  if (MacroRecords.referencesDisagree(Pos, AST.getSourceManager()))
+  const MacroRecordTable::ReferenceLookup Record =
+      AST.getMacroRecordTable().referenceTouching(Pos, AST.getTokens());
+  if (Record.Disagree)
     return Result;
-  if (auto Ref = MacroRecords.entity(Pos, AST.getSourceManager())) {
-    Result.emplace_back(Ref->Entity, DeclRelationSet());
+  if (Record.Ref) {
+    Result.emplace_back(Record.Ref->Entity, DeclRelationSet());
     return Result;
   }
   if (AST.getQuoteTokenTable().contains(Pos, AST.getSourceManager())) {
@@ -591,6 +592,32 @@ bool isDependentName(ASTNodeKind NodeKind) {
              ASTNodeKind::getFromNodeKind<DependentScopeDeclRefExpr>());
 }
 
+// The symbol Target names, at its preferred declaration and its definition.
+// A declaration written by a quote token is located at that token (DeclaredAt)
+// for both.
+std::optional<LocatedSymbol>
+locatedSymbolFor(const NamedDecl *Target, ParsedAST &AST,
+                 llvm::StringRef MainFilePath,
+                 std::optional<SourceLocation> DeclaredAt = std::nullopt) {
+  const SourceManager &SM = AST.getSourceManager();
+  const NamedDecl *D = getPreferredDecl(Target);
+  auto Loc = makeLocation(AST.getASTContext(),
+                          DeclaredAt ? *DeclaredAt : nameLocation(*D, SM),
+                          MainFilePath);
+  if (!Loc)
+    return std::nullopt;
+  LocatedSymbol Symbol;
+  Symbol.Name = printName(AST.getASTContext(), *D);
+  Symbol.PreferredDeclaration = *Loc;
+  Symbol.ID = getSymbolID(D);
+  if (DeclaredAt)
+    Symbol.Definition = *Loc;
+  else if (const NamedDecl *Def = getDefinition(D))
+    Symbol.Definition =
+        makeLocation(AST.getASTContext(), nameLocation(*Def, SM), MainFilePath);
+  return Symbol;
+}
+
 } // namespace
 
 std::vector<LocatedSymbol> locateSymbolTextually(const SpelledWord &Word,
@@ -811,23 +838,14 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
 
   // A macro reference record says what the token means. When the expansions
   // disagree on it, nothing does: the AST and the fallbacks would only guess.
-  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
-  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+  const MacroRecordTable::ReferenceLookup Record =
+      AST.getMacroRecordTable().referenceTouching(*CurLoc, AST.getTokens());
+  if (Record.Disagree)
     return {};
-  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
-    const NamedDecl *D = getPreferredDecl(Ref->Entity);
-    auto Loc =
-        makeLocation(AST.getASTContext(), nameLocation(*D, SM), MainFilePath);
-    if (!Loc)
-      return {};
-    LocatedSymbol Symbol;
-    Symbol.Name = printName(AST.getASTContext(), *D);
-    Symbol.PreferredDeclaration = *Loc;
-    Symbol.ID = getSymbolID(D);
-    if (const NamedDecl *Def = getDefinition(D))
-      Symbol.Definition = makeLocation(AST.getASTContext(),
-                                       nameLocation(*Def, SM), MainFilePath);
-    return {std::move(Symbol)};
+  if (Record.Ref) {
+    if (auto Symbol = locatedSymbolFor(Record.Ref->Entity, AST, MainFilePath))
+      return {std::move(*Symbol)};
+    return {};
   }
 
   const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
@@ -837,25 +855,12 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
       return {};
     std::vector<LocatedSymbol> Results;
     for (const auto &Target : Resolution->Targets) {
-      const NamedDecl *D = getPreferredDecl(Target.Decl);
-      auto Loc = makeLocation(
-          AST.getASTContext(),
-          Target.Role == QuoteTokenRole::Declaration
-              ? QuoteTokens.tokenLocation(*CurLoc, SM)
-              : nameLocation(*D, SM),
-          MainFilePath);
-      if (!Loc)
-        continue;
-      LocatedSymbol Symbol;
-      Symbol.Name = printName(AST.getASTContext(), *D);
-      Symbol.PreferredDeclaration = *Loc;
-      Symbol.ID = getSymbolID(D);
+      std::optional<SourceLocation> DeclaredAt;
       if (Target.Role == QuoteTokenRole::Declaration)
-        Symbol.Definition = *Loc;
-      else if (const NamedDecl *Def = getDefinition(D))
-        Symbol.Definition = makeLocation(AST.getASTContext(),
-                                         nameLocation(*Def, SM), MainFilePath);
-      Results.push_back(std::move(Symbol));
+        DeclaredAt = QuoteTokens.tokenLocation(*CurLoc, SM);
+      if (auto Symbol =
+              locatedSymbolFor(Target.Decl, AST, MainFilePath, DeclaredAt))
+        Results.push_back(std::move(*Symbol));
     }
     return Results;
   }
@@ -867,21 +872,9 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
   if (TokensTouchingCursor.empty()) {
     if (auto Link = findDocCommentLinkAt(AST, Pos)) {
       std::vector<LocatedSymbol> Results;
-      for (const NamedDecl *Target : Link->Decls) {
-        const NamedDecl *D = getPreferredDecl(Target);
-        auto Loc = makeLocation(AST.getASTContext(), nameLocation(*D, SM),
-                                MainFilePath);
-        if (!Loc)
-          continue;
-        LocatedSymbol Symbol;
-        Symbol.Name = printName(AST.getASTContext(), *D);
-        Symbol.PreferredDeclaration = *Loc;
-        Symbol.ID = getSymbolID(D);
-        if (const NamedDecl *Def = getDefinition(D))
-          Symbol.Definition = makeLocation(
-              AST.getASTContext(), nameLocation(*Def, SM), MainFilePath);
-        Results.push_back(std::move(Symbol));
-      }
+      for (const NamedDecl *Target : Link->Decls)
+        if (auto Symbol = locatedSymbolFor(Target, AST, MainFilePath))
+          Results.push_back(std::move(*Symbol));
       if (!Results.empty())
         return Results;
     }
@@ -1516,10 +1509,12 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
   };
   // A macro reference record says what the token means. When the expansions
   // disagree on it, nothing does: the AST would only guess.
-  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+  const MacroRecordTable::ReferenceLookup Record =
+      MacroRecords.referenceTouching(*CurLoc, AST.getTokens());
+  if (Record.Disagree)
     return Result;
-  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
-    const NamedDecl *Targets[] = {Ref->Entity};
+  if (Record.Ref) {
+    const NamedDecl *Targets[] = {Record.Ref->Entity};
     for (const auto &R : findRefs(Targets, AST, /*PerToken=*/true))
       Result.push_back(toHighlight(R, SM));
     AddRecordHighlights(Targets);

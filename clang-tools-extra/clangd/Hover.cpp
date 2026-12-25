@@ -1287,14 +1287,16 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
   }
 
   // A macro reference record says what the token means. When the expansions
-  // disagree on it, nothing does: the AST would only guess.
-  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
-  if (MacroRecords.referencesDisagree(*CurLoc, SM))
+  // disagree on it, nothing does: the AST would only guess. (Hover is biased
+  // to the right, so only the record at the cursor counts.)
+  const MacroRecordTable::ReferenceLookup Record =
+      AST.getMacroRecordTable().referenceAt(*CurLoc, SM);
+  if (Record.Disagree)
     return std::nullopt;
-  if (auto Ref = MacroRecords.entity(*CurLoc, SM)) {
+  if (Record.Ref) {
     HoverCountMetric.record(1, "macro-reference");
-    HoverInfo HI = getHoverContents(Ref->Entity, PP, Index, TB);
-    HI.SymRange = extentRange(Ref->Range, SM);
+    HoverInfo HI = getHoverContents(Record.Ref->Entity, PP, Index, TB);
+    HI.SymRange = extentRange(Record.Ref->Range, SM);
     return HI;
   }
 
