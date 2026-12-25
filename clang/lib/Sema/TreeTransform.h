@@ -20392,9 +20392,22 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   }
 
   QualType RetTy;
-  if (E->getType()->isDependentType())
-    RetTy = E->getOrigResultType().getType();
-  else if (E->isLValue())
+  if (E->getType()->isDependentType()) {
+    // The result type was dependent in the template. Take it as written, and
+    // substitute into it when it names a template parameter (`-> T`): the
+    // handlers below are converted to this type, and a rebuilt node must not
+    // keep the dependent one. A placeholder (`auto`, `decltype(auto)`) is not
+    // dependent and is deduced again from the handlers.
+    TypeLoc OrigResultType = E->getOrigResultType();
+    RetTy = OrigResultType.getType();
+    if (RetTy->isInstantiationDependentType()) {
+      TypeLocBuilder TLB;
+      TLB.reserve(OrigResultType.getFullDataSize());
+      RetTy = getDerived().TransformType(TLB, OrigResultType);
+      if (RetTy.isNull())
+        return ExprError();
+    }
+  } else if (E->isLValue())
     RetTy = getSema().Context.getLValueReferenceType(E->getType());
   else if (E->isXValue())
     RetTy = getSema().Context.getRValueReferenceType(E->getType());
