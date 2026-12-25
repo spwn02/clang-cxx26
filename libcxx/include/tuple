@@ -1732,7 +1732,7 @@ template <class _Fn, class _Tuple>
 using __apply_result_t _LIBCPP_NODEBUG = decltype(std::__apply_tuple_impl(
     std::declval<_Fn>(),
     std::declval<_Tuple>(),
-    make_index_sequence<tuple_size_v<remove_reference_t<_Tuple>>>()));
+    make_index_sequence<tuple_size<remove_reference_t<_Tuple>>::value>()));
 
 template <class _Fn, class _Tuple, class = void>
 struct __apply_result {};
