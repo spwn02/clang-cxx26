@@ -17918,6 +17918,35 @@ ExprResult Sema::FixOverloadedFunctionReference(Expr *E, DeclAccessPair Found,
         ParenExpr(PE->getLParen(), PE->getRParen(), SubExpr.get());
   }
 
+  // A resolved macro invocation stands for its expansion: the expansion of one
+  // that names an overload set is what is fixed. The invocation is rebuilt
+  // around the fixed expansion, as a transformation rebuilds it, so that tools
+  // still see the macro that was invoked.
+  if (auto *MI = dyn_cast<CXXMacroInvocationExpr>(E)) {
+    if (Expr *Expansion = MI->getExpansion()) {
+      ExprResult Fixed = FixOverloadedFunctionReference(Expansion, Found, Fn);
+      if (Fixed.isInvalid())
+        return ExprError();
+      if (Fixed.get() == Expansion)
+        return MI;
+
+      CXXMacroInvocationExpr *New;
+      if (MI->isMemberInvocation()) {
+        New = CXXMacroInvocationExpr::CreateMember(
+            Context, MI->getBase(), MI->isArrow(), MI->getOperatorLoc(),
+            MI->getMemberNameInfo(), MI->getArgs(), MI->getExclaimLoc(),
+            MI->getLParenLoc(), MI->getRParenLoc());
+        New->setCallee(MI->getCallee());
+      } else {
+        New = CXXMacroInvocationExpr::Create(
+            Context, MI->getCallee(), MI->getArgs(), MI->getExclaimLoc(),
+            MI->getLParenLoc(), MI->getRParenLoc());
+      }
+      New->setExpansion(Fixed.get());
+      return New;
+    }
+  }
+
   if (ImplicitCastExpr *ICE = dyn_cast<ImplicitCastExpr>(E)) {
     ExprResult SubExpr =
         FixOverloadedFunctionReference(ICE->getSubExpr(), Found, Fn);
