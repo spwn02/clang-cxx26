@@ -983,6 +983,18 @@ public:
   TransformCaseConditionChain(Expr *Condition, Stmt *Handler, Expr *Increment,
                               bool SelectConstexprHandler = false);
 
+  /// Whether the statement a case condition is transformed with is transformed
+  /// again, once the context it is built in is instantiated (the body of a
+  /// generic lambda, a function template that is not instantiated yet, the
+  /// pattern of an expansion statement). Such a case condition is built in the
+  /// form the parser gives it in a dependent context: the condition is not
+  /// attached to the instantiations of the pattern, and the handler stays the
+  /// body of the statement, for the transformation that has the subject and
+  /// the values to select the candidates and the handler.
+  bool caseConditionsStayUnattached() const {
+    return getSema().CurContext->isDependentContext();
+  }
+
 #define GEN_CLANG_CLAUSE_CLASS
 #define CLAUSE_CLASS(Enum, Str, Class)                                         \
   LLVM_ATTRIBUTE_NOINLINE                                                      \
@@ -4481,10 +4493,22 @@ public:
         AssociatedDecl, NTTP, Loc, Arg, PackIndex, Final);
   }
 
+  /// Makes the names that an or-pattern declares, which the code that follows
+  /// the pattern refers to through the or-pattern's own interface declarations,
+  /// refer to the declarations of the pattern that was transformed.
+  ///
+  /// A pattern that is transformed for a candidate selects one alternative:
+  /// the code that follows the pattern then refers to the declarations of that
+  /// alternative. A pattern that is kept for a later transformation
+  /// (\p KeepInterface) has not selected an alternative yet, the later
+  /// transformation starts from the interface declarations of the or-pattern it
+  /// is given, so the code that follows has to refer to the interface
+  /// declarations of the transformed or-pattern.
   void
   RemapSelectedOrPatternBindings(MatchPattern *Source,
                                  MatchPattern *Transformed,
-                                 const Sema::MatchPatternState &PatternState) {
+                                 const Sema::MatchPatternState &PatternState,
+                                 bool KeepInterface = false) {
     auto CollectSourceBindings = [&](MatchPattern *Pattern,
                                      SmallVectorImpl<ValueDecl *> &Bindings,
                                      auto &Recurse) -> void {
@@ -4545,10 +4569,14 @@ public:
     CollectSourceBindings(Source, SourceBindings, CollectSourceBindings);
     if (SourceBindings.empty())
       return;
-    CollectSelectedBindings(Transformed, SelectedBindings,
-                            CollectSelectedBindings);
+    if (KeepInterface)
+      CollectSourceBindings(Transformed, SelectedBindings,
+                            CollectSourceBindings);
+    else
+      CollectSelectedBindings(Transformed, SelectedBindings,
+                              CollectSelectedBindings);
     for (ValueDecl *SourceBinding : SourceBindings) {
-      if (SourceBinding->isParameterPack()) {
+      if (SourceBinding->isParameterPack() && !KeepInterface) {
         SmallVector<ValueDecl *, 4> Elements;
         for (ValueDecl *SelectedBinding : SelectedBindings)
           if (SelectedBinding->getDeclName() == SourceBinding->getDeclName())
@@ -9051,9 +9079,15 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
   if (Init.isInvalid())
     return StmtError();
 
-  if (MatchTestExpr::containsCaseCondition(S->getCond()) &&
-      (S->getCond()->isInstantiationDependent() ||
-       MatchTestExpr::findCaseConditionRequiringInstantiation(S->getCond()))) {
+  // A case condition is transformed together with its handler: the chain
+  // builds the instantiations of the condition, the way the parser does (see
+  // Parser::PrepareCaseCondition), or keeps the condition unattached when the
+  // statement is transformed again later. Transforming the condition alone
+  // would leave the handler out of the instantiations, that declare the
+  // variables of the pattern when the handler is emitted.
+  if (MatchTestExpr::containsCaseCondition(S->getCond())) {
+    assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getThen()) &&
+           "transforming an if statement whose case condition was expanded");
     CaseConditionTransformResult Transformed =
         getDerived().TransformCaseConditionChain(S->getCond(), S->getThen(),
                                                  nullptr, S->isConstexpr());
@@ -9072,7 +9106,10 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
       Then = new (getSema().Context)
           CompoundStmt(S->getThen()->getBeginLoc(), S->getThen()->getEndLoc());
     StmtResult Else;
-    if (S->getElse() && S->isConstexpr() && Transformed.Handler) {
+    // A constexpr condition that selected its handler discards the else
+    // branch; one in a context that is transformed again selected nothing.
+    if (S->getElse() && S->isConstexpr() && Transformed.Handler &&
+        !getDerived().caseConditionsStayUnattached()) {
       Else = new (getSema().Context)
           CompoundStmt(S->getElse()->getBeginLoc(), S->getElse()->getEndLoc());
     } else {
@@ -9085,8 +9122,6 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
         S->getRParenLoc(), Init.get(), Then, S->getElseLoc(), Else.get());
   }
 
-  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getThen()) &&
-         "transforming an if statement whose case condition was expanded");
   Sema::ConditionResult Cond;
   if (!S->isConsteval()) {
     // Transform the condition
@@ -9189,9 +9224,9 @@ TreeTransform<Derived>::TransformSwitchStmt(SwitchStmt *S) {
 template<typename Derived>
 StmtResult
 TreeTransform<Derived>::TransformWhileStmt(WhileStmt *S) {
-  if (MatchTestExpr::containsCaseCondition(S->getCond()) &&
-      (S->getCond()->isInstantiationDependent() ||
-       MatchTestExpr::findCaseConditionRequiringInstantiation(S->getCond()))) {
+  if (MatchTestExpr::containsCaseCondition(S->getCond())) {
+    assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
+           "transforming a while statement whose case condition was expanded");
     CaseConditionTransformResult Transformed =
         getDerived().TransformCaseConditionChain(S->getCond(), S->getBody(),
                                                  nullptr);
@@ -9213,8 +9248,6 @@ TreeTransform<Derived>::TransformWhileStmt(WhileStmt *S) {
                                          Cond, S->getRParenLoc(), Body);
   }
 
-  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
-         "transforming a while statement whose case condition was expanded");
   // Transform the condition
   Sema::ConditionResult Cond = getDerived().TransformCondition(
       S->getWhileLoc(), S->getConditionVariable(), S->getCond(),
@@ -9286,9 +9319,9 @@ TreeTransform<Derived>::TransformForStmt(ForStmt *S) {
     getSema().OpenMP().ActOnOpenMPLoopInitialization(S->getForLoc(),
                                                      Init.get());
 
-  if (MatchTestExpr::containsCaseCondition(S->getCond()) &&
-      (S->getCond()->isInstantiationDependent() ||
-       MatchTestExpr::findCaseConditionRequiringInstantiation(S->getCond()))) {
+  if (MatchTestExpr::containsCaseCondition(S->getCond())) {
+    assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
+           "transforming a for statement whose case condition was expanded");
     CaseConditionTransformResult Transformed =
         getDerived().TransformCaseConditionChain(S->getCond(), S->getBody(),
                                                  S->getInc());
@@ -9319,8 +9352,6 @@ TreeTransform<Derived>::TransformForStmt(ForStmt *S) {
                                        Body);
   }
 
-  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
-         "transforming a for statement whose case condition was expanded");
   // Transform the condition
   Sema::ConditionResult Cond = getDerived().TransformCondition(
       S->getForLoc(), S->getConditionVariable(), S->getCond(),
@@ -20102,6 +20133,10 @@ auto TreeTransform<Derived>::TransformCaseConditionChain(
     Elements.push_back({Current, AndLoc});
   };
   Collect(Condition, {}, Collect);
+  // Nothing is selected before the values are known: a constexpr condition in a
+  // context that is transformed again keeps its handler.
+  if (getDerived().caseConditionsStayUnattached())
+    SelectConstexprHandler = false;
   return getDerived().TransformCaseConditionChain(Elements, Handler, Increment,
                                                   SelectConstexprHandler);
 }
@@ -20239,6 +20274,23 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   bool PatternHasAlternativeChoice =
       Sema::MatchAlternativeSelectionPlan::isRequired(E->getPattern());
 
+  // A case condition that is transformed again later (a subject that is still
+  // dependent after this transformation, or a context that is instantiated
+  // later: the body of a generic lambda, the pattern of an expansion statement)
+  // is built in the form the parser gives it in a dependent context: an
+  // unattached condition, one pattern, whose handler stays the body of the
+  // statement. The later transformation starts from that handler, not from the
+  // instantiations of the condition, and selects the candidates itself.
+  bool KeepUnattached =
+      SelectedHandler && Handler && !SelectConstexprHandler &&
+      isa<CaseConditionExpr>(E) &&
+      (LHS.get()->isTypeDependent() ||
+       getDerived().caseConditionsStayUnattached());
+  // The alternatives of the pattern are not chosen, like the parser checks the
+  // pattern of a condition: the declarations of the pattern keep the types
+  // they were written with, for the transformation that has the subject.
+  ProjectionCache.DeferAlternativeChoices = KeepUnattached;
+
   while (true) {
     SelectionPlan.beginCandidate(ProjectionCache, PatternHasAlternativeChoice);
     size_t SavedProjectionCount = ProjectionCache.Entries.size();
@@ -20277,7 +20329,7 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
       ProjectionCache.Entries.resize(SavedProjectionCount);
     } else {
       getDerived().RemapSelectedOrPatternBindings(
-          E->getPattern(), TransformedPattern, PatternState);
+          E->getPattern(), TransformedPattern, PatternState, KeepUnattached);
       HasViableCandidate = true;
       Sema::MatchPatternSemanticAnalysis Semantic =
           getSema().AnalyzeMatchPatternSemantics(TransformedPattern,
@@ -20358,7 +20410,9 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
            TransformedContinuation.Increment});
     }
 
-    if (!SelectionPlan.advance(ProjectionCache))
+    // The candidates are the business of the later transformation: the
+    // deferred alternatives are not enumerated here.
+    if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
       break;
   }
 
@@ -20370,23 +20424,18 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     return ExprError();
   }
 
-  // A subject that is still dependent after this transformation (a case
-  // condition in a generic lambda of a template, or in an expansion statement
-  // of a template) is transformed again once its type is known, and that
-  // transformation starts from the handler of the statement, not from the
-  // instantiations of the condition. Keep the condition in the form the parser
-  // builds in a dependent context, an unattached condition whose handler stays
-  // the body of the statement, or the second transformation would find the
-  // body gone.
-  if (SelectedHandler && !SelectConstexprHandler &&
-      isa<CaseConditionExpr>(E) && LHS.get()->isTypeDependent() &&
-      Instantiations.size() == 1 && Instantiations.front().Handler) {
+  // The condition that is transformed again later is kept in the form the
+  // parser builds in a dependent context (see KeepUnattached), or the later
+  // transformation would find the handler gone.
+  if (KeepUnattached && Instantiations.size() == 1 &&
+      Instantiations.front().Handler) {
     const MatchTestInstantiation &Only = Instantiations.front();
     ExprResult Condition = getSema().ActOnCaseConditionExpr(
         HoldingVar, LHS.get(), E->getMatchLoc(), Only.Pattern,
         Only.PatternInstantiation, Only.PatternIsIrrefutable,
-        /*NeedsCaseInstantiation=*/true, /*Instantiations=*/{},
-        /*HasSemanticInstantiations=*/false);
+        /*NeedsCaseInstantiation=*/LHS.get()->isTypeDependent() ||
+            ProjectionCache.HasDeferredAlternativeChoices,
+        /*Instantiations=*/{}, /*HasSemanticInstantiations=*/false);
     if (Condition.isInvalid())
       return ExprError();
     if (Only.Condition) {
@@ -20400,6 +20449,19 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     if (SelectedIncrement)
       *SelectedIncrement = Only.Increment;
     return Condition;
+  }
+
+  // A condition with one candidate that the parser would not expand keeps its
+  // handler as the body of the statement, the way the parser attaches it
+  // (AttachMatchTestCondition), and a statement that is transformed again
+  // starts from that handler.
+  if (SelectedHandler && Handler && !SelectConstexprHandler &&
+      isa<CaseConditionExpr>(E) && !PatternHasAlternativeChoice &&
+      Instantiations.size() == 1 && Instantiations.front().Handler &&
+      !LHS.get()->isTypeDependent()) {
+    *SelectedHandler = Instantiations.front().Handler;
+    if (SelectedIncrement)
+      *SelectedIncrement = Instantiations.front().Increment;
   }
 
   const MatchTestInstantiation &Representative = Instantiations.front();

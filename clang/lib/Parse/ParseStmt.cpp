@@ -2483,6 +2483,13 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
           }
         }
 
+        // The hidden variable that holds the element is only built in the first
+        // part of the heading above: a pattern after an init-statement
+        // (`for (int i = 0; case auto t : r)`) finds the range here.
+        if (ForRangeInfo.Pattern && !ForRangeInfo.LoopVar.get())
+          ForRangeInfo.LoopVar = Actions.BuildMatchForRangeLoopVar(
+              getCurScope(), ForRangeInfo.PatternCaseLoc);
+
         if (SecondPart.isInvalid()) {
           ExprResult CondExpr = Actions.CreateRecoveryExpr(
               SecondPartStart,
