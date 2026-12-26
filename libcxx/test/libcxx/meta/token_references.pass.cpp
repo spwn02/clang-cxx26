@@ -37,4 +37,16 @@ __macro kinds(token_sequence ts) {
 
 static_assert(kinds!(first second) == 0b0001'1111u);
 
+// mx::__note(info, message) returns false, placing nothing, for a reflection
+// without a declaration.
+__macro note_kinds(token_sequence) {
+  unsigned results = 0;
+  results |= unsigned(mx::__note(^^int, "x")) << 0;
+  results |= unsigned(mx::__note(std::meta::reflect_constant(3), "x")) << 1;
+  results |= unsigned(mx::__note(^^::, "x")) << 2;
+  return ^^{ \(std::meta::reflect_constant(results)) };
+}
+
+static_assert(note_kinds!(first) == 0u);
+
 int main() {}

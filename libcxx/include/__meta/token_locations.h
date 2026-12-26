@@ -259,6 +259,13 @@ consteval bool __note(token __begin, token __end, string_view __message,
                         __fix.__last, __fix.__replacement.size(),
                         __fix.__replacement.data());
 }
+// A note at the declaration __entity designates. Returns false, recording
+// nothing, when the reflection has no declaration.
+consteval bool __note(info __entity, string_view __message) {
+  return __metafunction(__detail::__metafn_macro_located_note, __entity,
+                        __message.size(), __message.data(), 0u, token{},
+                        token{}, 0, nullptr);
+}
 
 // Fork extension: query the source coordinates carried by an individual
 // P4380 token. The reserved __x namespace and __-prefixed names keep this

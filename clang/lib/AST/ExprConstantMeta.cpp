@@ -2941,6 +2941,30 @@ static bool macro_located_diagnostic(APValue &Result, ASTContext &C,
                                      ArrayRef<Expr *> Args, diag::kind DiagID) {
   assert(ResultTy->isBooleanType());
 
+  // A note at a declaration (K8): the first argument is a reflection. Only
+  // the note ID takes this form; the location is the declaration's name.
+  if (Args[0]->getType()->isReflectionType()) {
+    APValue Entity;
+    if (!Evaluator(Entity, Args[0], true) || !Entity.isReflection())
+      return true;
+    std::string Message;
+    bool Exceeded = false;
+    if (!readStringArguments(C, Evaluator, Range, Args[1], Args[2], Message,
+                             4096, &Exceeded)) {
+      Diagnoser(Args[1]->getExprLoc(), diag::err_macro_located_error)
+          << "macro diagnostic message argument is not a constant string";
+      return true;
+    }
+    if (Exceeded)
+      Message.resize(utf8PrefixLength(Message, 4096));
+    const NamedDecl *ND = getReflectedNamedDecl(Entity);
+    if (!ND)
+      return SetAndSucceed(Result, makeBool(C, false));
+    PartialDiagnostic &PD = Diagnoser(ND->getLocation(), DiagID);
+    PD << StringRef(Message);
+    return SetAndSucceed(Result, makeBool(C, true));
+  }
+
   const bool IsRange = Args.size() >= 3 &&
                        Args[1]->getType()->isMetaTokenType();
   const unsigned MessageIndex = IsRange ? 2 : 1;
