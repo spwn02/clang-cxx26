@@ -3761,6 +3761,18 @@ public:
                                                  SourceLocation TypeNameLoc,
                                                  SourceLocation ColonColonLoc);
 
+  /// The parser has seen a scope written in front of an already-annotated type
+  /// that carries no source information (e.g. a type reflection interpolated
+  /// into an injected token sequence: `ns::\(T)`). The scope has nothing to
+  /// qualify, so it is looked up like the name of the type written after it:
+  /// the type must be named by a plain identifier that names, in the scope,
+  /// the same type. A scope that does not hold up is diagnosed; the parser
+  /// goes on with the type alone either way.
+  ///
+  /// \returns true if the scope was diagnosed.
+  bool DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
+                                      SourceLocation TypeNameLoc);
+
   /// IsInvalidUnlessNestedName - This method is used for error recovery
   /// purposes to determine whether the specified identifier is only valid as
   /// a nested name specifier, for example a namespace name.  It is

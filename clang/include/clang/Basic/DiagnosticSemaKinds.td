@@ -14410,4 +14410,16 @@ def err_alternative_index_out_of_range : Error<
 def err_open_alternative_operation_result : Error<
   "invalid open alternative protocol for type %0; '%1' must return a "
   "contextually Boolean-testable and dereferenceable object">;
+
+// A scope written in front of a type that a macro splices in, as in
+// `ns::\(type_of(v))`, is looked up like the name of the type written after it.
+// A name that is not found uses err_typename_nested_not_found.
+def err_spliced_type_scope_not_a_name : Error<
+  "the spliced type %0 cannot follow a scope: it is not a plain type name "
+  "that can be looked up in %1">;
+def err_spliced_type_scope_other_type : Error<
+  "%0 in %1 denotes the type %2, not the spliced type %3">;
+def err_spliced_type_scope_dependent : Error<
+  "the spliced type %0 cannot follow a scope that depends on a template "
+  "parameter">;
 } // end of sema component.

@@ -146,6 +146,19 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
 
   bool HasScopeSpecifier = false;
 
+  // The current token is an already-annotated type followed by '::': make it
+  // the nested-name-specifier SS, which must be empty, or an invalid one.
+  auto StartScopeFromTypeAnnotation = [&](bool Invalid = false) {
+    TypeResult T = getTypeAnnotation(Tok);
+    SourceLocation TypeNameLoc = Tok.getLocation();
+    ConsumeAnnotationToken();
+    SourceLocation CCLoc = ConsumeToken();
+    if (Invalid || T.isInvalid() ||
+        Actions.ActOnCXXNestedNameSpecifierTypeAnnotation(SS, T.get(),
+                                                          TypeNameLoc, CCLoc))
+      SS.SetInvalid(SourceRange(TypeNameLoc, CCLoc));
+  };
+
   // [temp.names]p3 (CWG343, CWG1812): in a type-only context, a '<' after the terminal name
   // of a typename-specifier starts a template-argument-list even if 'template' is missing.
   // The 'template' keyword is still required if that template-id turns out to be a
@@ -301,15 +314,7 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
     // An already-annotated type followed by '::' -- e.g. a type reflection
     // interpolated into an injected token sequence -- begins a
     // nested-name-specifier.
-    TypeResult T = getTypeAnnotation(Tok);
-    SourceLocation TypeNameLoc = Tok.getLocation();
-    ConsumeAnnotationToken();
-    SourceLocation CCLoc = ConsumeToken();
-    if (T.isInvalid() ||
-        Actions.ActOnCXXNestedNameSpecifierTypeAnnotation(SS, T.get(),
-                                                          TypeNameLoc, CCLoc))
-      SS.SetInvalid(SourceRange(TypeNameLoc, CCLoc));
-
+    StartScopeFromTypeAnnotation();
     HasScopeSpecifier = true;
   } else if (!HasScopeSpecifier && Tok.is(tok::identifier) &&
            GetLookAheadToken(1).is(tok::ellipsis) &&
@@ -395,6 +400,38 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
       // To implement this, we clear out the object type as soon as we've
       // seen a leading '::' or part of a nested-name-specifier.
       ObjectType = nullptr;
+
+      // A scope written in front of an already-annotated type that came
+      // without source information -- e.g. a type reflection interpolated into
+      // an injected token sequence, as in `ns::\(T)` -- has nothing to
+      // qualify. The name of the type is looked up in the scope; then the
+      // parser goes on with the type alone, as for `\(T)`, whatever the
+      // outcome, so the scope is neither dropped silently nor diagnosed twice
+      // if the tokens are parsed again: the annotation replaces the scope in
+      // the cached tokens.
+      if (Tok.is(tok::annot_typename) && SS.isNotEmpty()) {
+        TypeResult Annotation = getTypeAnnotation(Tok);
+        TypeSourceInfo *TSI = nullptr;
+        QualType T;
+        if (Annotation.isUsable())
+          T = Actions.GetTypeFromParser(Annotation.get(), &TSI);
+        if (!T.isNull() && !TSI) {
+          bool Diagnosed = Actions.DiagnoseScopeBeforeSplicedType(
+              SS, T, Tok.getLocation());
+          Tok.setLocation(SS.getBeginLoc());
+          PP.AnnotateCachedTokens(Tok);
+          SS.clear();
+          HasScopeSpecifier = false;
+          if (!NextToken().is(tok::coloncolon))
+            break;
+          // `ns::\(T)::`: the type begins the nested-name-specifier, unless
+          // the scope was diagnosed: names are not looked up in the type then,
+          // as in any other invalid scope.
+          StartScopeFromTypeAnnotation(Diagnosed);
+          HasScopeSpecifier = true;
+          continue;
+        }
+      }
     }
 
     // nested-name-specifier:

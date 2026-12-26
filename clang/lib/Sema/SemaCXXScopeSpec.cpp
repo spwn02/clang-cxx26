@@ -977,6 +977,89 @@ bool Sema::ActOnCXXNestedNameSpecifierTypeAnnotation(
   return false;
 }
 
+/// The identifier by which a spliced type is looked up in a scope, or null if
+/// the type is not named by a plain identifier: a builtin, a pointer, a
+/// function type, a template specialization, an unnamed class.
+static const IdentifierInfo *getSplicedTypeLookupName(QualType T) {
+  const Type *Ty = T.getTypePtr();
+  // The substitution of a template argument is not part of the name the type
+  // has where it is written.
+  while (const auto *Subst = dyn_cast<SubstTemplateTypeParmType>(Ty))
+    Ty = Subst->getReplacementType().getTypePtr();
+
+  if (const auto *TT = dyn_cast<TagType>(Ty)) {
+    const TagDecl *D = TT->getDecl();
+    // `ns::B` names a template, not the specialization `B<int>`.
+    if (isa<ClassTemplateSpecializationDecl>(D))
+      return nullptr;
+    if (const IdentifierInfo *II = D->getIdentifier())
+      return II;
+    if (const TypedefNameDecl *TND = D->getTypedefNameForAnonDecl())
+      return TND->getIdentifier();
+    return nullptr;
+  }
+  if (const auto *TT = dyn_cast<TypedefType>(Ty))
+    return TT->getDecl()->getIdentifier();
+  if (const auto *UT = dyn_cast<UsingType>(Ty))
+    return UT->getDecl()->getIdentifier();
+  return nullptr;
+}
+
+bool Sema::DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
+                                          SourceLocation TypeNameLoc) {
+  // A scope that is not valid has been diagnosed.
+  if (SS.isInvalid() || SS.isEmpty() || Type.isNull())
+    return false;
+
+  DeclContext *DC = computeDeclContext(SS, /*EnteringContext=*/false);
+  if (!DC) {
+    // The scope would be looked up when the template is instantiated, but the
+    // type is already a fixed one.
+    if (!isDependentScopeSpecifier(SS))
+      return false;
+    Diag(TypeNameLoc, diag::err_spliced_type_scope_dependent)
+        << Type << SS.getRange();
+    return true;
+  }
+
+  QualType Unqualified = Type.getUnqualifiedType();
+  const IdentifierInfo *II = getSplicedTypeLookupName(Unqualified);
+  if (!II) {
+    Diag(TypeNameLoc, diag::err_spliced_type_scope_not_a_name)
+        << Type << DC << SS.getRange();
+    return true;
+  }
+
+  // The class is diagnosed if it is incomplete.
+  if (!DC->isDependentContext() && RequireCompleteDeclContext(SS, DC))
+    return true;
+
+  // The name is only looked up, as the type has been named before: using it
+  // here neither checks access nor diagnoses a deprecated type.
+  LookupResult Found(*this, II, TypeNameLoc, LookupOrdinaryName);
+  Found.suppressDiagnostics();
+  LookupQualifiedName(Found, DC);
+  QualType OtherType;
+  for (NamedDecl *D : Found) {
+    auto *TD = dyn_cast<TypeDecl>(D->getUnderlyingDecl());
+    if (!TD)
+      continue;
+    QualType FoundType = Context.getTypeDeclType(TD);
+    if (Context.hasSameUnqualifiedType(FoundType, Unqualified))
+      return false;
+    if (OtherType.isNull())
+      OtherType = FoundType;
+  }
+
+  if (OtherType.isNull())
+    Diag(TypeNameLoc, diag::err_typename_nested_not_found)
+        << II << DC << SS.getRange();
+  else
+    Diag(TypeNameLoc, diag::err_spliced_type_scope_other_type)
+        << II << DC << OtherType << Type << SS.getRange();
+  return true;
+}
+
 bool Sema::IsInvalidUnlessNestedName(Scope *S, CXXScopeSpec &SS,
                                      NestedNameSpecInfo &IdInfo,
                                      bool EnteringContext) {

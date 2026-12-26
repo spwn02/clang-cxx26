@@ -135,20 +135,30 @@ void alias_local_variable() {
   static_assert(std::is_same_v<decltype(my_fwd!(local)), ns::S *&&>);
 }
 
-// A scope that is written in front of a type that has none has nothing to
-// qualify. It is ignored, as it already was for `int`. FIXME: this should be
-// diagnosed.
+// A scope that is written in front of the spliced type is looked up like the
+// name of the type written after it; macro-scope-before-spliced-type.cpp has
+// the forms. It used to be dropped without a diagnostic, for any type. Here the
+// type has no such name in the scope, or no name at all.
 template <class T>
 macro my_scoped(T &&value) {
   return ^^{ static_cast<ns::\(type_of(value))&&>(\(value)) };
 }
 
 void scope_in_front_of_unqualified_struct(G p) {
-  static_assert(std::is_same_v<decltype(my_scoped!(p)), G &&>);
+  (void)my_scoped!(p); // expected-error {{no type named 'G' in namespace 'ns'}}
 }
 
 void scope_in_front_of_int(int p) {
-  static_assert(std::is_same_v<decltype(my_scoped!(p)), int &&>);
+  (void)my_scoped!(p); // expected-error {{the spliced type 'int' cannot follow a scope: it is not a plain type name that can be looked up in namespace 'ns'}}
+}
+
+// The scope names the class: it means the spliced type.
+void scope_in_front_of_qualified_struct(ns::S p) {
+  static_assert(std::is_same_v<decltype(my_scoped!(p)), ns::S &&>);
+}
+
+void scope_in_front_of_alias_of_struct(ns::Alias p) {
+  static_assert(std::is_same_v<decltype(my_scoped!(p)), ns::S &&>);
 }
 
 // The forms that did not assert before keep working.
