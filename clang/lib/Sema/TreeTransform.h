@@ -20611,11 +20611,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (LHS.isInvalid())
       return ExprError();
     if (HoldingVar)
+  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
   }
-  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   if (LHS.isInvalid())
     return ExprError();
   bool SubjectIsXValue = HoldingVar
