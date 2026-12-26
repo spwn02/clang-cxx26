@@ -3537,6 +3537,13 @@ ExprResult Parser::ParseDoExpression() {
 
   SourceLocation RBraceLoc = PrevTokLocation;
 
+  // The scope ends while the function scope that stands for the body, if it
+  // has one, is still there: what is diagnosed when a scope is popped (a 'goto'
+  // to a label that is defined more than once) is known to it, as it is to the
+  // function scope of a function body, which is finished after the scope of
+  // the body.
+  DoExprScope.Exit();
+
   return Actions.ActOnDoExpr(DoLoc, LBraceLoc,
                              InitStmt.isUsable() ? InitStmt.get() : nullptr,
                              Body.get(), RBraceLoc, ExplicitTSI);

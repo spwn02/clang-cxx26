@@ -3614,6 +3614,18 @@ ASTDeclReader::FindExistingResult ASTDeclReader::findExisting(NamedDecl *D) {
     return Result;
   }
 
+  // The function that holds the body of a do-expression, or of a match
+  // expression, that is not in a function (see FunctionDecl::isDoExprBody) is
+  // not a named entity: each body has one of its own, with the same name and
+  // type as the next, and what is declared in the body (a lambda) is not that
+  // of another body.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->isDoExprBody()) {
+    FindExistingResult Result(Reader, D, /*Existing=*/nullptr,
+                              AnonymousDeclNumber, TypedefNameForLinkage);
+    Result.suppress();
+    return Result;
+  }
+
   ASTContext &C = Reader.getContext();
   DeclContext *DC = D->getDeclContext()->getRedeclContext();
   if (TypedefNameForLinkage) {

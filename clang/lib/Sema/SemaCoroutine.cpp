@@ -185,8 +185,13 @@ static bool isValidCoroutineContext(Sema &S, SourceLocation Loc,
   // appear in a default argument." But the diagnostic QoI here could be
   // improved to inform the user that default arguments specifically are not
   // allowed.
+  //
+  // The hidden function that holds the body of a do-expression or of a match
+  // expression that is not in a function (see isDoExprBodyContext) is not a
+  // function body: it has no function scope, and what is suspended is not the
+  // coroutine of a function.
   auto *FD = dyn_cast<FunctionDecl>(S.CurContext);
-  if (!FD || S.isInSyntheticDoExprFunctionScope()) {
+  if (!FD || isDoExprBodyContext(FD) || S.isInSyntheticDoExprFunctionScope()) {
     S.Diag(Loc, isa<ObjCMethodDecl>(S.CurContext)
                     ? diag::err_coroutine_objc_method
                     : diag::err_coroutine_outside_function) << Keyword;

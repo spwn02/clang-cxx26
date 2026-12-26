@@ -324,9 +324,14 @@ Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
   // expression, that is not in a function has no name of its own, and each of
   // them is another function: what is numbered in the body (the closure types
   // of lambdas, the static variables) is numbered, as it is mangled, in what the
-  // body is in, or two bodies would number alike.
-  while (isDoExprBodyContext(DC))
-    DC = DC->getParent();
+  // body is in, or two bodies would number alike. (An export declaration is a
+  // context of its own that is not the context of what is declared in it.)
+  if (isDoExprBodyContext(DC)) {
+    do
+      DC = DC->getParent();
+    while (isDoExprBodyContext(DC));
+    DC = DC->getRedeclContext();
+  }
 
   // Compute the context for allocating mangling numbers in the current
   // expression, if the ABI requires them.

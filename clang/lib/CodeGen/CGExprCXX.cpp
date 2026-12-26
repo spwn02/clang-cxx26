@@ -3276,10 +3276,8 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S) {
   return EmitMatchSelectExpr(S, AggValueSlot::ignored());
 }
 
-/// The labels that \p S declares: those of the statement itself, not those of
-/// a lambda in it (which is a function of its own).
-static void collectDeclaredLabels(const Stmt *S,
-                                  SmallVectorImpl<const LabelDecl *> &Labels) {
+void CodeGenFunction::collectDeclaredLabels(
+    const Stmt *S, SmallVectorImpl<const LabelDecl *> &Labels) {
   if (!S || isa<LambdaExpr>(S))
     return;
   if (const auto *Label = dyn_cast<LabelStmt>(S))
@@ -3402,6 +3400,10 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   };
 
   auto EmitCaseHandler = [&](const MatchCaseInstantiation &Case) {
+    // The decision tree emits the handler of a candidate on each of the paths
+    // that reach it. The labels in a handler are jumped to from the handler
+    // alone, and each emission has labels of its own.
+    EmittedLabelsScope HandlerLabels(*this, Case.Handler);
     EmitWithStmtAttributes(Case.Handler, Case.Attributes, [&] {
       if (Case.isNonReturning()) {
         EmitStmt(Case.Handler);
@@ -3416,13 +3418,6 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
         EmitStmt(Case.Handler);
       }
     });
-    // The decision tree emits the handler of a candidate on each of the paths
-    // that reach it. The labels in a handler are jumped to from the handler
-    // alone, and each emission has labels of its own.
-    SmallVector<const LabelDecl *, 2> Labels;
-    collectDeclaredLabels(Case.Handler, Labels);
-    for (const LabelDecl *Label : Labels)
-      LabelMap.erase(Label);
   };
 
   auto ApplyCaseLikelihood = [&](llvm::Value *Condition,

@@ -1171,6 +1171,10 @@ public:
 
     bool hasLabels() const { return !Labels.empty(); }
 
+    /// Forget a label that is not to be jumped to any more (see
+    /// EmittedLabelsScope): it need not be rescoped when this scope ends.
+    void removeLabel(const LabelDecl *label) { llvm::erase(Labels, label); }
+
     void rescopeLabels();
   };
 
@@ -1883,15 +1887,51 @@ public:
     Address OldCXXDefaultInitExprThis;
   };
 
+  /// The labels that \p S declares: those of the statement itself, not those
+  /// of a lambda in it (which is a function of its own).
+  static void collectDeclaredLabels(const Stmt *S,
+                                    SmallVectorImpl<const LabelDecl *> &Labels);
+
+  /// The scope of the emission of a statement or an expression that declares
+  /// labels and that is emitted more than once in a function (a default
+  /// member initializer, a default argument, a handler that the decision tree
+  /// of a match reaches by several paths): each emission has labels of its
+  /// own. The jumps to a label of the body are in the body, so when its
+  /// emission ends the label is dead: it is taken out of LabelMap, where the
+  /// next emission finds nothing and makes it again, and out of the lexical
+  /// scope that was told of it (see EmitLabel, LexicalScope::rescopeLabels),
+  /// which would find nothing when it ended.
+  class EmittedLabelsScope {
+  public:
+    EmittedLabelsScope(CodeGenFunction &CGF, const Stmt *Body) : CGF(CGF) {
+      collectDeclaredLabels(Body, Labels);
+    }
+    ~EmittedLabelsScope() {
+      for (const LabelDecl *Label : Labels) {
+        CGF.LabelMap.erase(Label);
+        if (CGF.CurLexicalScope)
+          CGF.CurLexicalScope->removeLabel(Label);
+      }
+    }
+    EmittedLabelsScope(const EmittedLabelsScope &) = delete;
+    EmittedLabelsScope &operator=(const EmittedLabelsScope &) = delete;
+
+  private:
+    CodeGenFunction &CGF;
+    SmallVector<const LabelDecl *, 2> Labels;
+  };
+
   /// The scope of the emission of an expression that declares variables and
-  /// that is emitted more than once in a function: the variables it enters
-  /// into LocalDeclMap are taken back out when it ends, so that the next
-  /// emission of the same AST gets its own storage (see DoExprEmittedLocals).
+  /// labels and that is emitted more than once in a function: the variables
+  /// it enters into LocalDeclMap are taken back out when it ends, so that the
+  /// next emission of the same AST gets its own storage (see
+  /// DoExprEmittedLocals), and so are its labels (see EmittedLabelsScope).
   /// A default member initializer or a default argument is one such
   /// expression: it is one AST shared by every use.
   class EmittedLocalsScope {
   public:
-    explicit EmittedLocalsScope(CodeGenFunction &CGF) : CGF(CGF) {
+    EmittedLocalsScope(CodeGenFunction &CGF, const Stmt *Body)
+        : CGF(CGF), Labels(CGF, Body) {
       CGF.DoExprEmittedLocals.emplace_back();
     }
     ~EmittedLocalsScope() {
@@ -1904,6 +1944,7 @@ public:
 
   private:
     CodeGenFunction &CGF;
+    EmittedLabelsScope Labels;
   };
 
   /// The scope of a CXXDefaultInitExpr. Within this scope, the value of 'this'
@@ -1913,7 +1954,8 @@ public:
     CXXDefaultInitExprScope(CodeGenFunction &CGF, const CXXDefaultInitExpr *E)
         : CGF(CGF), OldCXXThisValue(CGF.CXXThisValue),
           OldCXXThisAlignment(CGF.CXXThisAlignment),
-          SourceLocScope(E, CGF.CurSourceLocExprScope), Locals(CGF) {
+          SourceLocScope(E, CGF.CurSourceLocExprScope),
+          Locals(CGF, E->getExpr()) {
       CGF.CXXThisValue = CGF.CXXDefaultInitExprThis.getBasePointer();
       CGF.CXXThisAlignment = CGF.CXXDefaultInitExprThis.getAlignment();
     }
@@ -1932,7 +1974,8 @@ public:
 
   struct CXXDefaultArgExprScope : SourceLocExprScopeGuard {
     CXXDefaultArgExprScope(CodeGenFunction &CGF, const CXXDefaultArgExpr *E)
-        : SourceLocExprScopeGuard(E, CGF.CurSourceLocExprScope), Locals(CGF) {}
+        : SourceLocExprScopeGuard(E, CGF.CurSourceLocExprScope),
+          Locals(CGF, E->getExpr()) {}
 
   private:
     EmittedLocalsScope Locals;
