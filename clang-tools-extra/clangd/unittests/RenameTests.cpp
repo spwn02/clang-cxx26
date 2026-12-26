@@ -1658,6 +1658,23 @@ int f() { int ^x = 1; return x; }
               macroRefusal(testPath(TU.Filename), Code.range("tok"),
                            "the invocation did not expand"));
   }
+  {
+    // A block-scope extern declaration declares a namespace-scope variable
+    // (its semantic context is the namespace), which another function can
+    // name.
+    Annotations Code(Prelude + R"cpp(
+int g() { return half!(a $tok[[ext]]); } // error-ok
+int f() { extern int e^xt; return ext; }
+)cpp");
+    TestTU TU = macroRecordTU(Code);
+    ParsedAST AST = TU.build();
+    auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                           "the invocation reported an error and the token "
+                           "has no record"));
+  }
 }
 
 TEST(RenameTest, MacroInvocationInInactiveCodeIsSkipped) {
