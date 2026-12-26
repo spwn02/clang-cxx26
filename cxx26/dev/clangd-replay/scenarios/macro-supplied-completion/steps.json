@@ -43,5 +43,14 @@
   "label": "completion-injected",
   "pre": 300,
   "wait": 300
+ },
+ {
+  "line": 35,
+  "col": 26,
+  "request": "textDocument/completion",
+  "match": "hx_",
+  "label": "completion-snippet",
+  "pre": 300,
+  "wait": 300
  }
 ]

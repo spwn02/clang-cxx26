@@ -15,6 +15,9 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANGD_CODECOMPLETIONSTRINGS_H
 
 #include "clang/Sema/CodeCompleteConsumer.h"
+#include "llvm/ADT/StringRef.h"
+#include <optional>
+#include <string>
 
 namespace clang {
 class ASTContext;
@@ -75,6 +78,15 @@ std::string getReturnType(const CodeCompletionString &CCS);
 /// namespace of its own), but it never helps a reader. Only a segment of the
 /// form `__<digits>::` that follows another `::` is removed.
 std::string stripInlineVersionNamespaces(llvm::StringRef Text);
+
+/// The text a snippet that a macro supplies as a completion's insert text
+/// inserts in an editor without snippets: tab stops ($1, ${1}) insert
+/// nothing, a placeholder (${1:text}) its text, a choice (${1|a,b|}) its first
+/// option, and escapes (\$, \}, \\; in a choice also \, and \|) the character.
+/// Any other backslash is itself, and so are '{' and, outside a placeholder,
+/// '}'. There are no variables. std::nullopt when \p Snippet is not a snippet
+/// (the compiler's isValidMacroSnippet reads the same grammar).
+std::optional<std::string> snippetToPlainText(llvm::StringRef Snippet);
 
 } // namespace clangd
 } // namespace clang

@@ -156,7 +156,8 @@ local function run_step(i)
                   " insertText=" .. tostring(it.insertText or "") ..
                   " kind=" .. tostring(it.kind or "") ..
                   " detail=" .. tostring(detail) ..
-                  " documentation=" .. documentation)
+                  " documentation=" .. documentation ..
+                  (it.insertTextFormat == 2 and " insertTextFormat=2" or ""))
               end
             end
           end

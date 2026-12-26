@@ -1451,6 +1451,8 @@ struct MacroCompletionCandidate {
   std::string InsertText;
   std::string Detail;
   std::string Documentation;
+  // Whether InsertText is a snippet (the compiler checked that it parses).
+  bool Snippet;
 };
 
 static size_t truncateUTF8(StringRef Text, size_t Limit) {
@@ -1522,8 +1524,7 @@ public:
     std::string Insert = Info.getArgStdStr(2);
     std::string Detail = Info.getArgStdStr(3);
     std::string Documentation = Info.getArgStdStr(4);
-    // Whether the insert text is a snippet; not used yet.
-    [[maybe_unused]] bool Snippet = Info.getArgUInt(5) != 0;
+    bool Snippet = Info.getArgUInt(5) != 0;
     if (Kind > 7) {
       if (LimitHit)
         *LimitHit = true;
@@ -1547,7 +1548,8 @@ public:
       return;
     }
     Candidates->push_back({Kind, std::move(Label), std::move(Insert),
-                           std::move(Detail), std::move(Documentation)});
+                           std::move(Detail), std::move(Documentation),
+                           Snippet});
   }
 
 private:
@@ -1937,8 +1939,16 @@ public:
         std::string PairKey = Candidate.Label;
         PairKey.push_back('\0');
         PairKey += Candidate.InsertText;
+        PairKey.push_back(Candidate.Snippet ? 's' : 't');
         if (Duplicate || !Seen.insert(PairKey).second)
           continue;
+        // An editor without snippets gets the snippet's plain text.
+        std::optional<std::string> PlainText;
+        if (Candidate.Snippet && !Opts.EnableSnippets) {
+          PlainText = snippetToPlainText(Candidate.InsertText);
+          if (!PlainText)
+            continue;
+        }
         if (Opts.Limit && Output.Completions.size() >= Opts.Limit) {
           Output.HasMore = true;
           break;
@@ -1946,7 +1956,16 @@ public:
         CodeCompletion Item;
         Item.Name = Candidate.Label;
         Item.FilterText = Candidate.Label;
-        Item.InsertText = Candidate.InsertText;
+        if (!Candidate.Snippet) {
+          Item.InsertText = Candidate.InsertText;
+        } else if (PlainText) {
+          Item.InsertText = std::move(*PlainText);
+        } else {
+          // render() sends InsertText followed by SnippetSuffix, and marks an
+          // item with a suffix as a snippet.
+          Item.InsertText = "";
+          Item.SnippetSuffix = Candidate.InsertText;
+        }
         Item.Signature = Candidate.Detail;
         Item.CompletionTokenRange = RangeForCandidates;
         Item.SortText =

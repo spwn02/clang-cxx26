@@ -9,3 +9,5 @@ completion-dsl-empty must-contain hx_beta
 completion-dsl-string never-contain hx_
 completion-injected must-contain hx_gamma edits= insertText=gamma kind=1
 completion-injected never-contain hx_alpha
+# A snippet candidate goes to an editor with snippets as a snippet (the plain variant: macro-supplied-completion-plain).
+completion-snippet must hx_frac edits= insertText=frac{$1}{$2} kind=1 detail= documentation= insertTextFormat=2

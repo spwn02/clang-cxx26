@@ -5380,6 +5380,42 @@ int partial_value;
               Not(Contains(named("hx_leak"))));
 }
 
+TEST(CompletionTest, MacroSnippetCandidate) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Not an Annotations text: the snippet's '$' would start an annotation.
+  const std::string Code = withReflectionOperator(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro tex(token_sequence raw) {
+  for (std::meta::token t : raw)
+    if (mx::__is_completion(t))
+      (void)mx::__complete(t, "frac", "frac{$1}{$2}",
+                           mx::__completion_kind::keyword, {}, {}, true);
+  return @@{ };
+}
+void f() { tex!(fr); }
+)cpp");
+  const Position Point =
+      offsetToPosition(Code, Code.find("tex!(fr") + strlen("tex!(fr"));
+  TestTU TU = TestTU::withCode(Code);
+  useRealLibcxx(TU);
+  // An editor with snippets gets the snippet; one without, its plain text.
+  for (bool Snippets : {true, false}) {
+    SCOPED_TRACE(Snippets);
+    CodeCompleteOptions Opts;
+    Opts.EnableSnippets = Snippets;
+    auto Results = completions(TU, Point, {}, Opts).Completions;
+    ASSERT_THAT(Results, ElementsAre(named("frac")));
+    CompletionItem Item = Results[0].render(Opts);
+    ASSERT_TRUE(Item.textEdit);
+    EXPECT_EQ(Item.textEdit->newText, Snippets ? "frac{$1}{$2}" : "frac{}{}");
+    EXPECT_EQ(Item.insertTextFormat, Snippets ? InsertTextFormat::Snippet
+                                              : InsertTextFormat::PlainText);
+  }
+}
+
 TEST(CompletionTest, QualifiedBySplice) {
   // The qualifier is a splice of a dependent value: its scope is neither a
   // namespace nor a type. Completing after it must not abort.

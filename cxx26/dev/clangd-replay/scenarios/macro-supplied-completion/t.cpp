@@ -25,3 +25,11 @@ void dsl_middle() { html!(<div class="x">); }
 void dsl_empty() { html!(<div >); }
 void dsl_string() { html!(<div title="ab">); }
 void injected() { (void)inject!(partial); }
+__macro snip(token_sequence raw) {
+  for (std::meta::token t : raw)
+    if (mx::__is_completion(t))
+      (void)mx::__complete(t, "hx_frac", "frac{$1}{$2}",
+                           mx::__completion_kind::text, {}, {}, true);
+  return ^^{ };
+}
+void snippets() { snip!(fr); }

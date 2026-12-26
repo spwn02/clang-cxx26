@@ -64,6 +64,34 @@ TEST(StripInlineVersionNamespaces, RemovesLibraryVersionSegments) {
   EXPECT_EQ(stripInlineVersionNamespaces("int"), "int");
 }
 
+TEST(CompletionStrings, SnippetToPlainText) {
+  EXPECT_EQ(snippetToPlainText("frac{$1}{$2}"), "frac{}{}");
+  EXPECT_EQ(snippetToPlainText("${1:x} + ${2:y}"), "x + y");
+  EXPECT_EQ(snippetToPlainText("${1|a,b|}"), "a");
+  EXPECT_EQ(snippetToPlainText("${1:outer ${2:inner}}"), "outer inner");
+  EXPECT_EQ(snippetToPlainText(R"(\$1 a\}b \\)"), R"($1 a}b \)");
+  EXPECT_EQ(snippetToPlainText("x$0"), "x");
+  EXPECT_EQ(snippetToPlainText("a}b"), "a}b");
+  EXPECT_EQ(snippetToPlainText("${1"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("$x"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${1:a"), std::nullopt);
+  // The corners the grammar decides: another backslash is itself (also the
+  // last character), a choice escapes \, and \|, its options may be empty, and
+  // a choice can be a placeholder's text.
+  EXPECT_EQ(snippetToPlainText(R"(\frac{${1}}\)"), R"(\frac{}\)");
+  EXPECT_EQ(snippetToPlainText(R"(${1|a\,b\|c,d|})"), "a,b|c");
+  EXPECT_EQ(snippetToPlainText("${1||}"), "");
+  EXPECT_EQ(snippetToPlainText("${1:${2|x,y|}}"), "x");
+  EXPECT_EQ(snippetToPlainText("{${12}}"), "{}");
+  EXPECT_EQ(snippetToPlainText(""), "");
+  EXPECT_EQ(snippetToPlainText("a$"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${}"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${1x}"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${1|a|b}"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${1|a,b"), std::nullopt);
+  EXPECT_EQ(snippetToPlainText("${TM_FILENAME}"), std::nullopt);
+}
+
 TEST_F(CompletionStringTest, Documentation) {
   Builder.addBriefComment("This is ignored");
   EXPECT_EQ(formatDocumentation(*Builder.TakeString(), "Is this brief?"),

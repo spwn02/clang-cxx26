@@ -1,0 +1,2 @@
+# An editor without snippets gets a snippet candidate's plain text, and no snippet format (a must line matches the whole item).
+completion-snippet must hx_frac edits= insertText=frac{}{} kind=1 detail= documentation=
