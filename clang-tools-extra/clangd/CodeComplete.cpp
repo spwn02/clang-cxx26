@@ -1924,9 +1924,13 @@ public:
           Output.CompletionRange.value_or(MacroRange);
       llvm::StringSet<> Seen;
       unsigned MacroIndex = 0;
+      // A candidate is compared with the ordinary items here and with the
+      // macro's other candidates by its key (Seen).
+      const size_t NumOrdinary = Output.Completions.size();
       for (const MacroCompletionCandidate &Candidate : MacroCandidates) {
         bool Duplicate = false;
-        for (const CodeCompletion &Existing : Output.Completions) {
+        for (const CodeCompletion &Existing :
+             llvm::ArrayRef(Output.Completions).take_front(NumOrdinary)) {
           std::string ExistingInsert = Existing.InsertText.value_or(
               Existing.RequiredQualifier + Existing.Name +
               Existing.SnippetSuffix);

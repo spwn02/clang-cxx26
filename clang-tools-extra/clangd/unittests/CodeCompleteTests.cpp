@@ -5383,7 +5383,7 @@ int partial_value;
 TEST(CompletionTest, MacroSnippetCandidate) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";
-  // Not an Annotations text: the snippet's '$' would start an annotation.
+  // Not an Annotations text: a snippet's '$' would start an annotation.
   const std::string Code = withReflectionOperator(R"cpp(
 #include <__meta/token_locations.h>
 namespace mx = std::meta::__x;
@@ -5396,9 +5396,27 @@ __macro tex(token_sequence raw) {
   return @@{ };
 }
 void f() { tex!(fr); }
+// The same label and text, once as text and once as a snippet, in both
+// orders: the snippet flag is part of the key that removes duplicates.
+__macro twice(token_sequence raw) {
+  for (std::meta::token t : raw)
+    if (mx::__is_completion(t)) {
+      (void)mx::__complete(t, "dup", "d$1", mx::__completion_kind::text, {},
+                           {}, false);
+      (void)mx::__complete(t, "dup", "d$1", mx::__completion_kind::text, {},
+                           {}, true);
+      (void)mx::__complete(t, "pud", "p$1", mx::__completion_kind::text, {},
+                           {}, true);
+      (void)mx::__complete(t, "pud", "p$1", mx::__completion_kind::text, {},
+                           {}, false);
+    }
+  return @@{ };
+}
+void g() { twice!(du); }
 )cpp");
-  const Position Point =
-      offsetToPosition(Code, Code.find("tex!(fr") + strlen("tex!(fr"));
+  auto PointAfter = [&](llvm::StringRef Text) {
+    return offsetToPosition(Code, Code.find(Text) + Text.size());
+  };
   TestTU TU = TestTU::withCode(Code);
   useRealLibcxx(TU);
   // An editor with snippets gets the snippet; one without, its plain text.
@@ -5406,13 +5424,16 @@ void f() { tex!(fr); }
     SCOPED_TRACE(Snippets);
     CodeCompleteOptions Opts;
     Opts.EnableSnippets = Snippets;
-    auto Results = completions(TU, Point, {}, Opts).Completions;
+    auto Results = completions(TU, PointAfter("tex!(fr"), {}, Opts).Completions;
     ASSERT_THAT(Results, ElementsAre(named("frac")));
     CompletionItem Item = Results[0].render(Opts);
     ASSERT_TRUE(Item.textEdit);
     EXPECT_EQ(Item.textEdit->newText, Snippets ? "frac{$1}{$2}" : "frac{}{}");
     EXPECT_EQ(Item.insertTextFormat, Snippets ? InsertTextFormat::Snippet
                                               : InsertTextFormat::PlainText);
+    EXPECT_THAT(
+        completions(TU, PointAfter("twice!(du"), {}, Opts).Completions,
+        ElementsAre(named("dup"), named("dup"), named("pud"), named("pud")));
   }
 }
 
