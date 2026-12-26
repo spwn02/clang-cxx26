@@ -4731,7 +4731,14 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
                   (Case.Guard.Condition->isTypeDependent() ||
                    Case.Guard.Condition->isValueDependent()));
         });
-    HasDeferredCases |= !SelectionIsDependent;
+    // The initializer of a variable template, a default argument and a default
+    // template argument are not in a dependent context, but they are
+    // instantiated: the match is selected by that instantiation. An expansion
+    // here keeps the arm that is selected and drops the others, which the
+    // instantiation transforms alone, and that is not exhaustive.
+    HasDeferredCases |=
+        !SelectionIsDependent &&
+        !(getCurScope() && getCurScope()->getTemplateParamParent());
     if (OrigResultType.getType()->getContainedAutoType())
       RetTy = Actions.Context.DependentTy;
   }

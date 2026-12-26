@@ -1190,6 +1190,21 @@ Parser::isCXXDeclarationSpecifier(ImplicitTypenameContext AllowImplicitTypename,
                                        BracedCastResult, InvalidAsDeclSpec);
     }
 
+    // A match selection is an expression, and the name `match` that it begins
+    // with is not looked up: annotating it here, as the name of something that
+    // is not declared, would hide the selection from the parse of the
+    // expression (after a comma, in a template argument, in sizeof and
+    // alignas). A type, a function or a variable named `match` is not taken for
+    // a selection (see isPrefixMatchSelection).
+    if (Tok.is(tok::identifier)) {
+      bool MissingSubjectParens = false;
+      if (isPrefixMatchSelection(/*StatementContext=*/false,
+                                 /*MissingCasePatternLoc=*/nullptr,
+                                 &MissingSubjectParens) &&
+          !MissingSubjectParens)
+        return TPResult::False;
+    }
+
     // Check for need to substitute AltiVec __vector keyword
     // for "vector" identifier.
     if (TryAltiVecVectorToken())

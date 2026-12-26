@@ -20667,6 +20667,17 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
+  // The subject, the patterns and the handlers hold full-expressions (the
+  // hidden subject, a binding, a handler): the odr-uses that they finish are
+  // theirs, and those of the expression that the match is an operand of are
+  // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
+  // and not odr-used, in a lambda without a capture).
+  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
+  if (!getSema().ExprEvalContexts.back().isUnevaluated() &&
+      !getSema().ExprEvalContexts.back().isConstantEvaluated())
+    MatchEvaluation.emplace(getSema(),
+                            getSema().ExprEvalContexts.back().Context,
+                            Sema::ReuseLambdaContextDecl);
   }
   if (LHS.isInvalid())
     return ExprError();
@@ -20823,6 +20834,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                                            KeepUnattached);
       ActionResult<MatchPattern *> Pattern = getDerived().TransformPattern(
           Case.Pattern, LHS.get() != E->getSubject());
+    // Whether the substitution settled the case: a kept match is transformed
+    // again, and a case whose pattern or subject still depends on what that
+    // transformation substitutes (a parameter of a generic lambda) is not
+    // settled by this one.
+    bool Settled = true;
       if (Pattern.isInvalid())
         return true;
       TransformedPattern = Pattern.get();
@@ -20841,6 +20857,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       Sema::SFINAETrap Trap(getSema(), Info);
       if (TransformAndCheckPattern()) {
         if (ProjectionCache.CandidateUsefulness.IsNotUseful)
+    CaseApplicability.Settled = true;
           return TransformCaseResult::NotUseful;
         if (!ProjectionCache.CandidateIsNotViable && !Trap.hasErrorOccurred())
           return TransformCaseResult::Error;
@@ -20861,6 +20878,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Error;
 
     getDerived().RemapSelectedOrPatternBindings(
+    auto NoteSettled = [&] {
+      CaseApplicability.Settled =
+          !KeepUnattached ||
+          (!LHS.get()->isInstantiationDependent() &&
+           (!TransformedPattern ||
+            !(TransformedPattern->getDependence() &
+              ExprDependence::Instantiation)));
+    };
         Case.Pattern, TransformedPattern, PatternState, KeepUnattached);
     if (KeepUnattached)
       getDerived().KeepSourcePatternPacks(Case.Pattern, TransformedPattern);
@@ -20876,6 +20901,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // has it (a pattern of another arity does not), and the arms after it are
     // not redundant before then.
     bool ContributesCoverage =
+        NoteSettled();
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
         !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
         !LHS.get()->isTypeDependent();
@@ -20888,6 +20914,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
 
     if (Usefulness == Sema::MatchPatternUsefulness::NotUseful)
       return TransformCaseResult::NotUseful;
+    NoteSettled();
 
     // The arm of a kept match that is not selected stays as written, with its
     // pattern: the later transformation has the same arm to select, and the
@@ -21038,8 +21065,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern);
     bool SawViableCandidate = false;
     // Whether every candidate of this case was skipped as not applicable, and
-    // the first reason; recorded only for an instantiation proper.
-    bool RecordApplicability = !KeepUnattached;
+    // the first reason; recorded only when the substitution settles it.
+    bool RecordApplicability = true;
     bool AllCandidatesNotApplicable = true;
     std::optional<PartialDiagnosticAt> NotApplicableReason;
     while (true) {
@@ -21054,7 +21081,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                         ConstexprConditionValue, DiscardedByConstexpr);
       if (Result == TransformCaseResult::Error)
         return ExprError();
-      RecordApplicability &= CaseApplicability.Dependent;
+      RecordApplicability &=
+          CaseApplicability.Dependent && CaseApplicability.Settled;
       if (!CaseApplicability.NotApplicable)
         AllCandidatesNotApplicable = false;
       else if (!NotApplicableReason)
