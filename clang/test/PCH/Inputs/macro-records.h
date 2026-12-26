@@ -8,3 +8,4 @@ __macro rec(token_sequence ts) { return ^^{ 1 }; }
 namespace hdr { inline int thing = 0; }
 __macro refer(token_sequence ts) { (void)mx::__refers_to(ts[0], ^^hdr::thing, true); return ^^{ 1 }; }
 __macro annotate(token_sequence ts) { (void)mx::__note(^^hdr::thing, "thing declared here"); return ^^{ 1 }; }
+__macro hint(token_sequence ts) { (void)mx::__hover(ts[0], "from the header"); return ^^{ 1 }; }

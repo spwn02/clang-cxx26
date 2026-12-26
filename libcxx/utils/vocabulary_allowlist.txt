@@ -41,6 +41,7 @@ extension-name std::meta::__x::__is_completion
 extension-name std::meta::__x::__completion_kind
 extension-name std::meta::__x::__complete
 extension-name std::meta::__x::__refers_to
+extension-name std::meta::__x::__hover
 extension-option -Wmacro-located-diagnostics
 extension-option -Rmacro-role
 extension-option -Rmacro-record

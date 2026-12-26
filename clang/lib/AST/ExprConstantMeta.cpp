@@ -1019,6 +1019,11 @@ static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
                             bool AllowInjection, QualType ResultTy,
                             SourceRange Range, ArrayRef<Expr *> Args,
                             Decl *ContainingDecl);
+static bool macro_hover(APValue &Result, ASTContext &C, MetaActions &Meta,
+                        EvalFn Evaluator, DiagFn Diagnoser,
+                        bool AllowInjection, QualType ResultTy,
+                        SourceRange Range, ArrayRef<Expr *> Args,
+                        Decl *ContainingDecl);
 static bool readStringArguments(ASTContext &C, EvalFn Evaluator,
                                 SourceRange Range, Expr *LenArg, Expr *DataArg,
                                 std::string &Out,
@@ -1209,6 +1214,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 1, 1, macro_recover },
   { Metafunction::MFRK_bool, 0, 0, lambda_may_capture },
   { Metafunction::MFRK_bool, 3, 4, macro_refers_to },
+  { Metafunction::MFRK_bool, 3, 4, macro_hover },
 };
 constexpr const unsigned NumMetafunctions = sizeof(Metafunctions) /
                                             sizeof(Metafunction);
@@ -2934,6 +2940,53 @@ makeMacroDiagnosticFixIt(uint64_t Operation, const APValue &FirstValue,
 
 static size_t utf8PrefixLength(StringRef Text, size_t Limit);
 
+/// The most bytes of a located diagnostic's message or of a hover text.
+constexpr size_t MaxMacroText = 4096;
+
+/// Reads a located diagnostic's message or a hover text, given as a length
+/// and a data pointer, into Text, cut on a UTF-8 boundary to at most
+/// MaxMacroText bytes. A text that is not a constant string is a located
+/// error, at Loc or, without one, at the length argument; it returns false.
+static bool readMacroText(ASTContext &C, EvalFn Evaluator, DiagFn Diagnoser,
+                          SourceRange Range, Expr *LenArg, Expr *DataArg,
+                          SourceLocation Loc, const char *FailureMessage,
+                          std::string &Text) {
+  // One byte past the cap shows whether the cap splits a character.
+  if (!readStringArguments(C, Evaluator, Range, LenArg, DataArg, Text,
+                           MaxMacroText + 1)) {
+    Diagnoser(Loc.isValid() ? Loc : LenArg->getExprLoc(),
+              diag::err_macro_located_error)
+        << FailureMessage;
+    return false;
+  }
+  Text.resize(utf8PrefixLength(Text, MaxMacroText));
+  return true;
+}
+
+/// The tokens a record metafunction called as (token, x, y) or
+/// (token, token, x, y) applies to: First and Last (Last is First for one
+/// token), and Next, the index of x.
+struct TokenEnds {
+  Token First, Last;
+  unsigned Next;
+};
+
+/// Reads the tokens of a record metafunction (see TokenEnds). std::nullopt
+/// is API misuse, which fails the evaluation: fewer than three arguments, or
+/// a token argument that does not evaluate or is not exactly one token.
+static std::optional<TokenEnds> readTokenEnds(EvalFn Evaluator,
+                                              ArrayRef<Expr *> Args) {
+  if (Args.size() < 3)
+    return std::nullopt;
+  const bool IsRange = Args.size() == 4;
+  std::optional<Token> First, Last;
+  if (!getSingleToken(Evaluator, Args[0], First) || !First)
+    return std::nullopt;
+  if (IsRange && (!getSingleToken(Evaluator, Args[1], Last) || !Last))
+    return std::nullopt;
+  return TokenEnds{*First, IsRange ? *Last : *First, IsRange ? 2u : 1u};
+}
+
 static bool macro_located_diagnostic(APValue &Result, ASTContext &C,
                                      EvalFn Evaluator, DiagFn Diagnoser,
                                      QualType ResultTy,
@@ -2948,15 +3001,11 @@ static bool macro_located_diagnostic(APValue &Result, ASTContext &C,
     if (!Evaluator(Entity, Args[0], true) || !Entity.isReflection())
       return true;
     std::string Message;
-    bool Exceeded = false;
-    if (!readStringArguments(C, Evaluator, Range, Args[1], Args[2], Message,
-                             4096, &Exceeded)) {
-      Diagnoser(Args[1]->getExprLoc(), diag::err_macro_located_error)
-          << "macro diagnostic message argument is not a constant string";
+    if (!readMacroText(
+            C, Evaluator, Diagnoser, Range, Args[1], Args[2], SourceLocation(),
+            "macro diagnostic message argument is not a constant string",
+            Message))
       return true;
-    }
-    if (Exceeded)
-      Message.resize(utf8PrefixLength(Message, 4096));
     const NamedDecl *ND = getReflectedNamedDecl(Entity);
     if (!ND)
       return SetAndSucceed(Result, makeBool(C, false));
@@ -2975,31 +3024,28 @@ static bool macro_located_diagnostic(APValue &Result, ASTContext &C,
   if (IsRange && !getSingleToken(Evaluator, Args[1], TokenLast))
     return true;
 
+  SourceLocation Loc = TokenFirst ? TokenFirst->getLocation() : SourceLocation();
+  // A message longer than 4096 bytes is cut on a UTF-8 boundary; a fix-it
+  // text longer than 4096 bytes is dropped (a cut edit would be wrong).
   std::string Message;
-  // Messages longer than 4096 bytes are truncated at a UTF-8 boundary; a
-  // fix-it text longer than 4096 bytes is dropped (a cut edit would be wrong).
-  constexpr size_t MaxMessage = 4096, MaxReplacement = 4096;
+  if (!readMacroText(
+          C, Evaluator, Diagnoser, Range, Args[MessageIndex],
+          Args[MessageIndex + 1], Loc,
+          "macro diagnostic message argument is not a constant string",
+          Message))
+    return true;
+  constexpr size_t MaxReplacement = 4096;
   auto ReadString = [&](unsigned Index, const char *FailureMessage,
                         std::string &Storage, size_t Max, bool &Exceeded) {
     if (readStringArguments(C, Evaluator, Range, Args[Index], Args[Index + 1],
                             Storage, Max, &Exceeded))
       return true;
-    Diagnoser(TokenFirst && TokenFirst->getLocation().isValid()
-                  ? TokenFirst->getLocation()
-                  : Args[Index]->getExprLoc(),
+    Diagnoser(Loc.isValid() ? Loc : Args[Index]->getExprLoc(),
               diag::err_macro_located_error)
         << FailureMessage;
     return false;
   };
-  bool MessageExceeded = false;
-  if (!ReadString(MessageIndex,
-                  "macro diagnostic message argument is not a constant string",
-                  Message, MaxMessage, MessageExceeded))
-    return true;
-  if (MessageExceeded)
-    Message.resize(utf8PrefixLength(Message, MaxMessage));
 
-  SourceLocation Loc = TokenFirst ? TokenFirst->getLocation() : SourceLocation();
   PartialDiagnostic &PD = Diagnoser(Loc, DiagID);
   PD << StringRef(Message);
   // A (first, last) pair reports the range first through the end of last, as
@@ -3068,18 +3114,11 @@ static bool macro_token_role(APValue &Result, ASTContext &C, MetaActions &Meta,
                              SourceRange Range, ArrayRef<Expr *> Args,
                              Decl *ContainingDecl) {
   assert(ResultTy->isBooleanType());
-  if (Args.size() < 3)
+  std::optional<TokenEnds> Tokens = readTokenEnds(Evaluator, Args);
+  if (!Tokens)
     return true;
-
-  const bool IsRange = Args.size() == 4;
-  const unsigned KindIndex = IsRange ? 2 : 1;
-  const unsigned ModifiersIndex = IsRange ? 3 : 2;
-  std::optional<Token> First, Last;
-  if (!getSingleToken(Evaluator, Args[0], First) || !First)
-    return true;
-  if (IsRange &&
-      (!getSingleToken(Evaluator, Args[1], Last) || !Last))
-    return true;
+  const unsigned KindIndex = Tokens->Next;
+  const unsigned ModifiersIndex = Tokens->Next + 1;
 
   APValue KindValue, ModifiersValue;
   if (!Evaluator(KindValue, Args[KindIndex], true) ||
@@ -3109,8 +3148,8 @@ static bool macro_token_role(APValue &Result, ASTContext &C, MetaActions &Meta,
       return SourceLocation();
     return Loc;
   };
-  SourceLocation Begin = MapLocation(First->getLocation());
-  SourceLocation End = IsRange ? MapLocation(Last->getLocation()) : Begin;
+  SourceLocation Begin = MapLocation(Tokens->First.getLocation());
+  SourceLocation End = MapLocation(Tokens->Last.getLocation());
   if (Begin.isInvalid() || End.isInvalid() ||
       SM.getFileID(Begin) != SM.getFileID(End) ||
       SM.isBeforeInTranslationUnit(End, Begin))
@@ -3157,16 +3196,10 @@ static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
                             SourceRange Range, ArrayRef<Expr *> Args,
                             Decl *ContainingDecl) {
   assert(ResultTy->isBooleanType());
-  if (Args.size() < 3)
+  std::optional<TokenEnds> Tokens = readTokenEnds(Evaluator, Args);
+  if (!Tokens)
     return true;
-
-  const bool IsRange = Args.size() == 4;
-  const unsigned EntityIndex = IsRange ? 2 : 1;
-  std::optional<Token> First, Last;
-  if (!getSingleToken(Evaluator, Args[0], First) || !First)
-    return true;
-  if (IsRange && (!getSingleToken(Evaluator, Args[1], Last) || !Last))
-    return true;
+  const unsigned EntityIndex = Tokens->Next;
 
   APValue Entity, RenameValue;
   if (!Evaluator(Entity, Args[EntityIndex], true) || !Entity.isReflection() ||
@@ -3180,9 +3213,9 @@ static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
   // argument (mapRecordRange). No extent, or a reflection that designates no
   // declaration, records nothing and reports false; only API misuse fails
   // evaluation.
-  std::optional<CharSourceRange> Extent = mapRecordRange(
-      C.getSourceManager(), C.getLangOpts(), First->getLocation(),
-      IsRange ? Last->getLocation() : First->getLocation());
+  std::optional<CharSourceRange> Extent =
+      mapRecordRange(C.getSourceManager(), C.getLangOpts(),
+                     Tokens->First.getLocation(), Tokens->Last.getLocation());
   const NamedDecl *ND = getReflectedNamedDecl(Entity);
   if (!Extent || !ND)
     return SetAndSucceed(Result, makeBool(C, false));
@@ -3190,6 +3223,42 @@ static bool macro_refers_to(APValue &Result, ASTContext &C, MetaActions &Meta,
   PartialDiagnostic &PD =
       Diagnoser(Extent->getBegin(), diag::remark_macro_reference);
   PD << ND << unsigned(RenameThrough);
+  PD << *Extent;
+  return SetAndSucceed(Result, makeBool(C, true));
+}
+
+// std::meta::__x::__hover(token[, token], string_view): records hover text for
+// the tokens, as a macro hover record (remark_macro_hover) over the tokens'
+// extent.
+static bool macro_hover(APValue &Result, ASTContext &C, MetaActions &Meta,
+                        EvalFn Evaluator, DiagFn Diagnoser,
+                        bool AllowInjection, QualType ResultTy,
+                        SourceRange Range, ArrayRef<Expr *> Args,
+                        Decl *ContainingDecl) {
+  assert(ResultTy->isBooleanType());
+  std::optional<TokenEnds> Tokens = readTokenEnds(Evaluator, Args);
+  if (!Tokens)
+    return true;
+  std::string Text;
+  if (!readMacroText(C, Evaluator, Diagnoser, Range, Args[Tokens->Next],
+                     Args[Tokens->Next + 1], Tokens->First.getLocation(),
+                     "macro hover text argument is not a constant string",
+                     Text))
+    return true;
+
+  // The tokens' extent, as for a reference (mapRecordRange). An empty text,
+  // or no extent, records nothing and reports false.
+  std::optional<CharSourceRange> Extent =
+      mapRecordRange(C.getSourceManager(), C.getLangOpts(),
+                     Tokens->First.getLocation(), Tokens->Last.getLocation());
+  if (Text.empty() || !Extent)
+    return SetAndSucceed(Result, makeBool(C, false));
+
+  // The text is a string argument (Sema's cap reads it as one); Sema adds the
+  // expansion id.
+  PartialDiagnostic &PD =
+      Diagnoser(Extent->getBegin(), diag::remark_macro_hover);
+  PD << StringRef(Text);
   PD << *Extent;
   return SetAndSucceed(Result, makeBool(C, true));
 }

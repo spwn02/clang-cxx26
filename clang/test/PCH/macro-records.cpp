@@ -2,6 +2,7 @@
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -include-pch %t.pch -fsyntax-only -Rmacro-record -DCASE_INVOCATION %s 2>&1 | FileCheck %s --check-prefix=INVOCATION --implicit-check-not='remark: macro'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -include-pch %t.pch -fsyntax-only -Rmacro-record -fdiagnostics-print-source-range-info -DCASE_REFERENCE %s 2>&1 | FileCheck %s --check-prefix=REFERENCE --implicit-check-not='remark: macro'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -include-pch %t.pch -fsyntax-only -Rmacro-record -fdiagnostics-print-source-range-info -DCASE_NOTE %s 2>&1 | FileCheck %s --check-prefix=NOTE
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -include-pch %t.pch -fsyntax-only -Rmacro-record -fdiagnostics-print-source-range-info -DCASE_HOVER %s 2>&1 | FileCheck %s --check-prefix=HOVER --implicit-check-not='remark: macro'
 
 // The macro records of an invocation of a macro read back from a PCH. The
 // header evaluates nothing; each case has its own RUN and holds exactly one
@@ -21,4 +22,10 @@ int r = refer!(thing);
 #ifdef CASE_NOTE
 int r = annotate!(thing);
 // NOTE: macro-records.h:[[#]]:28: note: thing declared here
+#endif
+
+#ifdef CASE_HOVER
+int r = hint!(thing);
+// HOVER: macro-records.cpp:[[# @LINE - 1]]:15:{[[# @LINE - 1]]:15-[[# @LINE - 1]]:20}: remark: macro hover text=from the header expansion=1
+// HOVER: macro-records.cpp:[[# @LINE - 2]]:9:{[[# @LINE - 2]]:9-[[# @LINE - 2]]:21}: remark: macro invocation status=0 expansion=1 truncated=0
 #endif

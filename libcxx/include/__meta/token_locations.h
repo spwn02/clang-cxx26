@@ -187,6 +187,19 @@ consteval bool __refers_to(token __first, token __last, info __entity,
                         __entity, __rename_through);
 }
 
+// Hover text for the token (or __first..__last). Returns false, recording
+// nothing, for an empty text or tokens with no single file extent. A text
+// over 4096 bytes is cut on a UTF-8 boundary.
+consteval bool __hover(token __where, string_view __text) {
+  return __metafunction(__detail::__metafn_macro_hover, __where, __text.size(),
+                        __text.data());
+}
+
+consteval bool __hover(token __first, token __last, string_view __text) {
+  return __metafunction(__detail::__metafn_macro_hover, __first, __last,
+                        __text.size(), __text.data());
+}
+
 // A fix-it suggestion attached to a located expression-macro diagnostic.
 // Replacement and removal ranges include both endpoint tokens.
 struct __diagnostic_fixit {
