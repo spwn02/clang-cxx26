@@ -31,6 +31,12 @@
 // longer token (`a` in `4ac`) is made here: it carries the location of the
 // generated code, not of the letter, so the editor cannot go to it, and an
 // undeclared one is reported at the invocation.
+//
+// In an editor, hover on a command shows its documentation, and hover in the
+// formula shows the formula in Unicode (`(π / 4) d² + b`), with its value when
+// it is constant, after the value of each constant fraction, root, group or
+// power around the cursor (`√5 = 2.23607`). Completing `\frac` and `\sqrt`
+// inserts their brace groups, with a tab stop in each.
 
 #ifndef TEX_H
 #define TEX_H
@@ -55,14 +61,15 @@
 
 namespace tex_lib {
 
-// A command (written `\name`) and what the editor shows for it.
+// A command (written `\name`), what the editor shows for it, and what
+// completing it inserts when that is more than its name: a snippet.
 struct command {
-  std::string_view name, detail, doc;
+  std::string_view name, detail, doc, snippet = {};
 };
 
 inline constexpr command commands[] = {
-    {"frac", "\\frac{a}{b}", "A fraction: the numerator a over the denominator b, each in braces."},
-    {"sqrt", "\\sqrt{x}", "The square root of x, in braces."},
+    {"frac", "\\frac{a}{b}", "A fraction: the numerator a over the denominator b, each in braces.", "frac{$1}{$2}"},
+    {"sqrt", "\\sqrt{x}", "The square root of x, in braces.", "sqrt{$1}"},
     {"cdot", "a \\cdot b", "Multiplication."},
     {"times", "a \\times b", "Multiplication."},
     {"left", "\\left( ... \\right)", "An opening parenthesis, closed by \\right)."},
@@ -77,7 +84,152 @@ inline constexpr std::string_view greek_letters[] = {
     "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda",
     "mu",    "nu",   "xi",    "rho",   "sigma",   "tau",  "phi", "chi",   "psi",  "omega"};
 
+// A value as printf's %g writes it: six significant digits, trailing zeros
+// dropped, an exponent below 1e-4 and from 1e6 on (1.61803, 0.785398, 2,
+// 1.5e+07). The hover shows values so; std::format of a double is not
+// constexpr here.
+constexpr std::string format_value(double v) {
+  if (v != v)
+    return "nan";
+  std::string out;
+  if (std::bit_cast<std::uint64_t>(v) >> 63) {
+    out += '-';
+    v = -v;
+  }
+  if (v > std::numeric_limits<double>::max())
+    return out + "inf";
+  if (v == 0)
+    return out + "0";
+  auto power_of_ten = [](int k) { // exact up to 10^22
+    double power = 1;
+    for (int i = 0; i < k; ++i)
+      power *= 10;
+    return power;
+  };
+  auto scaled = [&](double x, int k) { // x * 10^k
+    for (; k > 22; k -= 22)
+      x *= 1e22;
+    for (; k < -22; k += 22)
+      x /= 1e22;
+    return k < 0 ? x / power_of_ten(-k) : x * power_of_ten(k);
+  };
+  // a * b - p exactly, for p the double nearest a * b (Dekker's product, with
+  // no fused multiply-add).
+  auto product_error = [](double a, double b, double p) {
+    constexpr double split = 134217729.0; // 2^27 + 1
+    const double ca = split * a, ah = ca - (ca - a), al = a - ah;
+    const double cb = split * b, bh = cb - (cb - b), bl = b - bh;
+    return ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+  };
+  int e = 0; // 10^e <= v < 10^(e + 1)
+  while (scaled(v, -e) >= 10)
+    ++e;
+  while (scaled(v, -e) < 1)
+    --e;
+  // Six digits, rounded to nearest as printf rounds v's exact value. When one
+  // exact power of ten scales v, `dropped` is what rounding the scaled value
+  // lost: its sign settles a scaled value that ends in exactly .5, and a true
+  // tie goes to even.
+  const int k = 5 - e;
+  const double six = scaled(v, k);
+  double dropped = 0;
+  if (k >= 0 && k <= 22) {
+    dropped = product_error(v, power_of_ten(k), six);
+  } else if (k < 0 && k >= -22) {
+    const double power = power_of_ten(-k), product = six * power;
+    dropped = (v - product) - product_error(six, power, product);
+  }
+  auto d = static_cast<std::uint64_t>(six);
+  const double rest = six - static_cast<double>(d);
+  if (rest > 0.5 || (rest == 0.5 && (dropped > 0 || (dropped == 0 && d % 2 == 1))))
+    ++d;
+  if (d >= 1000000) {
+    d /= 10;
+    ++e;
+  }
+  char digits[6];
+  for (int i = 5; i >= 0; --i, d /= 10)
+    digits[i] = static_cast<char>('0' + d % 10);
+  std::size_t n = 6;
+  while (n > 1 && digits[n - 1] == '0')
+    --n;
+  if (e < -4 || e >= 6) {
+    out += digits[0];
+    if (n > 1) {
+      out += '.';
+      out.append(digits + 1, n - 1);
+    }
+    out += e < 0 ? "e-" : "e+";
+    const int a = e < 0 ? -e : e;
+    if (a >= 100)
+      out += static_cast<char>('0' + a / 100);
+    out += static_cast<char>('0' + a / 10 % 10);
+    out += static_cast<char>('0' + a % 10);
+  } else if (e >= 0) {
+    const auto whole = static_cast<std::size_t>(e) + 1;
+    for (std::size_t i = 0; i < whole; ++i)
+      out += i < n ? digits[i] : '0';
+    if (n > whole) {
+      out += '.';
+      out.append(digits + whole, n - whole);
+    }
+  } else {
+    out += "0.";
+    out.append(static_cast<std::size_t>(-e - 1), '0');
+    out.append(digits, n);
+  }
+  return out;
+}
+
 namespace detail {
+
+// The entry of a command the parser handles. Every one has an entry (checked
+// below); a name without one would read past the table, which stops the
+// evaluation with an error instead of leaving a text out.
+consteval const command& entry_of(std::string_view name) {
+  std::size_t i = 0;
+  while (commands[i].name != name)
+    ++i;
+  return commands[i];
+}
+
+static_assert(!entry_of("frac").doc.empty() && !entry_of("sqrt").doc.empty() && !entry_of("cdot").doc.empty() &&
+                  !entry_of("times").doc.empty() && !entry_of("left").doc.empty() && !entry_of("right").doc.empty() &&
+                  !entry_of("pi").doc.empty(),
+              "every command the parser handles has its documentation");
+
+// How the hover writes each Greek letter, in the order of greek_letters.
+inline constexpr std::string_view greek_symbols[] = {"α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ",
+                                                     "μ", "ν", "ξ", "ρ", "σ", "τ", "φ", "χ", "ψ", "ω"};
+static_assert(std::size(greek_symbols) == std::size(greek_letters));
+
+// The symbol of a Greek letter (the parser asks only for those: past the
+// table is an error, as for entry_of).
+consteval std::string_view greek_symbol(std::string_view name) {
+  std::size_t i = 0;
+  while (greek_letters[i] != name)
+    ++i;
+  return greek_symbols[i];
+}
+
+inline constexpr std::string_view superscript_digits[] = {"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"};
+
+// An exponent as written, in superscript when it has only digits, '-' and
+// 'n'; otherwise ^(...).
+consteval std::string superscript(std::string_view exponent) {
+  std::string out;
+  for (char c : exponent) {
+    if (c >= '0' && c <= '9')
+      out += superscript_digits[c - '0'];
+    else if (c == '-')
+      out += "⁻";
+    else if (c == 'n')
+      out += "ⁿ";
+    else
+      return "^(" + std::string(exponent) + ")";
+  }
+  return out;
+}
 
 namespace mx = std::meta::__x;
 using std::meta::token;
@@ -162,6 +314,11 @@ struct lexeme {
   token tok{};                     // letter: the token the C++ name is
 };
 
+// How a node is written in Unicode, from the loosest binding to the tightest:
+// what decides the parentheses around it. An atom is a number, a letter (with
+// its subscript) or a symbol command (\pi, a Greek letter).
+enum class form { sum, quotient, product, negation, tight, atom };
+
 // A parsed piece of the formula: its code, or its value when it has no
 // variable (then `code` is empty until the value is needed as a literal).
 struct node {
@@ -169,6 +326,9 @@ struct node {
   double value = 0;
   token_sequence code; // atomic: a variable, a literal or a parenthesized expression
   std::size_t first = 0, last = 0; // the user's tokens it covers
+  std::size_t shown = 0, shown_end = 0; // its Unicode: the parser's unicode_[shown, shown_end)
+  form shape = form::atom;
+  bool has_text = false; // a hover text with its value covers its tokens
 };
 
 consteval bool is_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -199,6 +359,11 @@ public:
       unexpected(lex_[p_]);
     if (failed_)
       return {};
+    // The whole formula's hover text, over the whole argument.
+    std::string text = unicode_of(result);
+    if (result.constant)
+      text += " = " + format_value(result.value);
+    (void)mx::__hover(t_[0], t_[n_ - 1], text);
     return result.constant ? literal(result.value) : result.code;
   }
 
@@ -233,6 +398,14 @@ private:
   std::size_t p_ = 0;     // the lexeme being parsed
   std::size_t limit_ = 0; // one past the last lexeme of the group being parsed
   bool failed_ = false;
+  // The formula in Unicode, as the hover writes it: the first unicode_size_
+  // characters. The parse reads the formula in order and each node appends
+  // its own text as it is parsed, so a node is a range of this string (two
+  // offsets, not a string of its own: a node is copied often). The characters
+  // are copied one by one, not appended: a long formula stays within the
+  // evaluation's step limit.
+  std::string unicode_;
+  std::size_t unicode_size_ = 0;
 
   static constexpr std::size_t none = static_cast<std::size_t>(-1);
 
@@ -419,11 +592,66 @@ private:
     return n;
   }
 
+  // Appends to the Unicode.
+  consteval void write(std::string_view s) {
+    if (unicode_size_ + s.size() > unicode_.size())
+      unicode_.resize(2 * (unicode_size_ + s.size()));
+    char* out = unicode_.data();
+    for (char c : s)
+      out[unicode_size_++] = c;
+  }
+
+  // The node is what was written from `from` on.
+  consteval void shown_from(node& n, std::size_t from) const {
+    n.shown = from;
+    n.shown_end = unicode_size_;
+  }
+
+  // Puts the node written last in parentheses, when `parenthesized`. (The
+  // offsets of the nodes inside it move; none is read again.)
+  consteval void enclose(node& n, bool parenthesized) {
+    if (!parenthesized)
+      return;
+    const std::size_t end = unicode_size_;
+    write("()");
+    char* out = unicode_.data();
+    for (std::size_t i = end; i > n.shown; --i)
+      out[i] = out[i - 1];
+    out[n.shown] = '(';
+    out[end + 1] = ')';
+    n.shown_end = unicode_size_;
+  }
+
+  consteval std::string unicode_of(const node& n) const { return unicode_.substr(n.shown, n.shown_end - n.shown); }
+
+  // An atom of the formula, as the hover writes it.
+  consteval node atom(node n, std::string_view shown) {
+    const std::size_t from = unicode_size_;
+    write(shown);
+    shown_from(n, from);
+    return n;
+  }
+
+  // A number: its value, written as it is in the formula.
+  consteval node number(const lexeme& l) { return atom(constant(l.value, l.first, l.last), l.text); }
+
   // The node's code, a literal if it has none.
   consteval token_sequence code_of(const node& n) const { return n.constant ? literal(n.value) : n.code; }
 
-  consteval void role_command(const lexeme& command) {
+  // A command is a macro (its role), and its hover text is its documentation.
+  consteval void mark_command(const lexeme& command) {
     (void)mx::__role(t_[command.first], t_[command.last], mx::__semantic_token_kind::macro);
+    (void)mx::__hover(t_[command.first], t_[command.last], entry_of(command.text).doc);
+  }
+
+  // The hover text of a constant node: its formula and value. Not for the
+  // whole formula (run() writes that one), for an atom or a group around one,
+  // or for a node that has the text already (a group around a fraction).
+  consteval void value_text(node& n) {
+    if (!n.constant || n.has_text || n.shape == form::atom || (n.first == 0 && n.last == n_ - 1))
+      return;
+    (void)mx::__hover(t_[n.first], t_[n.last], unicode_of(n) + " = " + format_value(n.value));
+    n.has_text = true;
   }
 
   // Can this lexeme begin an operand (a factor of a product)?
@@ -461,6 +689,7 @@ private:
         return {};
       }
       const bool subtract = op.k == lex::minus;
+      write(subtract ? " − " : " + ");
       node rhs = parse_product();
       if (failed_)
         return {};
@@ -483,6 +712,10 @@ private:
           chain += ^^{ + \(code_of(rhs)) };
       }
       acc.last = rhs.last;
+      enclose(rhs, rhs.shape == form::sum || rhs.shape == form::negation);
+      acc.shown_end = unicode_size_;
+      acc.shape = form::sum;
+      acc.has_text = false;
     }
     if (open)
       acc.code = ^^{ (\(chain)) };
@@ -502,13 +735,16 @@ private:
       const char how = op.k == lex::slash ? '/' : '*';
       if (written) {
         if (op.k == lex::command)
-          role_command(op);
+          mark_command(op);
         ++p_;
         if (at_end() || !begins_operand(lex_[p_])) {
           fail(op, "expected an operand after '" + described(op) + "'");
           return {};
         }
       }
+      // Implicit multiplication is one space: (π / 4) d².
+      enclose(acc, acc.shape == form::sum || acc.shape == form::quotient);
+      write(!written ? " " : op.k == lex::slash ? " / " : op.text == "cdot" ? " · " : " × ");
       node rhs = written ? parse_signed() : parse_power();
       if (failed_)
         return {};
@@ -536,6 +772,10 @@ private:
           chain += ^^{ / \(code_of(rhs)) };
       }
       acc.last = rhs.last;
+      enclose(rhs, rhs.shape <= form::negation);
+      acc.shown_end = unicode_size_;
+      acc.shape = how == '/' ? form::quotient : form::product;
+      acc.has_text = false;
     }
     if (open)
       acc.code = ^^{ (\(chain)) };
@@ -551,10 +791,17 @@ private:
       fail(sign, "expected an operand after '" + std::string(sign.text) + "'");
       return {};
     }
+    const std::size_t from = unicode_size_;
+    if (sign.k == lex::minus)
+      write("−");
     node operand = parse_signed();
     if (failed_ || sign.k == lex::plus)
       return operand;
     operand.first = sign.first;
+    enclose(operand, operand.shape <= form::negation);
+    shown_from(operand, from);
+    operand.shape = form::negation;
+    operand.has_text = false;
     if (operand.constant) {
       operand.value = -operand.value;
       return operand;
@@ -571,6 +818,7 @@ private:
     const lexeme caret = lex_[p_++];
     long long exponent = 0;
     std::size_t exponent_first = caret.first, exponent_last = caret.last;
+    std::string written; // the exponent, as written
     if (at_end()) {
       fail(caret, "exponent must be an integer");
       return {};
@@ -589,11 +837,13 @@ private:
         return {};
       }
       exponent = integer_exponent(lex_[i], negative);
+      written = (negative ? "-" : "") + std::string(lex_[i].text);
       exponent_first = lex_[open].first;
       exponent_last = lex_[close].last;
       p_ = close + 1;
     } else if (lex_[p_].k == lex::number && lex_[p_].integer) {
       exponent = integer_exponent(lex_[p_], false);
+      written = lex_[p_].text;
       exponent_first = lex_[p_].first;
       exponent_last = lex_[p_].last;
       ++p_;
@@ -605,7 +855,15 @@ private:
       fail(exponent_first, exponent_last, "exponent is out of range");
       return {};
     }
-    return power(base, exponent, exponent_last);
+    node result = power(base, exponent, exponent_last);
+    if (failed_)
+      return {};
+    enclose(base, base.shape != form::atom);
+    write(superscript(written));
+    shown_from(result, base.shown);
+    result.shape = form::tight;
+    value_text(result);
+    return result;
   }
 
   // The exponent a number lexeme stands for; one that is too big for the
@@ -667,9 +925,9 @@ private:
         out_of_range(l.first, l.last);
         return {};
       }
-      return constant(l.value, l.first, l.last);
+      return number(l);
     case lex::letter:
-      return parse_variable(l.tok, l.first, l.last);
+      return parse_variable(l.tok, l.text, l.first, l.last);
     case lex::command:
       return parse_command(l);
     case lex::lbrace:
@@ -702,16 +960,20 @@ private:
       unexpected(lex_[p_]);
     limit_ = saved_limit;
     p_ = close + 1;
+    if (failed_)
+      return {};
     inner.first = first;
     inner.last = lex_[close].last;
+    value_text(inner);
     return inner;
   }
 
   // A variable: the user's token or a made one, with an optional subscript.
-  consteval node parse_variable(token name, std::size_t first, std::size_t last) {
+  // `shown` is how the hover writes it.
+  consteval node parse_variable(token name, std::string_view shown, std::size_t first, std::size_t last) {
     ++p_;
     if (at_end() || lex_[p_].k != lex::under)
-      return expression(^^{ static_cast<double>(\(name)) }, first, last);
+      return atom(expression(^^{ static_cast<double>(\(name)) }, first, last), shown);
     const lexeme under = lex_[p_++];
     token_sequence index;
     std::size_t index_last;
@@ -731,21 +993,34 @@ private:
       }
       index_last = close;
       p_ = match_[p_] + 1;
-      return expression(^^{ static_cast<double>(\(name)[(\(index))]) }, first, index_last);
+      node n = atom(expression(^^{ static_cast<double>(\(name)[(\(index))]) }, first, index_last), shown);
+      write("_{");
+      for (std::size_t k = open + 1; k < close; ++k)
+        write(sp_[k]);
+      write("}");
+      shown_from(n, n.shown);
+      return n;
     }
+    std::string_view subscript;
     if (!at_end() && lex_[p_].k == lex::letter) {
       index = ^^{ \(lex_[p_].tok) };
+      subscript = lex_[p_].text;
       index_last = lex_[p_].last;
       ++p_;
     } else if (!at_end() && lex_[p_].k == lex::number && lex_[p_].integer) {
       index = std::meta::tokenize(static_cast<long long>(lex_[p_].value));
+      subscript = lex_[p_].text;
       index_last = lex_[p_].last;
       ++p_;
     } else {
       fail(under, "expected a subscript after '_'");
       return {};
     }
-    return expression(^^{ static_cast<double>(\(name)[\(index)]) }, first, index_last);
+    node n = atom(expression(^^{ static_cast<double>(\(name)[\(index)]) }, first, index_last), shown);
+    write("_");
+    write(subscript);
+    shown_from(n, n.shown);
+    return n;
   }
 
   // A token of an index in braces: a name, an integer, or + - * / % ( ).
@@ -768,9 +1043,9 @@ private:
   consteval node parse_command(const lexeme& command) {
     const std::string_view name = command.text;
     if (name == "pi") {
-      role_command(command);
+      mark_command(command);
       ++p_;
-      return constant(std::numbers::pi_v<double>, command.first, command.last);
+      return atom(constant(std::numbers::pi_v<double>, command.first, command.last), "π");
     }
     if (name == "frac")
       return parse_frac(command);
@@ -779,7 +1054,7 @@ private:
     if (name == "left")
       return parse_left(command);
     if (is_greek(name))
-      return parse_variable(command.tok, command.first, command.last);
+      return parse_variable(command.tok, greek_symbol(name), command.first, command.last);
     if (name == "cdot" || name == "times" || name == "right") {
       unexpected(command);
       return {};
@@ -814,7 +1089,7 @@ private:
 
   // \frac{a}{b}: a / b.
   consteval node parse_frac(const lexeme& command) {
-    role_command(command);
+    mark_command(command);
     ++p_;
     if (!at_argument()) {
       fail(command, "\\frac expects 2 arguments");
@@ -827,12 +1102,16 @@ private:
       return {};
     }
     const std::size_t numerator_open = p_;
+    const std::size_t from = unicode_size_;
     node numerator = parse_group(numerator_open, first_close, first_close, lex_[numerator_open].first);
     if (failed_)
       return {};
+    enclose(numerator, numerator.shape != form::atom);
+    write(" / ");
     node denominator = parse_group(p_, match_[p_], match_[p_], lex_[p_].first);
     if (failed_)
       return {};
+    enclose(denominator, denominator.shape != form::atom);
     if (denominator.constant && denominator.value == 0) {
       fail(denominator.first, denominator.last, "division by zero");
       return {};
@@ -848,33 +1127,41 @@ private:
     } else {
       result = expression(^^{ (\(code_of(numerator)) / \(code_of(denominator))) }, command.first, denominator.last);
     }
+    shown_from(result, from);
+    result.shape = form::quotient;
+    value_text(result);
     return result;
   }
 
   // \sqrt{x}: the square root.
   consteval node parse_sqrt(const lexeme& command) {
-    role_command(command);
+    mark_command(command);
     ++p_;
     if (!at_argument()) {
       fail(command, "\\sqrt expects 1 argument");
       return {};
     }
+    const std::size_t from = unicode_size_;
+    write("√");
     node radicand = parse_group(p_, match_[p_], match_[p_], lex_[p_].first);
     if (failed_)
       return {};
-    if (radicand.constant) {
-      if (radicand.value < 0) {
-        fail(radicand.first, radicand.last, "square root of a negative number");
-        return {};
-      }
-      return constant(std::sqrt(radicand.value), command.first, radicand.last);
+    enclose(radicand, radicand.shape != form::atom);
+    if (radicand.constant && radicand.value < 0) {
+      fail(radicand.first, radicand.last, "square root of a negative number");
+      return {};
     }
-    return expression(^^{ ::std::sqrt(\(radicand.code)) }, command.first, radicand.last);
+    node result = radicand.constant ? constant(std::sqrt(radicand.value), command.first, radicand.last)
+                                    : expression(^^{ ::std::sqrt(\(radicand.code)) }, command.first, radicand.last);
+    shown_from(result, from);
+    result.shape = form::tight;
+    value_text(result);
+    return result;
   }
 
   // \left( ... \right): a parenthesized formula.
   consteval node parse_left(const lexeme& command) {
-    role_command(command);
+    mark_command(command);
     ++p_;
     if (at_end() || lex_[p_].k != lex::lparen || match_[p_] == none || match_[p_] >= limit_) {
       fail(command, "expected '(' after \\left");
@@ -885,7 +1172,7 @@ private:
       fail(lex_[close], "expected '\\right' before ')'");
       return {};
     }
-    role_command(lex_[close - 1]);
+    mark_command(lex_[close - 1]);
     return parse_group(p_, close, close - 1, command.first);
   }
 };
@@ -913,8 +1200,11 @@ __macro tex(std::meta::token_sequence ts = ^^{}) {
         continue;
       if (i == 0 || std::string_view(std::meta::stringize(ts[i - 1])) != "\\")
         return ^^{ \(ts[i]) };
-      for (const tex_lib::command& c : tex_lib::commands)
-        (void)mx::__complete(ts[i], c.name, c.name, mx::__completion_kind::keyword, c.detail, c.doc);
+      for (const tex_lib::command& c : tex_lib::commands) {
+        const bool snippet = !c.snippet.empty();
+        (void)mx::__complete(ts[i], c.name, snippet ? c.snippet : c.name, mx::__completion_kind::keyword, c.detail,
+                             c.doc, snippet);
+      }
       for (std::string_view g : tex_lib::greek_letters) {
         const std::string doc = "The Greek letter " + std::string(g) + ": the C++ variable " + std::string(g) + ".";
         (void)mx::__complete(ts[i], g, g, mx::__completion_kind::keyword, "Greek letter", doc);

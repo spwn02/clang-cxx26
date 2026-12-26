@@ -80,7 +80,7 @@ std::string wrapped() { return ID(tr!<messages>(cart.items, count = 1)); }
 
 // The macro reports an error.
 auto failed = tr!<messages>(greeting.helo, name = 1);
-
+auto missing = tr!<messages>(greeting.hello);
 #elif defined(CASE_COMPLETE_FIRST)
 
 auto first = tr!<messages>();
@@ -145,6 +145,9 @@ auto in_arg = tr!<messages>(cart.items, count = cou);
 // FAILROLE: tr.cpp:82:29: remark: macro role kind=11 modifiers=0 expansion=
 // FAILROLE: tr.cpp:82:38: remark: macro role kind=11 modifiers=0 expansion=
 // FAILROLE: tr.cpp:82:44: remark: macro role kind=2 modifiers=0 expansion=
+// FAILROLE: tr.cpp:83:30: error: missing argument 'name' for 'greeting.hello'
+// FAILROLE: tr.cpp:83:30: remark: macro role kind=11 modifiers=0 expansion=
+// FAILROLE: tr.cpp:83:39: remark: macro role kind=11 modifiers=0 expansion=
 
 // Completing at the first segment: the first segments of the catalog, as
 // values; no later segment and no error.
@@ -160,3 +163,19 @@ auto in_arg = tr!<messages>(cart.items, count = cou);
 // ordinary C++ completion offers the variable; the macro offers no candidate
 // of its own.
 // ARG: COMPLETION: counter : [#int#]counter
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=HOVER --implicit-check-not='remark: macro hover'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=FAILHOVER --implicit-check-not='remark: macro hover'
+
+// Hover text (K9): a known key, from its first segment to its last, shows its
+// message text as written in the catalog, also inside a preprocessor macro
+// argument.
+// HOVER: tr.cpp:74:52:{74:52-74:66}: remark: macro hover text=Hello, {name}! expansion=
+// HOVER: tr.cpp:75:54:{75:54-75:64}: remark: macro hover text={count} items in your cart expansion=
+// HOVER: tr.cpp:77:49:{77:49-77:59}: remark: macro hover text={count} items in your cart expansion=
+
+// An unknown key has no text; a known key keeps its text when the invocation
+// reports an error after the lookup (a missing argument: status 1).
+// FAILHOVER: tr.cpp:82:15:{82:15-82:53}: remark: macro invocation status=1
+// FAILHOVER: tr.cpp:83:30:{83:30-83:44}: error: missing argument 'name' for 'greeting.hello'
+// FAILHOVER: tr.cpp:83:30:{83:30-83:44}: remark: macro hover text=Hello, {name}! expansion=[[#M:]] [-Rmacro-record]
+// FAILHOVER: tr.cpp:83:16:{83:16-83:45}: remark: macro invocation status=1 expansion=[[#M]]

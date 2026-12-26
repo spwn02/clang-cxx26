@@ -50,5 +50,21 @@
   "label": "completion-in-arg",
   "pre": 300,
   "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 4,
+  "col": 33,
+  "label": "hover-key",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 5,
+  "col": 38,
+  "label": "hover-key-failed",
+  "pre": 300,
+  "wait": 500
  }
 ]

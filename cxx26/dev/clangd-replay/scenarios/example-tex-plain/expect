@@ -1,0 +1,8 @@
+# An editor without snippets gets the plain text of tex!'s snippet candidates:
+# \frac's brace groups without their tab stops, and no snippet format (a must
+# line matches the whole item); a plain candidate is unchanged.
+completion-command must frac edits= insertText=frac{}{} kind=14 detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces.
+completion-command must sqrt edits= insertText=sqrt{} kind=14 detail=\sqrt{x} documentation=The square root of x, in braces.
+completion-command must pi edits= insertText=pi kind=14 detail=3.14159... documentation=The constant pi.
+completion-command must-contain insertText=frac{}{}
+completion-command never-contain insertTextFormat=2

@@ -25,6 +25,9 @@
 // argument, at the argument; an argument no placeholder uses is a warning with
 // a fix-it that removes it. The result is a run-time std::string (constant
 // evaluation is not promised: libc++'s constexpr std::format has bugs).
+//
+// In an editor, hover on a known key shows its message text, as the catalog
+// writes it.
 
 #ifndef TR_H
 #define TR_H
@@ -292,6 +295,9 @@ private:
   // The text with each {name} as {index}, marking the arguments used and
   // reporting the placeholders no argument supplies.
   consteval void rewrite(const entry& e) {
+    // The key's hover text: the message, as written (also when an argument is
+    // missing below).
+    (void)mx::__hover(t_[0], t_[key_last_], e.text);
     const std::string_view text = e.text;
     const std::size_t n = text.size();
     std::vector<std::string_view> missing;

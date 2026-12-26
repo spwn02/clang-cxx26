@@ -41,6 +41,30 @@
   "wait": 500
  },
  {
+  "hover": true,
+  "line": 3,
+  "col": 42,
+  "label": "hover-sqrt",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 3,
+  "col": 47,
+  "label": "hover-five",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 3,
+  "col": 51,
+  "label": "hover-two",
+  "pre": 300,
+  "wait": 500
+ },
+ {
   "line": 1,
   "col": 0,
   "diagnostics": "diagnostics",

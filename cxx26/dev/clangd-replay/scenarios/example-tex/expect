@@ -47,11 +47,14 @@ semantic-tokens never-contain 13:59:1:unknown
 hover-b must-contain ### param --- ```cpp // In area double b ```
 hover-b must-contain Type: `double`
 hover-b never-contain param `d`
+# After it, the whole formula in Unicode (it has variables: no value).
+hover-b must-contain d² + b
 hover-d must-contain ### param --- ```cpp // In area double d ```
 hover-d never-contain param `b`
-# A letter split out of '4ac' is a made token: it has no hover today (a gap,
-# K5/K6), and it is not the parameter 'a' either.
-hover-split-a must-contain NOTHING
+# A letter split out of '4ac' is a made token: it has no C++ hover of its own
+# (a gap, K5/K6), and it is not the parameter 'a' either. The hover shows the
+# whole formula's text (K9), the token's three factors.
+hover-split-a must-contain 4 a c
 hover-split-a never-contain param `a`
 # The wrong formulas are reported where they are: the zero denominator at its
 # braces, the unknown command at its tokens, an undeclared split letter at
@@ -65,9 +68,11 @@ diagnostics never-contain identifier 'a'
 diagnostics never-contain did not produce a token sequence
 # Completing '\fr': every command as a keyword (kind 14 in the editor) with
 # its form and a sentence, then the Greek letters; no ordinary C++ item (fread
-# is one that starts with "fr"), no command that does not exist.
-completion-command must frac edits= insertText=frac kind=14 detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces.
-completion-command must sqrt edits= insertText=sqrt kind=14 detail=\sqrt{x} documentation=The square root of x, in braces.
+# is one that starts with "fr"), no command that does not exist. \frac and
+# \sqrt insert their brace groups as a snippet (format 2) with a tab stop in
+# each.
+completion-command must frac edits= insertText=frac{$1}{$2} kind=14 detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces. insertTextFormat=2
+completion-command must sqrt edits= insertText=sqrt{$1} kind=14 detail=\sqrt{x} documentation=The square root of x, in braces. insertTextFormat=2
 completion-command must pi edits= insertText=pi kind=14 detail=3.14159... documentation=The constant pi.
 completion-command must alpha edits= insertText=alpha kind=14 detail=Greek letter documentation=The Greek letter alpha: the C++ variable alpha.
 completion-command never-contain insertText=sin
@@ -86,13 +91,28 @@ completion-bare never-contain macro_kit
 # In the denominator of a \frac that is missing (the formula is unfinished
 # around the cursor, which counts as closed): the same candidates, no error
 # item.
-completion-inside must frac edits= insertText=frac kind=14 detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces.
+completion-inside must frac edits= insertText=frac{$1}{$2} kind=14 detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces. insertTextFormat=2
 completion-inside must lambda edits= insertText=lambda kind=14 detail=Greek letter documentation=The Greek letter lambda: the C++ variable lambda.
 completion-inside never-contain insertText=sin
 completion-inside never-contain insertText=auto
 completion-inside never-contain macro_kit
-# Hover on a command shows only what the whole invocation is (its type and
-# folded value), not what the command is: no documentation (a gap, K9).
+# Hover on a command shows what the whole invocation is (its type and folded
+# value), then the macro's texts (K9), innermost first: the command's
+# documentation, then the whole formula in Unicode with its value.
 hover-frac must-contain Type: `double`
 hover-frac must-contain Value = `1.618034e+00`
-hover-frac never-contain A fraction
+hover-frac must-contain A fraction: the numerator a over the denominator b
+hover-frac must-contain = 1.61803
+hover-frac must-contain √5
+# In the numerator, \sqrt: its documentation, the root's value, the
+# numerator's value, after the expression's type.
+hover-sqrt must-contain The square root of x
+hover-sqrt must-contain 2.23607
+hover-sqrt must-contain 3.23607
+hover-sqrt must-contain Type: `double`
+# A number has no value text of its own, nor does a group around one: the 5
+# shows the root around it, the 2 only the whole formula.
+hover-five must-contain √5 = 2.23607
+hover-five never-contain 5 = 5
+hover-two must-contain (1 + √5) / 2 = 1.61803
+hover-two never-contain 2 = 2

@@ -42,3 +42,8 @@ completion-first never-contain insertText=empty
 # and the macro offers no candidate of its own.
 completion-in-arg must counter edits= insertText=counter kind=6 detail= documentation=
 completion-in-arg never-contain detail=message
+# Hover on a key shows its message text (K9), over the whole key; in an
+# invocation that reports an error after the lookup (a missing argument) too.
+hover-key must-contain Hello, {name}
+hover-key never-contain items in your cart
+hover-key-failed must-contain Hello, {name}

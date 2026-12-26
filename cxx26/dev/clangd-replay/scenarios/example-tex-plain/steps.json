@@ -1,0 +1,11 @@
+[
+ {
+  "line": 3,
+  "col": 42,
+  "request": "textDocument/completion",
+  "match": "",
+  "label": "completion-command",
+  "pre": 4000,
+  "wait": 500
+ }
+]

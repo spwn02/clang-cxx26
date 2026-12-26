@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <string>
 #include <type_traits>
 
 #include "tex.h"
@@ -79,6 +80,32 @@ constexpr double quadratic(double a, double b, double c) { return tex!(\frac{-b 
 static_assert(quadratic(1, -3, 2) == 2.0);
 constexpr double inverse_square(double r) { return tex!(r^{-2}); }
 static_assert(inverse_square(2) == 0.25);
+
+// ---------------------------------------- values in the hover texts ----
+
+// A value as printf's %g writes it: six significant digits, trailing zeros and
+// a trailing point dropped, an exponent below 1e-4 and from 1e6 on.
+static_assert(tex_lib::format_value((1 + std::sqrt(5.0)) / 2) == "1.61803");
+static_assert(tex_lib::format_value(std::sqrt(5.0)) == "2.23607");
+static_assert(tex_lib::format_value(1 + std::sqrt(5.0)) == "3.23607");
+static_assert(tex_lib::format_value(std::numbers::pi / 4) == "0.785398");
+static_assert(tex_lib::format_value(2) == "2");
+static_assert(tex_lib::format_value(1.5e7) == "1.5e+07");
+// Rounding that carries into a new digit, and the limits of the plain form.
+static_assert(tex_lib::format_value(999999.5) == "1e+06");
+static_assert(tex_lib::format_value(0.9999995) == "1");
+static_assert(tex_lib::format_value(100000) == "100000");
+static_assert(tex_lib::format_value(1e6) == "1e+06");
+static_assert(tex_lib::format_value(1234567) == "1.23457e+06");
+static_assert(tex_lib::format_value(0.0001) == "0.0001");
+static_assert(tex_lib::format_value(0.00012345678) == "0.000123457");
+static_assert(tex_lib::format_value(1e-5) == "1e-05");
+static_assert(tex_lib::format_value(1e300) == "1e+300");
+static_assert(tex_lib::format_value(5e-324) == "4.94066e-324");
+// Zero and signs.
+static_assert(tex_lib::format_value(0) == "0");
+static_assert(tex_lib::format_value(-0.0) == "-0");
+static_assert(tex_lib::format_value(-2.5) == "-2.5");
 
 // ----------------------------------------------------------- run time ----
 

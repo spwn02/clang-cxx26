@@ -215,12 +215,13 @@ double instantiated = in_template<int>();
 // FAILROLE: tex.cpp:74:33: remark: macro role kind=18 modifiers=0 expansion=
 
 // Completing '\fr': every command, as a keyword (6) with its form as detail
-// and a sentence as documentation, then every Greek letter. No other
-// candidate: no ordinary C++ completion (a "COMPLETION:" line), no sin, and no
-// documentation left empty.
-// COMMAND: remark: macro completion kind=6 label=frac insert=frac detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces.
-// COMMAND: remark: macro completion kind=6 label=sqrt insert=sqrt detail=\sqrt{x} documentation=The square root of x, in braces.
-// COMMAND: remark: macro completion kind=6 label=pi insert=pi detail=3.14159... documentation=The constant pi.
+// and a sentence as documentation, then every Greek letter. \frac and \sqrt
+// insert their brace groups, as a snippet with a tab stop in each; the other
+// commands are plain text. No other candidate: no ordinary C++ completion (a
+// "COMPLETION:" line), no sin, and no documentation left empty.
+// COMMAND: remark: macro completion kind=6 label=frac insert=frac{$1}{$2} detail=\frac{a}{b} documentation=A fraction: the numerator a over the denominator b, each in braces. snippet=1
+// COMMAND: remark: macro completion kind=6 label=sqrt insert=sqrt{$1} detail=\sqrt{x} documentation=The square root of x, in braces. snippet=1
+// COMMAND: remark: macro completion kind=6 label=pi insert=pi detail=3.14159... documentation=The constant pi. snippet=0
 // COMMAND: remark: macro completion kind=6 label=alpha insert=alpha detail=Greek letter documentation=The Greek letter alpha: the C++ variable alpha.
 // COMMAND: remark: macro completion kind=6 label=omega insert=omega detail=Greek letter documentation=The Greek letter omega: the C++ variable omega.
 
@@ -254,3 +255,25 @@ double instantiated = in_template<int>();
 // RECAST: DeclRefExpr {{.*}}tex.cpp:107:28> 'double' lvalue Var {{.*}} 'k'
 // RECAST: DeclRefExpr {{.*}}tex.cpp:107:35> 'double' lvalue Var {{.*}} 'beta'
 // RECAST: DoReturnStmt
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_HOVER -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=HOVER --implicit-check-not='remark: macro hover'
+
+#if defined(CASE_HOVER)
+constexpr double golden = tex!(\frac{1 + \sqrt{5}}{2});
+double area(double d, double b) { return tex!(\frac{\pi}{4} d^2 + b); }
+#endif
+
+// Hover texts (K9), in the order recorded: each command's documentation over
+// its backslash and name; the value of each constant fraction, root, group or
+// power that is not the whole formula, in Unicode; and the whole formula over
+// the whole argument, with its value when it is constant. An atom (a number,
+// a letter, \pi) and a group around one ({5}, {2}, {\pi}) get no value text,
+// and neither does a part with a variable (d^2).
+// HOVER: tex.cpp:[[# @LINE - 10]]:32:{[[# @LINE - 10]]:32-[[# @LINE - 10]]:37}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#G:]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 11]]:42:{[[# @LINE - 11]]:42-[[# @LINE - 11]]:47}: remark: macro hover text=The square root of x, in braces. expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 12]]:42:{[[# @LINE - 12]]:42-[[# @LINE - 12]]:50}: remark: macro hover text=√5 = 2.23607 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 13]]:37:{[[# @LINE - 13]]:37-[[# @LINE - 13]]:51}: remark: macro hover text=1 + √5 = 3.23607 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 14]]:32:{[[# @LINE - 14]]:32-[[# @LINE - 14]]:54}: remark: macro hover text=(1 + √5) / 2 = 1.61803 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 14]]:47:{[[# @LINE - 14]]:47-[[# @LINE - 14]]:52}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#A:]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 15]]:53:{[[# @LINE - 15]]:53-[[# @LINE - 15]]:56}: remark: macro hover text=The constant pi. expansion=[[#A]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 16]]:47:{[[# @LINE - 16]]:47-[[# @LINE - 16]]:60}: remark: macro hover text=π / 4 = 0.785398 expansion=[[#A]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 17]]:47:{[[# @LINE - 17]]:47-[[# @LINE - 17]]:68}: remark: macro hover text=(π / 4) d² + b expansion=[[#A]] [-Rmacro-record]
