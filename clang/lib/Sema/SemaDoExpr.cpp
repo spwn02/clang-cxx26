@@ -345,6 +345,42 @@ void Sema::convertDivergingReturnOperands(Stmt *Body, QualType ResultType,
   }
 }
 
+/// The implicit function that holds the block-scope declarations of a body
+/// that is parsed where the current context cannot: the DeclContext of a
+/// do-expression, or of a match expression, at namespace scope, in a default
+/// member initializer, in a default argument.
+static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
+  ASTContext &Context = S.Context;
+  // `void ()`, with a prototype: a local class declared in the body records
+  // this as its enclosing function, and the Itanium mangler casts that
+  // function's type to FunctionProtoType unconditionally.
+  QualType FnTy = Context.getFunctionType(Context.VoidTy, {},
+                                          FunctionProtoType::ExtProtoInfo());
+  auto *SyntheticFD =
+      FunctionDecl::Create(Context, S.CurContext, Loc, Loc,
+                           &Context.Idents.get(FunctionDecl::DoExprBodyName),
+                           FnTy, /*TInfo=*/nullptr, SC_None);
+  SyntheticFD->setImplicit();
+  // Parented in a class (the default-member-initializer case) it needs an
+  // access specifier of its own, for the same assertion it exists to avoid.
+  // It is never added to the class's lookup, so the value is immaterial.
+  if (S.CurContext->isRecord())
+    SyntheticFD->setAccess(AS_public);
+  return SyntheticFD;
+}
+
+Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
+                                                 SourceLocation MatchLoc)
+    : S(S), SavedContext(S.CurContext) {
+  // A function body, a lambda body, the body of a do-expression (the context
+  // of its own, hidden or not) already holds the variables. So does the body
+  // of a requires-expression, a block or an expansion statement that is in one.
+  if (S.CurContext->isFunctionOrMethod() ||
+      isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true)))
+    return;
+  S.CurContext = buildHiddenBodyContext(S, MatchLoc);
+}
+
 void Sema::ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,
                             unsigned TemplateDepth) {
   // The body forms a protected target for branch diagnostics: jumps may leave
@@ -387,21 +423,7 @@ void Sema::ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,
   //     member of the class -- which is wrong, and asserts outright for a
   //     const variable or a local class (AccessDeclContextCheck).
   if (!CurContext->isFunctionOrMethod()) {
-    // `void ()`, with a prototype: a local class declared in the body records
-    // this as its enclosing function, and the Itanium mangler casts that
-    // function's type to FunctionProtoType unconditionally.
-    QualType FnTy = Context.getFunctionType(Context.VoidTy, {},
-                                            FunctionProtoType::ExtProtoInfo());
-    auto *SyntheticFD =
-        FunctionDecl::Create(Context, CurContext, DoLoc, DoLoc,
-                             &Context.Idents.get(FunctionDecl::DoExprBodyName),
-                             FnTy, /*TInfo=*/nullptr, SC_None);
-    SyntheticFD->setImplicit();
-    // Parented in a class (the default-member-initializer case) it needs an
-    // access specifier of its own, for the same assertion it exists to avoid.
-    // It is never added to the class's lookup, so the value is immaterial.
-    if (CurContext->isRecord())
-      SyntheticFD->setAccess(AS_public);
+    FunctionDecl *SyntheticFD = buildHiddenBodyContext(*this, DoLoc);
     Entry.SavedContext = CurContext;
     CurContext = SyntheticFD;
   }

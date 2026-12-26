@@ -56,3 +56,5 @@
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-linux-gnu -include-pch %t.45.pch -x c++ /dev/null -emit-llvm -o - | grep -E '^(@|define)' | sed -E 's/[0-9]{3,}/N/g; s/ #[0-9]+ .*//; s/, align.*//; s/_GLOBAL__sub_I_[A-Za-z0-9_.]*/_GLOBAL__sub_I/g' | sort > %t.from-pch4.txt
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-linux-gnu -emit-llvm -o - %S/../CodeGenCXX/cxx2d-nested-decomposition.cpp | grep -E '^(@|define)' | sed -E 's/[0-9]{3,}/N/g; s/ #[0-9]+ .*//; s/, align.*//; s/_GLOBAL__sub_I_[A-Za-z0-9_.]*/_GLOBAL__sub_I/g' | sort > %t.direct4.txt
 // RUN: diff %t.direct4.txt %t.from-pch4.txt
+// RUN: %clang_cc1 -triple x86_64-unknown-unknown -std=c++2d -O0 -emit-pch -o %t.46.pch %S/../CodeGenCXX/PatternMatching/match-namespace-scope-variables.cpp
+// RUN: %clang_cc1 -triple x86_64-unknown-unknown -std=c++2d -O0 -include-pch %t.46.pch -x c++ /dev/null -emit-llvm -o - | FileCheck %S/../CodeGenCXX/PatternMatching/match-namespace-scope-variables.cpp --check-prefix=O0

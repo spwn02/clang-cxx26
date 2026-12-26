@@ -8318,6 +8318,29 @@ public:
            FunctionScopes.size() == DoExprStack.back().FunctionScopeDepth;
   }
 
+  /// Makes the variables of a match expression (the pattern variables, the
+  /// variable that holds the subject, the variables of an init-statement)
+  /// belong to the match, as the variables of a function body belong to it,
+  /// where the current context is not a function body: a match expression in
+  /// an initializer at namespace scope, in a default member initializer, in a
+  /// default argument. The declarations are made in a hidden function-like
+  /// DeclContext, the one a do-expression has there (see ActOnStartDoExpr), and
+  /// not in the namespace or the class, where the pattern variable of one match
+  /// conflicts with that of another, is looked up from the declarations that
+  /// follow, and is an object with static storage duration. It does nothing in
+  /// a function body. The previous context is current again when this is
+  /// destroyed.
+  class MatchBodyContextRAII {
+    Sema &S;
+    DeclContext *SavedContext;
+
+  public:
+    MatchBodyContextRAII(Sema &S, SourceLocation MatchLoc);
+    ~MatchBodyContextRAII() { S.CurContext = SavedContext; }
+    MatchBodyContextRAII(const MatchBodyContextRAII &) = delete;
+    MatchBodyContextRAII &operator=(const MatchBodyContextRAII &) = delete;
+  };
+
   /// Action invoked when parsing/transformation begins a do-expression.
   /// `ExplicitType` is empty if no `-> Type` was written.
   void ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,

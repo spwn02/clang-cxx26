@@ -20339,6 +20339,7 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
   }
+  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   if (LHS.isInvalid())
     return ExprError();
   bool SubjectIsXValue = HoldingVar
@@ -20610,6 +20611,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
   }
+  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   if (LHS.isInvalid())
     return ExprError();
   bool SubjectIsXValue = HoldingVar
