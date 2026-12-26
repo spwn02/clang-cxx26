@@ -627,7 +627,24 @@ public:
   /// By default, invokes TransformDecl() to transform the declaration.
   /// Subclasses may override this function to provide alternate behavior.
   Decl *TransformDefinition(SourceLocation Loc, Decl *D) {
-    return getDerived().TransformDecl(Loc, D);
+    Decl *Result = getDerived().TransformDecl(Loc, D);
+    // The result name of a postcondition belongs to the function whose
+    // contract it is written on: the one that the transformer has already
+    // rebuilt for the function is found above, any other (the result name of
+    // the contract of a lambda that is rebuilt, whose call operator is a new
+    // one) is not shared with the transformed contract, which would otherwise
+    // name a variable of the original lambda.
+    if (Result == D)
+      if (auto *RND = dyn_cast<ResultNameDecl>(D)) {
+        auto *NewRND = getSema().ActOnResultNameDeclarator(
+            ContractKind::Post, /*S=*/nullptr, RND->getType(),
+            RND->getLocation(), RND->getIdentifier(),
+            RND->getFunctionScopeDepth());
+        NewRND->setDeclContext(getSema().CurContext);
+        getDerived().transformedLocalDecl(RND, {NewRND});
+        return NewRND;
+      }
+    return Result;
   }
 
   /// Transform the given declaration, which was the first part of a
@@ -18127,13 +18144,6 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
     C.PointOfInstantiation = E->getBody()->getBeginLoc();
     getSema().pushCodeSynthesisContext(C);
 
-    // Instantiate the body of the lambda expression.
-    Body = Invalid ? StmtError()
-                   : getDerived().TransformLambdaBody(E, E->getBody());
-
-    getSema().popCodeSynthesisContext();
-  }
-
     // The function-contract-specifier-seq of the call operator is part of the
     // lambda-expression, as its body is: substitute it here, in the scope of
     // the lambda being rebuilt, as the parser did for the pattern. The
@@ -18143,10 +18153,10 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
     // enclosing function template's instantiation, a generic lambda whose call
     // operator is specialized later), and it can only capture from the
     // lambda's own scope.
+    bool ContractsInvalid = false;
     if (!Invalid && E->getCallOperator()->hasContracts()) {
       ContractSpecifierDecl *OldCSD = E->getCallOperator()->getContracts();
       SmallVector<ContractStmt *, 4> NewContracts;
-      bool ContractsInvalid = false;
       for (ContractStmt *CS : OldCSD->contracts()) {
         StmtResult NewStmt = getDerived().TransformContractStmt(CS);
         if (NewStmt.isInvalid())
@@ -18162,6 +18172,19 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
                                          /*IsDefinition=*/false,
                                          /*IsInstantiation=*/true);
     }
+
+    // Instantiate the body of the lambda expression. A contract that is
+    // ill-formed for the substitution makes the lambda-expression
+    // ill-formed, as an ill-formed body does: the substitution fails, and the
+    // error is not reported again by each substitution that is retried (the
+    // lambda of a decltype in the signature of a function template is
+    // substituted by the explicit arguments and again by the deduction).
+    Body = Invalid || ContractsInvalid
+               ? StmtError()
+               : getDerived().TransformLambdaBody(E, E->getBody());
+
+    getSema().popCodeSynthesisContext();
+  }
 
   // ActOnLambda* will pop the function scope for us.
   FuncScopeCleanup.disable();

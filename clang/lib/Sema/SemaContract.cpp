@@ -844,7 +844,11 @@ void Sema::InstantiateContractSpecifier(
   ContractSpecifierDecl *PatternCSD = Pattern->getContracts();
   if (!PatternCSD)
     return;
-  bool IsInvalid = false;
+  // A pattern that is invalid (a contract that did not parse, or, for the call
+  // operator of a generic lambda, one that did not instantiate with the
+  // function that holds the lambda) may have no contract left: the
+  // instantiation is as invalid as it is.
+  bool IsInvalid = PatternCSD->isInvalidDecl();
 
   auto *Method = const_cast<CXXMethodDecl *>(
       dyn_cast_if_present<CXXMethodDecl>(Instantiation));

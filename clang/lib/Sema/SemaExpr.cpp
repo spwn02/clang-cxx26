@@ -22315,9 +22315,37 @@ bool Sema::tryCaptureVariable(
   // Exception: Function parameters are not tied to the function's DeclContext
   // until we enter the function definition. Capturing them anyway would result
   // in an out-of-bounds error while traversing DC and its parents.
+  //
+  // The parameters of a declarator are parented to the translation unit until
+  // then (Sema::ActOnParamDeclarator), and the contract scope of the contract
+  // specifier that is parsed with the declarator is the one of the context the
+  // declarator is in: the translation unit itself, a namespace or a linkage
+  // specification. Only the first was found for such a parameter: an explicit
+  // capture of it by a lambda in the specifier of a function declared in a
+  // namespace was dropped, and the use of the parameter in the lambda was then
+  // an implicit capture, when the specifier was made again for the definition.
   bool IsContractPrototypeParameter =
       isa<ParmVarDecl>(Var) && !VarDC->isFunctionOrMethod() &&
       getContractScopeForContext(VarDC);
+  if (!IsContractPrototypeParameter && isa<ParmVarDecl>(Var) &&
+      VarDC->isTranslationUnit()) {
+    // The outermost context of the current one that a contract scope was
+    // entered in: the one of the specifier of the declarator. A linkage
+    // specification is entered for what it contains, and its parent is not in
+    // the chain of the contexts of a lambda in it.
+    DeclContext *DeclaratorDC = nullptr;
+    for (DeclContext *C = CurContext; C; C = C->getParent())
+      for (const ContractScopeRecord &R : ContractScopeStack)
+        if (R.ContextAtPush == C ||
+            R.ContextAtPush->getNonTransparentContext() == C) {
+          DeclaratorDC = C;
+          break;
+        }
+    if (DeclaratorDC) {
+      VarDC = DeclaratorDC;
+      IsContractPrototypeParameter = true;
+    }
+  }
   if (isa<ParmVarDecl>(Var) && !VarDC->isFunctionOrMethod() &&
       !IsContractPrototypeParameter)
     return true;
