@@ -52,9 +52,11 @@ hover-b must-contain d² + b
 hover-d must-contain ### param --- ```cpp // In area double d ```
 hover-d never-contain param `b`
 # A letter split out of '4ac' is a made token: it has no C++ hover of its own
-# (a gap, K5/K6), and it is not the parameter 'a' either. The hover shows the
-# whole formula's text (K9), the token's three factors.
+# (a gap, K5/K6; a C++ hover would start with a '###' header), and it is not
+# the parameter 'a' either. The hover shows only the whole formula's text
+# (K9), the token's three factors.
 hover-split-a must-contain 4 a c
+hover-split-a never-contain ###
 hover-split-a never-contain param `a`
 # The wrong formulas are reported where they are: the zero denominator at its
 # braces, the unknown command at its tokens, an undeclared split letter at

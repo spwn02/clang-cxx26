@@ -964,6 +964,9 @@ private:
       return {};
     inner.first = first;
     inner.last = lex_[close].last;
+    // The group's value text, unless the node inside has one already (a
+    // fraction, a root, a power or a group: has_text): {\frac{1}{2}} + 1 shows
+    // 1 / 2 = 0.5 once, over the \frac, and nothing more over the braces.
     value_text(inner);
     return inner;
   }

@@ -260,6 +260,7 @@ double instantiated = in_template<int>();
 #if defined(CASE_HOVER)
 constexpr double golden = tex!(\frac{1 + \sqrt{5}}{2});
 double area(double d, double b) { return tex!(\frac{\pi}{4} d^2 + b); }
+constexpr double half = tex!({\frac{1}{2}} + 1);
 #endif
 
 // Hover texts (K9), in the order recorded: each command's documentation over
@@ -268,12 +269,18 @@ double area(double d, double b) { return tex!(\frac{\pi}{4} d^2 + b); }
 // the whole argument, with its value when it is constant. An atom (a number,
 // a letter, \pi) and a group around one ({5}, {2}, {\pi}) get no value text,
 // and neither does a part with a variable (d^2).
-// HOVER: tex.cpp:[[# @LINE - 10]]:32:{[[# @LINE - 10]]:32-[[# @LINE - 10]]:37}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#G:]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 11]]:42:{[[# @LINE - 11]]:42-[[# @LINE - 11]]:47}: remark: macro hover text=The square root of x, in braces. expansion=[[#G]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 12]]:42:{[[# @LINE - 12]]:42-[[# @LINE - 12]]:50}: remark: macro hover text=√5 = 2.23607 expansion=[[#G]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 13]]:37:{[[# @LINE - 13]]:37-[[# @LINE - 13]]:51}: remark: macro hover text=1 + √5 = 3.23607 expansion=[[#G]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 14]]:32:{[[# @LINE - 14]]:32-[[# @LINE - 14]]:54}: remark: macro hover text=(1 + √5) / 2 = 1.61803 expansion=[[#G]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 14]]:47:{[[# @LINE - 14]]:47-[[# @LINE - 14]]:52}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#A:]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 15]]:53:{[[# @LINE - 15]]:53-[[# @LINE - 15]]:56}: remark: macro hover text=The constant pi. expansion=[[#A]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 16]]:47:{[[# @LINE - 16]]:47-[[# @LINE - 16]]:60}: remark: macro hover text=π / 4 = 0.785398 expansion=[[#A]] [-Rmacro-record]
-// HOVER: tex.cpp:[[# @LINE - 17]]:47:{[[# @LINE - 17]]:47-[[# @LINE - 17]]:68}: remark: macro hover text=(π / 4) d² + b expansion=[[#A]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 11]]:32:{[[# @LINE - 11]]:32-[[# @LINE - 11]]:37}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#G:]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 12]]:42:{[[# @LINE - 12]]:42-[[# @LINE - 12]]:47}: remark: macro hover text=The square root of x, in braces. expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 13]]:42:{[[# @LINE - 13]]:42-[[# @LINE - 13]]:50}: remark: macro hover text=√5 = 2.23607 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 14]]:37:{[[# @LINE - 14]]:37-[[# @LINE - 14]]:51}: remark: macro hover text=1 + √5 = 3.23607 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 15]]:32:{[[# @LINE - 15]]:32-[[# @LINE - 15]]:54}: remark: macro hover text=(1 + √5) / 2 = 1.61803 expansion=[[#G]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 15]]:47:{[[# @LINE - 15]]:47-[[# @LINE - 15]]:52}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#A:]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 16]]:53:{[[# @LINE - 16]]:53-[[# @LINE - 16]]:56}: remark: macro hover text=The constant pi. expansion=[[#A]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 17]]:47:{[[# @LINE - 17]]:47-[[# @LINE - 17]]:60}: remark: macro hover text=π / 4 = 0.785398 expansion=[[#A]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 18]]:47:{[[# @LINE - 18]]:47-[[# @LINE - 18]]:68}: remark: macro hover text=(π / 4) d² + b expansion=[[#A]] [-Rmacro-record]
+
+// A group around a node that has its value text gets none of its own: over
+// {\frac{1}{2}} only the fraction's 1 / 2 = 0.5, not again over the braces.
+// HOVER: tex.cpp:[[# @LINE - 21]]:31:{[[# @LINE - 21]]:31-[[# @LINE - 21]]:36}: remark: macro hover text=A fraction: the numerator a over the denominator b, each in braces. expansion=[[#H:]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 22]]:31:{[[# @LINE - 22]]:31-[[# @LINE - 22]]:42}: remark: macro hover text=1 / 2 = 0.5 expansion=[[#H]] [-Rmacro-record]
+// HOVER: tex.cpp:[[# @LINE - 23]]:30:{[[# @LINE - 23]]:30-[[# @LINE - 23]]:47}: remark: macro hover text=1 / 2 + 1 = 1.5 expansion=[[#H]] [-Rmacro-record]
