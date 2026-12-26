@@ -6907,6 +6907,16 @@ static EvalStmtResult EvaluateCaseConditionChain(
     return ConditionValue ? OnSuccess(nullptr) : ESR_Succeeded;
   }
 
+  // A condition whose pattern still has to be specialized per candidate has no
+  // semantic state yet (see IntExprEvaluator::VisitMatchTestExpr): the parser
+  // leaves the conditions in the handler of an expanded one that way, for the
+  // transformation of that handler, and the code around such a statement (a
+  // lambda, a do expression, a statement expression) is evaluated before.
+  if (Match->needsCaseInstantiation()) {
+    Info.FFDiag(Match);
+    return ESR_Failed;
+  }
+
   if (const VarDecl *HoldingVar = Match->getHoldingVar()) {
     if (!EvaluateDecl(Info, HoldingVar))
       return ESR_Failed;
