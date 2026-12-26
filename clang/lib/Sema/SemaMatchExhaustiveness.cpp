@@ -1258,6 +1258,28 @@ Sema::MatchUsefulnessContext::MatchUsefulnessContext(QualType SubjectType)
 
 Sema::MatchUsefulnessContext::~MatchUsefulnessContext() = default;
 
+/// Whether the pattern has an or-pattern whose alternative is not chosen yet: a
+/// transformation that keeps its match for a later one (the body of a generic
+/// lambda of a template, see TreeTransform::TransformMatchSelectExpr) leaves
+/// every alternative of an or-pattern that declares something viable, and the
+/// transformation that has the subject chooses the one that applies.
+static bool hasUnchosenOrAlternative(
+    const MatchPattern *Pattern,
+    const MatchPatternInstantiation *Instantiation) {
+  if (const auto *Or = dyn_cast<OrPattern>(Pattern)) {
+    if (Sema::MatchAlternativeSelectionPlan::isRequired(Or)) {
+      unsigned Viable = 0;
+      for (unsigned I = 0, N = Or->alternatives().size(); I != N; ++I)
+        Viable += Instantiation->isViableOrAlternative(Or, I);
+      if (Viable > 1)
+        return true;
+    }
+  }
+  return llvm::any_of(Pattern->children(), [&](const MatchPattern *Child) {
+    return hasUnchosenOrAlternative(Child, Instantiation);
+  });
+}
+
 Sema::MatchPatternUsefulness Sema::UpdateMatchUsefulness(
     MatchUsefulnessContext &Context, MatchPattern *Pattern,
     const MatchPatternInstantiation *PatternInstantiation, unsigned CaseIndex,
@@ -1266,6 +1288,14 @@ Sema::MatchPatternUsefulness Sema::UpdateMatchUsefulness(
   State.HasUnresolvedPattern |= static_cast<bool>(
       Pattern->getDependence() &
       (ExprDependence::Instantiation | ExprDependence::Error));
+  // The alternatives that apply to the subject are not known yet: the arm
+  // covers nothing, and the arms after it are not redundant before then (a
+  // pattern of another arity does not apply), like for a pattern that still
+  // depends on a substitution.
+  if (hasUnchosenOrAlternative(Pattern, PatternInstantiation)) {
+    State.HasUnresolvedPattern = true;
+    ContributesCoverage = false;
+  }
   CoveragePatterns Patterns = makePatterns(*this, Pattern, PatternInstantiation,
                                            State.InitialTypes.front());
   Usefulness Result = State.addCandidate(*this, CaseIndex, std::move(Patterns),

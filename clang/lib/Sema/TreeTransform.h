@@ -205,8 +205,8 @@ protected:
   llvm::DenseMap<Decl *, Decl *> TransformedLocalDecls;
 
   /// Whether the declarations of the packs of a pattern that is kept for a
-  /// later transformation are their own pack source (see
-  /// KeepSourcePatternPacks).
+  /// later transformation are their own pack source (see the declaration
+  /// case of TransformPattern).
   bool KeepPatternPackSources = false;
 
 public:
@@ -4627,7 +4627,10 @@ public:
     SmallVector<ValueDecl *, 4> SourceBindings;
     SmallVector<ValueDecl *, 4> SelectedBindings;
     CollectSourceBindings(Source, SourceBindings, CollectSourceBindings);
-    if (SourceBindings.empty())
+    // The code that follows a pattern that was transformed before refers to
+    // the declarations that transformation made, with or without an or-pattern
+    // (the elements of a pack that it expanded).
+    if (SourceBindings.empty() && (!ChosenInSource || KeepInterface))
       return;
     if (KeepInterface)
       CollectSourceBindings(Transformed, SelectedBindings,
@@ -4635,21 +4638,32 @@ public:
     else
       CollectSelectedBindings(Transformed, SelectedBindings,
                               CollectSelectedBindings);
-    for (ValueDecl *SourceBinding : SourceBindings) {
-      if (SourceBinding->isParameterPack() && !KeepInterface) {
-        SmallVector<ValueDecl *, 4> Elements;
-        for (ValueDecl *SelectedBinding : SelectedBindings)
-          if (SelectedBinding->getDeclName() == SourceBinding->getDeclName())
-            Elements.push_back(SelectedBinding);
-        getDerived().remapTransformedLocalDeclPack(SourceBinding, Elements);
+    for (auto [SourceIndex, SourceBinding] : llvm::enumerate(SourceBindings)) {
+      // The elements of a pack share its name: the bindings that the
+      // transformation made for this one, in the order of the pattern.
+      SmallVector<ValueDecl *, 4> Named;
+      for (ValueDecl *SelectedBinding : SelectedBindings)
+        if (SelectedBinding->getDeclName() == SourceBinding->getDeclName())
+          Named.push_back(SelectedBinding);
+      // A pack of a pattern that is kept is still one pack of the transformed
+      // pattern, unless the transformation expanded it: the elements are what
+      // the code that follows refers to then, like it does for a pattern that
+      // selects.
+      if (SourceBinding->isParameterPack() &&
+          (!KeepInterface || Named.size() != 1 ||
+           !Named.front()->isParameterPack())) {
+        getDerived().remapTransformedLocalDeclPack(SourceBinding, Named);
       } else {
-        auto Selected =
-            llvm::find_if(SelectedBindings, [&](ValueDecl *Binding) {
+        // The bindings of an interface that is the elements of an expanded
+        // pack share a name too: the n-th one stands for the n-th one.
+        size_t Occurrence = llvm::count_if(
+            ArrayRef(SourceBindings).take_front(SourceIndex),
+            [&](ValueDecl *Binding) {
               return Binding->getDeclName() == SourceBinding->getDeclName();
             });
-        assert(Selected != SelectedBindings.end() &&
+        assert(Occurrence < Named.size() &&
                "or-pattern binding missing after transformation");
-        getDerived().remapTransformedLocalDecl(SourceBinding, *Selected);
+        getDerived().remapTransformedLocalDecl(SourceBinding, Named[Occurrence]);
       }
     }
 
@@ -4659,22 +4673,21 @@ public:
     ChosenIn = ChosenInSource;
     CollectSelectedBindings(Source, ChosenBindings, CollectSelectedBindings);
     ChosenIn = nullptr;
-    // The elements of a pack share a name: the pack is remapped as a whole.
-    auto IsUnique = [](ArrayRef<ValueDecl *> Bindings, ValueDecl *Binding) {
-      return llvm::count_if(Bindings, [&](ValueDecl *Other) {
-               return Other->getDeclName() == Binding->getDeclName();
-             }) == 1;
-    };
-    for (ValueDecl *Chosen : ChosenBindings) {
-      if (Chosen->isParameterPack() || !IsUnique(ChosenBindings, Chosen))
+    // The elements of a pack share a name: the n-th element of the pack that
+    // was chosen stands for the n-th element of the one that is chosen now.
+    for (auto [ChosenIndex, Chosen] : llvm::enumerate(ChosenBindings)) {
+      if (Chosen->isParameterPack())
         continue;
-      auto Selected = llvm::find_if(SelectedBindings, [&](ValueDecl *Binding) {
+      auto HasName = [&](ValueDecl *Binding) {
         return Binding->getDeclName() == Chosen->getDeclName();
-      });
-      if (Selected != SelectedBindings.end() &&
-          IsUnique(SelectedBindings, *Selected) &&
-          !(*Selected)->isParameterPack())
-        getDerived().remapTransformedLocalDecl(Chosen, *Selected);
+      };
+      size_t Occurrence = llvm::count_if(
+          ArrayRef(ChosenBindings).take_front(ChosenIndex), HasName);
+      SmallVector<ValueDecl *, 4> Named;
+      llvm::copy_if(SelectedBindings, std::back_inserter(Named), HasName);
+      if (Named.size() == llvm::count_if(ChosenBindings, HasName) &&
+          !Named[Occurrence]->isParameterPack())
+        getDerived().remapTransformedLocalDecl(Chosen, Named[Occurrence]);
     }
   }
 
@@ -4687,37 +4700,27 @@ public:
     });
   }
 
-  /// Makes the code that follows a pattern that is kept for a later
-  /// transformation refer to the packs of variables the pattern declares as
-  /// packs, not to their elements.
-  ///
-  /// The length of such a pack is known once the subject is checked against the
-  /// pattern, and the elements are then what the references to the pack are
-  /// transformed to: a fold expression over the pack, or an expansion, would be
-  /// expanded for good by the first transformation, and the later one, that
-  /// starts from the declarations of the transformed pattern, would not find
-  /// the elements. A pack that is kept is the declaration of the transformed
-  /// pattern (\p KeepPatternPackSources makes it its own pack source): the
-  /// later transformation checks the pattern again and declares the elements
-  /// of the pack for the references to it that the code holds.
-  void KeepSourcePatternPacks(MatchPattern *Source, MatchPattern *Transformed) {
-    if (auto *Declaration = dyn_cast<DeclarationPattern>(Source)) {
-      if (Declaration->getDeclaration()->isParameterPack())
-        if (auto *TransformedDeclaration =
-                dyn_cast<DeclarationPattern>(Transformed))
-          getDerived().remapTransformedLocalDecl(
-              Declaration->getPackSourceDeclaration(),
-              TransformedDeclaration->getDeclaration());
-      return;
+  /// Whether the instantiation of the pattern left the alternative of an
+  /// or-pattern that declares something to the transformation that has the
+  /// subject: every alternative is viable then (a kept match, see
+  /// TransformMatchSelectExpr), and the alternatives that apply to the type of
+  /// the subject are chosen when it is known.
+  static bool patternHasUnchosenOrAlternative(
+      const MatchPattern *Pattern, const MatchPatternInstantiation *Instance) {
+    if (!Instance)
+      return false;
+    if (const auto *Or = dyn_cast<OrPattern>(Pattern)) {
+      if (Sema::MatchAlternativeSelectionPlan::isRequired(Or)) {
+        unsigned Viable = 0;
+        for (unsigned I = 0, N = Or->alternatives().size(); I != N; ++I)
+          Viable += Instance->isViableOrAlternative(Or, I);
+        if (Viable > 1)
+          return true;
+      }
     }
-    // A pack that the transformation expanded is several patterns in the
-    // result: the children are not those of the pattern as it was written, and
-    // there is no pack left to keep.
-    if (llvm::size(Source->children()) != llvm::size(Transformed->children()))
-      return;
-    for (auto [SourceChild, TransformedChild] :
-         llvm::zip(Source->children(), Transformed->children()))
-      KeepSourcePatternPacks(SourceChild, TransformedChild);
+    return llvm::any_of(Pattern->children(), [&](const MatchPattern *Child) {
+      return patternHasUnchosenOrAlternative(Child, Instance);
+    });
   }
 
   ActionResult<MatchPattern *> TransformPattern(MatchPattern *Pattern,
@@ -4761,6 +4764,21 @@ public:
         VD->setPatternVariable(Old->isPatternVariable());
         if (Old->hasAttrs())
           VD->setAttrs(Old->getAttrs());
+        // The pack of a pattern that is kept for a later transformation (see
+        // KeepPatternPackSources) is what the code that follows refers to, not
+        // its elements: the length of the pack is known once the subject is
+        // checked against the pattern, and a fold expression over the pack, or
+        // an expansion, would be expanded for good by this transformation
+        // while the later one starts from the declarations of the transformed
+        // pattern and would not find the elements. The pack is the declaration
+        // of the transformed pattern, its own pack source: the later
+        // transformation checks the pattern again and declares the elements for
+        // the references to the pack that the code holds. A pack that this
+        // transformation expands (the decomposition case) is not kept: the
+        // elements are what its references are transformed to.
+        if (KeepPatternPackSources)
+          getDerived().remapTransformedLocalDecl(P->getPackSourceDeclaration(),
+                                                 VD);
         return getSema().ActOnDeclarationPattern(
             VD, P->getSourceRange(),
             KeepPatternPackSources ? nullptr : P->getPackSourceDeclaration());
@@ -11537,8 +11555,16 @@ StmtResult TreeTransform<Derived>::TransformOMPExecutableDirective(
   llvm::SmallVector<OMPClause *, 16> TClauses;
   ArrayRef<OMPClause *> Clauses = D->clauses();
   TClauses.reserve(Clauses.size());
+  size_t NumClauses = 0;
   for (ArrayRef<OMPClause *>::iterator I = Clauses.begin(), E = Clauses.end();
        I != E; ++I) {
+    // A directive that was analyzed (the code of a function that does not
+    // depend on template arguments, transformed again for the expansion of a
+    // case condition) holds the clauses that the analysis made: they are made
+    // again when the directive is rebuilt.
+    if (*I && (*I)->isImplicit())
+      continue;
+    ++NumClauses;
     if (*I) {
       getDerived().getSema().OpenMP().StartOpenMPClause((*I)->getClauseKind());
       OMPClause *Clause = getDerived().TransformOMPClause(*I);
@@ -11576,7 +11602,7 @@ StmtResult TreeTransform<Derived>::TransformOMPExecutableDirective(
       return StmtError();
     }
   }
-  if (TClauses.size() != Clauses.size()) {
+  if (TClauses.size() != NumClauses) {
     return StmtError();
   }
 
@@ -13139,9 +13165,11 @@ TreeTransform<Derived>::TransformOMPReductionClause(OMPReductionClause *C) {
   // The Scope boundary is a duplication of the previous decl.
   llvm::SmallVector<Expr *, 16> UnresolvedReductions;
   for (auto *E : C->reduction_ops()) {
-    // Transform all the decls.
-    if (E) {
-      auto *ULE = cast<UnresolvedLookupExpr>(E);
+    // Transform all the decls. A clause that was analyzed (the code of a
+    // function that does not depend on template arguments, transformed again
+    // for the expansion of a case condition) holds the operations, not the
+    // lookup: they are made again when the clause is rebuilt.
+    if (auto *ULE = dyn_cast_or_null<UnresolvedLookupExpr>(E)) {
       UnresolvedSet<8> Decls;
       for (auto *D : ULE->decls()) {
         NamedDecl *InstD =
@@ -13186,9 +13214,11 @@ OMPClause *TreeTransform<Derived>::TransformOMPTaskReductionClause(
   // The Scope boundary is a duplication of the previous decl.
   llvm::SmallVector<Expr *, 16> UnresolvedReductions;
   for (auto *E : C->reduction_ops()) {
-    // Transform all the decls.
-    if (E) {
-      auto *ULE = cast<UnresolvedLookupExpr>(E);
+    // Transform all the decls. A clause that was analyzed (the code of a
+    // function that does not depend on template arguments, transformed again
+    // for the expansion of a case condition) holds the operations, not the
+    // lookup: they are made again when the clause is rebuilt.
+    if (auto *ULE = dyn_cast_or_null<UnresolvedLookupExpr>(E)) {
       UnresolvedSet<8> Decls;
       for (auto *D : ULE->decls()) {
         NamedDecl *InstD =
@@ -13232,9 +13262,11 @@ TreeTransform<Derived>::TransformOMPInReductionClause(OMPInReductionClause *C) {
   // The Scope boundary is a duplication of the previous decl.
   llvm::SmallVector<Expr *, 16> UnresolvedReductions;
   for (auto *E : C->reduction_ops()) {
-    // Transform all the decls.
-    if (E) {
-      auto *ULE = cast<UnresolvedLookupExpr>(E);
+    // Transform all the decls. A clause that was analyzed (the code of a
+    // function that does not depend on template arguments, transformed again
+    // for the expansion of a case condition) holds the operations, not the
+    // lookup: they are made again when the clause is rebuilt.
+    if (auto *ULE = dyn_cast_or_null<UnresolvedLookupExpr>(E)) {
       UnresolvedSet<8> Decls;
       for (auto *D : ULE->decls()) {
         NamedDecl *InstD =
@@ -13414,9 +13446,9 @@ bool transformOMPMappableExprListClause(
   // Build a list of all candidate OMPDeclareMapperDecls, which is provided by
   // the previous user-defined mapper lookup in dependent environment.
   for (auto *E : C->mapperlists()) {
-    // Transform all the decls.
-    if (E) {
-      auto *ULE = cast<UnresolvedLookupExpr>(E);
+    // Transform all the decls. A clause that was analyzed holds the mappers,
+    // not the lookup: they are looked up again when the clause is rebuilt.
+    if (auto *ULE = dyn_cast_or_null<UnresolvedLookupExpr>(E)) {
       UnresolvedSet<8> Decls;
       for (auto *D : ULE->decls()) {
         NamedDecl *InstD =
@@ -20543,9 +20575,6 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
           E->getPattern(), TransformedPattern, PatternState, KeepUnattached,
           E->hasSemanticInstantiations() ? E->getPatternInstantiation()
                                          : nullptr);
-      if (KeepUnattached)
-        getDerived().KeepSourcePatternPacks(E->getPattern(),
-                                            TransformedPattern);
       HasViableCandidate = true;
       Sema::MatchPatternSemanticAnalysis Semantic =
           getSema().AnalyzeMatchPatternSemantics(TransformedPattern,
@@ -20972,8 +21001,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
 
     getDerived().RemapSelectedOrPatternBindings(
         Case.Pattern, TransformedPattern, PatternState, KeepUnattached);
-    if (KeepUnattached)
-      getDerived().KeepSourcePatternPacks(Case.Pattern, TransformedPattern);
 
     MatchPatternInstantiation *PatternInstantiation =
         MatchPatternInstantiation::Create(getSema().Context, TransformedPattern,
@@ -21198,9 +21225,15 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getSema().NoteMatchCaseInstantiation(
           E->getCases()[CaseIndex].Pattern, LHS.get()->getType(),
           AllCandidatesNotApplicable, std::move(NotApplicableReason));
+    // The arm of a kept match (the body of a generic lambda of a template)
+    // that no alternative of an or-pattern applies to is skipped, like the arm
+    // of a template that is transformed once: whether an alternative applies
+    // was left to this transformation.
     if (!SawViableCandidate && Instantiations.size() == InitialCaseCount &&
         SelectionPlan.SawAlternativeChoice &&
-        !E->getSubject()->isTypeDependent()) {
+        !E->getSubject()->isTypeDependent() &&
+        !patternHasUnchosenOrAlternative(Case.Pattern,
+                                         Case.PatternInstantiation)) {
       getSema().Diag(Case.Pattern->getBeginLoc(),
                      diag::err_braced_alternative_no_viable_state)
           << LHS.get()->getType();

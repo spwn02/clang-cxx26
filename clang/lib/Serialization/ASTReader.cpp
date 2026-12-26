@@ -8591,17 +8591,32 @@ GlobalDeclID ASTReader::ReadDeclID(ModuleFile &F, const RecordDataImpl &Record,
 /// source each time it is called, and is meant to be used via a
 /// LazyOffsetPtr (which is used by Decls for the body of functions, etc).
 Stmt *ASTReader::GetExternalDeclStmt(uint64_t Offset) {
+  // Offset here is a global offset across the entire chain.
+  RecordLocation Loc = getLocalBitOffset(Offset);
+
+  // A statement can be asked for while a record is read: a type that holds an
+  // expression is profiled when it is made from its record, and the profile of
+  // an expression that holds a variable reads the initializer of the variable
+  // (the noexcept specifier of a function type with a match). What the record
+  // that is read reads next, and its switch cases, are left as they were.
+  std::optional<SavedStreamPosition> SavedPosition;
+  SwitchCaseMapTy SavedSwitchCases;
+  if (NumCurrentElementsDeserializing != 0) {
+    SavedPosition.emplace(Loc.F->DeclsCursor);
+    SavedSwitchCases = std::move(*CurrSwitchCaseStmts);
+  }
+  auto RestoreSwitchCases = llvm::scope_exit([&] {
+    if (SavedPosition)
+      *CurrSwitchCaseStmts = std::move(SavedSwitchCases);
+  });
+
   // Switch case IDs are per Decl.
   ClearSwitchCaseIDs();
 
-  // Offset here is a global offset across the entire chain.
-  RecordLocation Loc = getLocalBitOffset(Offset);
   if (llvm::Error Err = Loc.F->DeclsCursor.JumpToBit(Loc.Offset)) {
     Error(std::move(Err));
     return nullptr;
   }
-  assert(NumCurrentElementsDeserializing == 0 &&
-         "should not be called while already deserializing");
   Deserializing D(this);
   return ReadStmtFromStream(*Loc.F);
 }
