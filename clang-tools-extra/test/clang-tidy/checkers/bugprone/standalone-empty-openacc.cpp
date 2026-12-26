@@ -50,3 +50,12 @@ void discarded_without_braces() {
   vec.empty();
   // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: ignoring the result of 'empty()' [bugprone-standalone-empty]
 }
+
+// The operands of a `wait` construct that are not clauses are children of the
+// construct and are used values.
+void wait_operands() {
+  std::vector<int> vec;
+#pragma acc wait(vec.empty())
+#pragma acc wait(1, vec.empty())
+#pragma acc wait(devnum: vec.empty() : queues: vec.empty())
+}

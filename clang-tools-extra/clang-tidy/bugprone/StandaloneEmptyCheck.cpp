@@ -105,8 +105,14 @@ static bool consumesOperand(const Stmt *Parent, const Expr *Operand) {
   // children are asked of the statement: OpenACCConstructStmt::children() is not
   // virtual and is empty, and dyn_cast to the class that has the statement is
   // always null (its classof says no).
-  if (isa<OpenACCConstructStmt>(Parent))
+  if (isa<OpenACCComputeConstruct, OpenACCLoopConstruct,
+          OpenACCCombinedConstruct, OpenACCDataConstruct,
+          OpenACCHostDataConstruct, OpenACCAtomicConstruct>(Parent))
     return !llvm::is_contained(Parent->children(), Operand);
+  // The other constructs have no associated statement: their children are the
+  // operands of the construct itself (`wait(devnum: n : queues: q)`).
+  if (isa<OpenACCConstructStmt>(Parent))
+    return true;
 
   return false;
 }
