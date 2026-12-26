@@ -11,7 +11,12 @@ repo="$(cd "$here/../../.." && pwd)"
 for dir in "$here"/scenarios/*/; do
   name="$(basename "$dir")"
   extra_env=(); [[ -f "$dir/env" ]] && mapfile -t extra_env < "$dir/env"
-  out="$(env "${extra_env[@]}" "$here/replay.sh" "$clangd" "$dir/t.cpp" "$(cat "$dir/steps.json")" $(sed "s|@REPO@|$repo|g" "$dir/flags"))"
+  out="$(env REPLAY_SCENARIO="$name" "${extra_env[@]}" "$here/replay.sh" "$clangd" "$dir/t.cpp" "$(cat "$dir/steps.json")" $(sed "s|@REPO@|$repo|g" "$dir/flags"))"
+  if [[ "$(tail -n 1 <<<"$out")" != END ]]; then
+    echo "FAIL $name: output truncated or not written (no END line); skipping its expectations"
+    head -n 4 <<<"$out" | cut -c1-300  # replay.sh's own FAIL line and the stderr tail
+    status=1; echo "done $name"; continue
+  fi
   while read -r label verb text; do
     [[ -z "${label:-}" || "$label" == \#* ]] && continue
     raw="$(grep -F "$label [" <<<"$out" | head -1)"

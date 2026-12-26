@@ -13,6 +13,7 @@ require("blink.cmp").setup({
 local clangd_cmd = {
   vim.env.REPLAY_CLANGD, "--background-index=false", "--completion-style=detailed",
   "--header-insertion=" .. (vim.env.REPLAY_HEADER_INSERTION or "never"), "--log=error",
+  "--pch-storage=memory", -- keeps preamble-*.pch files out of /tmp when clangd is killed
 }
 if vim.env.REPLAY_LIMIT_RESULTS then
   table.insert(clangd_cmd, "--limit-results=" .. vim.env.REPLAY_LIMIT_RESULTS)

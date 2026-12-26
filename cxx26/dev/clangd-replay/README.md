@@ -33,3 +33,19 @@ callback. Every C++29
 feature that adds completions ships one scenario directory (do expressions:
 `scenarios/do-expr`); the close-out gate runs the script against `build-llvm/bin/clangd`
 (done-checklist item 10, issue #359).
+
+## Work directory, END line, failures
+
+Each run gets a private work directory under `$REPLAY_TMPDIR` (default: `$TMPDIR`, else
+`~/.cache/clangd-replay`; never a hard-coded `/tmp`, and not inside the repository, whose
+`.clang-tidy` would add tidy diagnostics to every scenario). `replay.sh` also exports it as
+`TMPDIR`, and clangd runs with `--pch-storage=memory`, so no `preamble-*.pch` is left behind
+when clangd is killed. If that filesystem has under 200 MB free, the run fails at once with
+`FAIL replay: <dir> has under 200 MB free ...`.
+
+The output of every run ends with an `END` line. `run-all.sh` treats a missing `END` as one
+line per scenario, `FAIL <name>: output truncated or not written (no END line)`, instead of a
+"no step reported" line per expectation. Typical causes: the disk filled up (nvim's stderr then
+shows `E80`/`cannot write`, and `replay.sh` prints its tail), or the 180 s timeout hit, which
+is reported as `FAIL <name>: replay timed out after 180 s (exit 124)` followed by nvim's
+stderr tail. A non-zero nvim exit is reported the same way.

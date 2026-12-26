@@ -1,6 +1,16 @@
 local out = {}
 local function log(s) table.insert(out, s) end
-local function finish() vim.fn.writefile(out, vim.env.REPLAY_OUT); vim.cmd("qa!") end
+-- The last line is END, so a truncated or unwritten output is detectable (run-all.sh).
+-- A failed write (e.g. no space left on device) must never leave nvim idling: report and quit.
+local function finish()
+  log("END")
+  local ok, err = pcall(vim.fn.writefile, out, vim.env.REPLAY_OUT)
+  if not ok then
+    io.stderr:write("replay: cannot write " .. tostring(vim.env.REPLAY_OUT) .. ": " .. tostring(err) .. "\n")
+    vim.cmd("cquit 3")
+  end
+  vim.cmd("qa!")
+end
 local function items(label)
   local ok, its = pcall(function() return require("blink.cmp").get_items() end)
   local names = {}

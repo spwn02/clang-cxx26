@@ -9,7 +9,17 @@
 set -euo pipefail
 clangd="$1"; src="$2"; steps="$3"; shift 3
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# Work dir: $REPLAY_TMPDIR, else $TMPDIR, else ~/.cache/clangd-replay (never a hard-coded /tmp, and not
+# inside the repository: clangd would pick up the repository's .clang-tidy and add tidy diagnostics).
+tmp_base="${REPLAY_TMPDIR:-${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/clangd-replay}}"
+mkdir -p "$tmp_base"
+free_kb="$(df -Pk "$tmp_base" | awk 'NR==2 {print $4}')"
+if [[ -z "$free_kb" || "$free_kb" -lt 204800 ]]; then
+  echo "FAIL replay: $tmp_base has under 200 MB free (${free_kb:-?} KiB); set REPLAY_TMPDIR to a roomier directory"
+  exit 1
+fi
+work="$(mktemp -d "$tmp_base/replay.XXXXXX")"; trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work"  # anything clangd or nvim still writes to a temp dir lands in the work dir
 mkdir -p "$work/state/nvim"
 source_name="${REPLAY_SOURCE_NAME:-t.cpp}"
 cp "$src" "$work/$source_name"
@@ -18,6 +28,15 @@ cat > "$work/compile_commands.json" <<JSON
 [{"directory":"$work","command":"$(dirname "$clangd")/clang++ $flags -fsyntax-only $work/$source_name","file":"$work/$source_name"}]
 JSON
 cd "$work"
+rc=0
 XDG_STATE_HOME="$work/state" REPLAY_CLANGD="$clangd" REPLAY_FILE="$work/$source_name" REPLAY_OUT="$work/out.txt" REPLAY_STEPS="$steps" \
-  timeout 180 nvim --headless -u "$here/init.lua" -c "luafile $here/run.lua" >/dev/null 2>&1 || true
-cat "$work/out.txt"
+  timeout 180 nvim --headless -u "$here/init.lua" -c "luafile $here/run.lua" >/dev/null 2>"$work/nvim.err" || rc=$?
+name="${REPLAY_SCENARIO:-$source_name}"
+if [[ $rc -eq 124 ]]; then
+  echo "FAIL $name: replay timed out after 180 s (exit 124); nvim stderr tail:"
+  tail -n 20 "$work/nvim.err"
+elif [[ $rc -ne 0 ]]; then
+  echo "FAIL $name: nvim exited with status $rc; stderr tail:"
+  tail -n 20 "$work/nvim.err"
+fi
+cat "$work/out.txt" 2>/dev/null || true
