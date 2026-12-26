@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "LexerUtils.h"
+#include "clang/AST/ExpandedCaseCondition.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include <optional>
 #include <utility>
@@ -186,11 +188,35 @@ static SourceLocation getSemicolonAfterStmtEndLoc(const SourceLocation &EndLoc,
   return {};
 }
 
+// The statement that a case condition (C++29) expanded into instantiations
+// holds an empty compound statement where its handler was written: the handler
+// is the last child in source order, and it is in the instantiations of the
+// condition.
+static const Stmt *getExpandedHandlerAsLastChild(const Stmt &S) {
+  const Stmt *Placeholder = nullptr;
+  const Stmt *Handler = nullptr;
+  if (const auto *If = dyn_cast<IfStmt>(&S); If && !If->getElse()) {
+    Placeholder = If->getThen();
+    Handler = getThenOrExpandedHandler(If);
+  } else if (const auto *While = dyn_cast<WhileStmt>(&S)) {
+    Placeholder = While->getBody();
+    Handler = getBodyOrExpandedHandler(While);
+  } else if (const auto *For = dyn_cast<ForStmt>(&S)) {
+    Placeholder = For->getBody();
+    Handler = getBodyOrExpandedHandler(For);
+  }
+  return Handler != Placeholder ? Handler : nullptr;
+}
+
 SourceLocation getUnifiedEndLoc(const Stmt &S, const SourceManager &SM,
                                 const LangOptions &LangOpts) {
   const Stmt *LastChild = &S;
   while (!LastChild->children().empty() && !breakAndReturnEnd(*LastChild) &&
          !breakAndReturnEndPlus1Token(*LastChild)) {
+    if (const Stmt *Handler = getExpandedHandlerAsLastChild(*LastChild)) {
+      LastChild = Handler;
+      continue;
+    }
     for (const Stmt *Child : LastChild->children())
       LastChild = Child;
   }

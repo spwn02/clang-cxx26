@@ -1580,6 +1580,39 @@ struct MisleadingIndentationChecker {
 
 }
 
+bool Parser::isParsingCaseExpansionHandler() const {
+  for (DeclContext *Root : CaseExpansionHandlerContexts) {
+    // A lambda in the handler is transformed with the handler, the way its body
+    // is when the handler is instantiated; any other context is not.
+    for (DeclContext *DC = Actions.CurContext; DC;) {
+      if (DC == Root)
+        return true;
+      auto *Method = dyn_cast<CXXMethodDecl>(DC);
+      if (!Method || !Method->getParent()->isLambda())
+        break;
+      DC = Method->getParent()->getDeclContext();
+    }
+  }
+  return false;
+}
+
+bool Parser::willExpandCaseCondition(
+    const Sema::ConditionResult &Condition) const {
+  if (Condition.isInvalid() || Actions.CurContext->isDependentContext())
+    return false;
+  Expr *ConditionExpr = Condition.get().second;
+  if (!ConditionExpr)
+    return false;
+  // The conditions PrepareCaseCondition attaches to the handler are not
+  // expanded; it expands the ones that find a case condition requiring it.
+  auto *Match = dyn_cast_if_present<CaseConditionExpr>(
+      MatchTestExpr::findInCondition(ConditionExpr));
+  if (Match && !Match->needsCaseInstantiation())
+    return false;
+  return MatchTestExpr::findCaseConditionRequiringInstantiation(
+             ConditionExpr) != nullptr;
+}
+
 Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
     Sema::ConditionResult &Condition, SourceLocation Loc, Stmt *&Handler,
     Expr *&Increment, Sema::ConditionKind Kind) {
@@ -1608,6 +1641,15 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
                 ConditionExpr);
   if (!MatchToExpand)
     return CaseConditionPreparation::Ready;
+
+  // The statement is part of a handler that an enclosing expansion transforms
+  // once per candidate (isParsingCaseExpansionHandler). Leave the condition
+  // and the handler as a template has them, and the transformation expands the
+  // statement for each of those candidates, with the handler of the candidate.
+  if (isParsingCaseExpansionHandler()) {
+    ++DeferredCaseExpansions;
+    return CaseConditionPreparation::Ready;
+  }
 
   if (Actions.ExpandMatchCondition(Condition, MatchToExpand->getMatchLoc(),
                                    Handler, Increment, Kind))
@@ -1731,6 +1773,9 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
     EnterExpressionEvaluationContext PotentiallyDiscarded(
         Actions, Context, nullptr,
         Sema::ExpressionEvaluationContextRecord::EK_Other, ShouldEnter);
+    // An expanded case condition transforms this statement for each candidate.
+    CaseExpansionHandlerRAII ExpandedHandler(
+        *this, !IsConsteval && willExpandCaseCondition(Cond));
     if (IsBracedThen && !InjectedDecls.empty()) {
       ParseScope CompoundScope(this,
                                Scope::DeclScope | Scope::CompoundStmtScope);
@@ -2029,8 +2074,14 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
 
   MisleadingIndentationChecker MIChecker(*this, MSK_while, WhileLoc);
 
-  // Read the body statement.
-  StmtResult Body(ParseStatement(TrailingElseLoc));
+  // Read the body statement. An expanded case condition transforms it for each
+  // candidate.
+  StmtResult Body;
+  {
+    CaseExpansionHandlerRAII ExpandedHandler(*this,
+                                             willExpandCaseCondition(Cond));
+    Body = ParseStatement(TrailingElseLoc);
+  }
 
   if (Body.isUsable())
     MIChecker.Check();
@@ -2588,7 +2639,17 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // Read the body statement.
   if (ForRangeInfo.ExpansionStmt && Tok.isNot(tok::l_brace))
     Diag(Tok, diag::ext_expansion_stmt_non_compound_body);
-  StmtResult Body(ParseStatement(TrailingElseLoc));
+  StmtResult Body;
+  {
+    // An expanded case condition (the filter of a range, or the condition)
+    // transforms the body for each candidate.
+    CaseExpansionHandlerRAII ExpandedHandler(
+        *this, ForRangeInfo.ParsedForRangeDecl()
+                   ? (ForRangeInfo.Pattern &&
+                      willExpandCaseCondition(PatternRangeCondition))
+                   : willExpandCaseCondition(SecondPart));
+    Body = ParseStatement(TrailingElseLoc);
+  }
 
   if (Body.isUsable())
     MIChecker.Check();

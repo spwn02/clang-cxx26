@@ -4632,6 +4632,52 @@ private:
                        Stmt *&Handler, Expr *&Increment,
                        Sema::ConditionKind Kind = Sema::ConditionKind::Boolean);
 
+  /// The function-level contexts in which the handler of a statement is being
+  /// parsed that Sema transforms once per candidate when the case condition
+  /// (or the match arm) is expanded after the handler is parsed.
+  ///
+  /// A statement inside such a handler whose own case condition needs an
+  /// expansion is not expanded when it is parsed: the expansion of the outer
+  /// statement transforms the handler, and a transformation starts from the
+  /// form that a template has, the pattern and the written handler. An expanded
+  /// statement keeps its handler in the instantiations of its condition, and
+  /// transforming it again would drop that handler. The statement is left the
+  /// way it is in a dependent context and expanded by the transformation.
+  SmallVector<DeclContext *, 2> CaseExpansionHandlerContexts;
+
+  /// How many expansions were left to an enclosing expansion so far. A match
+  /// that parsed its arms with such expansions pending has to be transformed.
+  unsigned DeferredCaseExpansions = 0;
+
+  /// Whether the code being parsed is part of a handler (or the guard) that an
+  /// enclosing case condition or match expands later. A lambda in the handler
+  /// is transformed with it; a local class is not.
+  bool isParsingCaseExpansionHandler() const;
+
+  /// Whether PrepareCaseCondition expands \p Condition when the handler that
+  /// follows it has been parsed.
+  bool willExpandCaseCondition(const Sema::ConditionResult &Condition) const;
+
+  /// Marks the code parsed while it is alive as part of a handler that an
+  /// expansion transforms.
+  class CaseExpansionHandlerRAII {
+    Parser &P;
+    bool Active;
+
+  public:
+    CaseExpansionHandlerRAII(Parser &P, bool Active) : P(P), Active(Active) {
+      if (Active)
+        P.CaseExpansionHandlerContexts.push_back(P.Actions.CurContext);
+    }
+    ~CaseExpansionHandlerRAII() {
+      if (Active)
+        P.CaseExpansionHandlerContexts.pop_back();
+    }
+    CaseExpansionHandlerRAII(const CaseExpansionHandlerRAII &) = delete;
+    CaseExpansionHandlerRAII &
+    operator=(const CaseExpansionHandlerRAII &) = delete;
+  };
+
   bool ParseMatchBody(Expr *Subject, TypeLoc OrigResultType, QualType &RetTy,
                       SmallVectorImpl<Stmt *> &Preamble,
                       SmallVectorImpl<MatchCase> &Result, SourceRange &Braces,

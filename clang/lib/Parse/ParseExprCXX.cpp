@@ -4617,10 +4617,18 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
     }
     return ExprError();
   }
+  unsigned DeferredExpansionsBefore = DeferredCaseExpansions;
   if (ParseMatchBody(Subject.get(), OrigResultType, RetTy, Preamble, Cases,
                      Braces, HasDeferredCases, IsStatement,
                      /*DeferHandlerChecking=*/IsConstexpr))
     return ExprError();
+  // A statement in an arm that needed an expansion was left to the expansion of
+  // this match, which transforms every arm (see CaseExpansionHandlerContexts).
+  // A match inside such a handler is transformed by the enclosing expansion.
+  if (DeferredCaseExpansions != DeferredExpansionsBefore &&
+      !Actions.CurContext->isDependentContext() &&
+      !isParsingCaseExpansionHandler())
+    HasDeferredCases = true;
   if (IsConstexpr) {
     bool SelectionIsDependent =
         Subject.get()->isTypeDependent() || Subject.get()->isValueDependent() ||
@@ -4956,6 +4964,13 @@ ExprResult Parser::ParseMatchTestExpression() {
       Actions.CurContext->isDependentContext() ||
       Subject.get()->isTypeDependent())
     return Result;
+  // Part of a handler that an enclosing expansion transforms: the expansion
+  // of the enclosing statement expands this test (see
+  // CaseExpansionHandlerContexts).
+  if (isParsingCaseExpansionHandler()) {
+    ++DeferredCaseExpansions;
+    return Result;
+  }
   return Actions.ExpandDeferredMatchTestExpr(cast<MatchTestExpr>(Result.get()));
 }
 
@@ -5091,6 +5106,12 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
   if (ProjectionCache.HasDeferredAlternativeChoices &&
       OrigResultType.getType()->getContainedAutoType())
     RetTy = Actions.Context.DependentTy;
+  // The arm is transformed, guard and handler, when the match is expanded. Any
+  // arm can turn out to be the one that needs the expansion, so the statements
+  // of all of them are parsed as part of a handler that is transformed; the
+  // match is expanded if one of them had to leave its expansion to it.
+  CaseExpansionHandlerRAII ExpandedHandler(
+      *this, !Actions.CurContext->isDependentContext());
   SourceLocation IfLoc;
   StmtResult GuardInit;
   Sema::ConditionResult Guard = ParseMatchGuard(IfLoc, GuardInit);

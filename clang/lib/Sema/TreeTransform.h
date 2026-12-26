@@ -21,6 +21,7 @@
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
@@ -88,6 +89,21 @@ inline QualType getRecoveryTypeKeepingValueCategory(const ASTContext &Ctx,
   if (E->isXValue())
     return Ctx.getRValueReferenceType(T);
   return T;
+}
+
+/// Whether \p Body is the empty compound statement that stands for the handler
+/// of an if, while or for statement whose case condition was expanded, the
+/// handler being owned by the instantiations of \p Condition. The parser leaves
+/// a statement in such a handler unexpanded when an enclosing expansion
+/// transforms it (Parser::CaseExpansionHandlerContexts): transforming an
+/// expanded statement does not find the pattern, the rest of the condition or
+/// the handler of the source, and would drop the handler without a diagnostic.
+inline bool hasExpandedCaseConditionHandler(const Expr *Condition,
+                                            const Stmt *Body) {
+  if (!Condition)
+    return false;
+  const Stmt *Handler = getExpandedCaseCondition(Condition).Handler;
+  return Handler && Handler != Body;
 }
 using namespace sema;
 
@@ -9069,6 +9085,8 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
         S->getRParenLoc(), Init.get(), Then, S->getElseLoc(), Else.get());
   }
 
+  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getThen()) &&
+         "transforming an if statement whose case condition was expanded");
   Sema::ConditionResult Cond;
   if (!S->isConsteval()) {
     // Transform the condition
@@ -9195,6 +9213,8 @@ TreeTransform<Derived>::TransformWhileStmt(WhileStmt *S) {
                                          Cond, S->getRParenLoc(), Body);
   }
 
+  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
+         "transforming a while statement whose case condition was expanded");
   // Transform the condition
   Sema::ConditionResult Cond = getDerived().TransformCondition(
       S->getWhileLoc(), S->getConditionVariable(), S->getCond(),
@@ -9299,6 +9319,8 @@ TreeTransform<Derived>::TransformForStmt(ForStmt *S) {
                                        Body);
   }
 
+  assert(!hasExpandedCaseConditionHandler(S->getCond(), S->getBody()) &&
+         "transforming a for statement whose case condition was expanded");
   // Transform the condition
   Sema::ConditionResult Cond = getDerived().TransformCondition(
       S->getForLoc(), S->getConditionVariable(), S->getCond(),

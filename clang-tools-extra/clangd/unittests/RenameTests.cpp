@@ -1787,6 +1787,38 @@ TEST(RenameTest, PatternMatching) {
           };
         }
       )cpp",
+      // A condition of this kind in the handler of another: the uses inside
+      // the inner handler belong to the declarations around it (#606).
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p, P q, int [[x^x]]) {
+          if (case [0, int vv] or [int vv, 0] = p) {
+            if (case [1, int ww] or [int ww, 1] = q)
+              return [[xx]] + vv + ww;
+          }
+          return 0;
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p, P q) {
+          if (case [0, int [[vv]]] or [int [[vv]], 0] = p) {
+            if (case [1, int ww] or [int ww, 1] = q)
+              return [[v^v]] + ww;
+          }
+          return 0;
+        }
+      )cpp",
+      R"cpp(
+        struct P { int a, b; };
+        int f(P p, P q) {
+          if (case [0, int vv] or [int vv, 0] = p) {
+            if (case [1, int [[ww]]] or [int [[ww]], 1] = q)
+              return vv + [[w^w]];
+          }
+          return 0;
+        }
+      )cpp",
   };
   llvm::StringRef NewName = "NewName";
   for (llvm::StringRef T : Tests) {
