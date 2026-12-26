@@ -1,4 +1,4 @@
-// RUN: %clang_cc1 -std=c++2d -fsyntax-only -verify %s
+// RUN: %clang_cc1 -std=c++2d -fsyntax-only -Warray-bounds -verify %s
 // expected-no-diagnostics
 
 // The conditions in the handler of an expanded one are left for the
@@ -83,6 +83,39 @@ int statement_expression(P p, P q) {
       t;
     });
     return r;
+  }
+  return -1;
+}
+
+// A condition that cannot be evaluated yet is not an evaluation that finished:
+// a loop that fails to evaluate its condition must not be taken for a loop that
+// ended (the array index below is 0 for the second subject).
+int arr[3] = {1, 2, 3};
+
+int array_index_while(P p, P q) {
+  if (case [0, int v] or [int v, 0] = p) {
+    return arr[do {
+      int n = 0;
+      while (case [1, int x] or [int x, 1] = q && x > 0) {
+        n += x;
+        break;
+      }
+      do_return 7 - n;
+    }];
+  }
+  return -1;
+}
+
+int array_index_for(P p, P q) {
+  if (case [0, int v] or [int v, 0] = p) {
+    return arr[do {
+      int n = 0;
+      for (; case [1, int x] or [int x, 1] = q && x > 0;) {
+        n += x;
+        break;
+      }
+      do_return 7 - n;
+    }];
   }
   return -1;
 }

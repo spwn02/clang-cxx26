@@ -7426,7 +7426,7 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
     if (const auto *Match = MatchTestExpr::findInCondition(IS->getCond());
         MatchTestExpr::containsCaseCondition(IS->getCond()) ||
         (Match && Match->hasConditionInstantiations())) {
-      bool Matched;
+      bool Matched = false;
       EvalStmtResult ESR = EvaluateMatchTestCondition(
           Result, Info, IS->getCond(), IS->getThen(),
           /*DefaultIncrement=*/nullptr, /*IsLoop=*/false,
@@ -7484,11 +7484,14 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
       if (const auto *Match = MatchTestExpr::findInCondition(WS->getCond());
           MatchTestExpr::containsCaseCondition(WS->getCond()) ||
           (Match && Match->hasConditionInstantiations())) {
-        bool Matched;
+        bool Matched = false;
         EvalStmtResult ESR = EvaluateMatchTestCondition(
             Result, Info, WS->getCond(), WS->getBody(),
             /*DefaultIncrement=*/nullptr, /*IsLoop=*/true,
             /*EvaluateIncrement=*/false, Matched);
+        // A failed evaluation says nothing about whether the condition matched.
+        if (ESR == ESR_Failed)
+          return ESR_Failed;
         if (!Matched) {
           if (!Scope.destroy())
             return ESR_Failed;
@@ -7568,10 +7571,13 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
       if (const auto *Match = MatchTestExpr::findInCondition(FS->getCond());
           MatchTestExpr::containsCaseCondition(FS->getCond()) ||
           (Match && Match->hasConditionInstantiations())) {
-        bool Matched;
+        bool Matched = false;
         EvalStmtResult ESR = EvaluateMatchTestCondition(
             Result, Info, FS->getCond(), FS->getBody(), FS->getInc(),
             /*IsLoop=*/true, /*EvaluateIncrement=*/true, Matched);
+        // A failed evaluation says nothing about whether the condition matched.
+        if (ESR == ESR_Failed)
+          return ESR_Failed;
         if (!Matched) {
           if (!IterScope.destroy())
             return ESR_Failed;
