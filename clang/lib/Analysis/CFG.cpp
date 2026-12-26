@@ -5838,8 +5838,12 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
   // any code above the loop.
   Succ = ConditionBlock;
 
-  // See if this is a known constant.
-  TryResult KnownVal(true);
+  // See if this is a known constant. The loop of a range that depends on a
+  // template parameter has no condition, nor increment, until it is
+  // instantiated (it is not known how to iterate over the range): it may or may
+  // not be entered again, whatever the condition, and it is not an infinite
+  // loop like a 'for' statement without a condition.
+  TryResult KnownVal;
 
   if (S->getCond())
     KnownVal = tryEvaluateBool(S->getCond());
@@ -5855,20 +5859,26 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
     // Generate increment code in its own basic block.  This is the target of
     // continue statements.
     Block = nullptr;
-    Succ = addStmt(S->getInc());
-    if (badCFG)
-      return nullptr;
-    ContinueJumpTarget = JumpTarget(Succ, ContinueScopePos);
+    if (Stmt *Inc = S->getInc()) {
+      Succ = addStmt(Inc);
+      if (badCFG)
+        return nullptr;
+      ContinueJumpTarget = JumpTarget(Succ, ContinueScopePos);
 
-    // The starting block for the loop increment is the block that should
-    // represent the 'loop target' for looping back to the start of the loop.
-    ContinueJumpTarget.block->setLoopTarget(S);
+      // The starting block for the loop increment is the block that should
+      // represent the 'loop target' for looping back to the start of the loop.
+      ContinueJumpTarget.block->setLoopTarget(S);
 
-    // Finish up the increment block and prepare to start the loop body.
-    assert(Block);
-    if (badCFG)
-      return nullptr;
-    Block = nullptr;
+      // Finish up the increment block and prepare to start the loop body.
+      assert(Block);
+      if (badCFG)
+        return nullptr;
+      Block = nullptr;
+    } else {
+      // No increment (a dependent range): continue goes to the condition.
+      ContinueJumpTarget = JumpTarget(Succ, ContinueScopePos);
+      ContinueJumpTarget.block->setLoopTarget(S);
+    }
 
     // Add implicit scope and dtors for loop variable.
     addLocalScopeAndDtors(S->getLoopVarStmt());
@@ -5898,8 +5908,10 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
 
   // Add the initialization statements.
   Block = createBlock();
-  addStmt(S->getBeginStmt());
-  addStmt(S->getEndStmt());
+  if (S->getBeginStmt())
+    addStmt(S->getBeginStmt());
+  if (S->getEndStmt())
+    addStmt(S->getEndStmt());
   CFGBlock *Head = addStmt(S->getRangeStmt());
   if (S->getInit())
     Head = addStmt(S->getInit());
