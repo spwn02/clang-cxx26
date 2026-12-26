@@ -20312,6 +20312,7 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     *SelectedHandler = nullptr;
   if (SelectedIncrement)
     *SelectedIncrement = nullptr;
+  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   VarDecl *HoldingVar = nullptr;
   bool IsSubjectFullExpression = isa<CaseConditionExpr>(E);
   ExprResult LHS;
@@ -20339,7 +20340,6 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
   }
-  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   if (LHS.isInvalid())
     return ExprError();
   bool SubjectIsXValue = HoldingVar
@@ -20584,6 +20584,7 @@ ExprResult
 TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   LocalInstantiationScope MatchScope(getSema(),
                                      /*CombineWithOuterScope=*/true);
+  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   StmtResult Init = getDerived().TransformStmt(E->getInitStmt());
   if (Init.isInvalid())
     return ExprError();
@@ -20611,7 +20612,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (LHS.isInvalid())
       return ExprError();
     if (HoldingVar)
-  Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
