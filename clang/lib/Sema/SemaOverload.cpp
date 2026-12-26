@@ -5924,7 +5924,13 @@ TryReferenceInit(Sema &S, Expr *Init, QualType DeclType,
     // conversion sequence must not exist for overload resolution.
     if (const auto *Conv =
             dyn_cast<CXXConversionDecl>(ICS.UserDefined.ConversionFunction)) {
-      QualType ResultType = Conv->getConversionType().getNonReferenceType();
+      QualType ConvType = Conv->getConversionType();
+      QualType ResultType = ConvType.getNonReferenceType();
+      // A prvalue of a type that is not a class has no cv-qualification
+      // ([expr.type]p2): 'operator const int()' yields an 'int', which an
+      // 'int &&' binds.
+      if (!ConvType->isReferenceType() && !ResultType->isRecordType())
+        ResultType = ResultType.getUnqualifiedType();
       if (S.CompareReferenceRelationship(DeclLoc, T1, ResultType) ==
               Sema::Ref_Related &&
           DiffersOnlyInCVRQualifiers(S.Context, T1, ResultType)) {

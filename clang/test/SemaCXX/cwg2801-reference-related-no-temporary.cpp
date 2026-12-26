@@ -92,6 +92,25 @@ void call_pp(const HP &h) {
   static_assert(__is_same(decltype(q(h)), int), "");
 }
 
+// A prvalue of a type that is not a class has no cv-qualification, so the
+// result of a conversion function with a cv-qualified result is not related to
+// the referenced type through its qualification: the reference binds to it.
+struct CI { operator const int(); };
+struct VI { operator volatile int(); }; // expected-warning 0+ {{volatile-qualified return type}}
+struct PI { operator int *const(); };
+void take_int(int &&);
+void take_ptr(int *&&);
+int pick(const int &);
+long pick(int &&);
+void call_cv_prvalue(CI c, VI v, PI p) {
+  take_int(c);
+  take_int(v);
+  take_ptr(p);
+  static_assert(__is_same(decltype(pick(c)), long), "");
+  int &&r = CI();
+  (void)r;
+}
+
 // The initialization agrees.
 void init(const H &h) {
   const V *const &ok = h;
