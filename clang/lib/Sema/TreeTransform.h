@@ -4558,11 +4558,22 @@ public:
   /// transformation starts from the interface declarations of the or-pattern it
   /// is given, so the code that follows has to refer to the interface
   /// declarations of the transformed or-pattern.
-  void
-  RemapSelectedOrPatternBindings(MatchPattern *Source,
-                                 MatchPattern *Transformed,
-                                 const Sema::MatchPatternState &PatternState,
-                                 bool KeepInterface = false) {
+  ///
+  /// The code that follows a pattern that was transformed before (the guard of
+  /// a match test that is transformed again) refers to the declarations of the
+  /// alternative that was chosen then, not to the interface ones:
+  /// \p ChosenInSource is what records that choice, and that code is made to
+  /// refer to the declarations of the alternative that this transformation
+  /// chose.
+  void RemapSelectedOrPatternBindings(
+      MatchPattern *Source, MatchPattern *Transformed,
+      const Sema::MatchPatternState &PatternState, bool KeepInterface = false,
+      const MatchPatternInstantiation *ChosenInSource = nullptr) {
+    const MatchPatternInstantiation *ChosenIn = nullptr;
+    auto FindInfo =
+        [&](const MatchPattern *Pattern) -> const MatchPatternInfo * {
+      return ChosenIn ? ChosenIn->find(Pattern) : PatternState.find(Pattern);
+    };
     auto CollectSourceBindings = [&](MatchPattern *Pattern,
                                      SmallVectorImpl<ValueDecl *> &Bindings,
                                      auto &Recurse) -> void {
@@ -4595,7 +4606,7 @@ public:
 
       if (auto *Or = dyn_cast<OrPattern>(Pattern)) {
         unsigned Selected = 0;
-        if (const MatchPatternInfo *Info = PatternState.find(Or))
+        if (const MatchPatternInfo *Info = FindInfo(Or))
           for (auto [I, Viable] : llvm::enumerate(Info->ViableOrAlternatives))
             if (Viable) {
               Selected = I;
@@ -4606,7 +4617,7 @@ public:
       }
 
       if (auto *Decomposition = dyn_cast<DecompositionPattern>(Pattern)) {
-        if (const MatchPatternInfo *Info = PatternState.find(Decomposition);
+        if (const MatchPatternInfo *Info = FindInfo(Decomposition);
             Info && Info->HasExpandedPatterns) {
           for (MatchPattern *Child : Info->ExpandedPatterns)
             Recurse(Child, Bindings, Recurse);
@@ -4645,6 +4656,30 @@ public:
                "or-pattern binding missing after transformation");
         getDerived().remapTransformedLocalDecl(SourceBinding, *Selected);
       }
+    }
+
+    if (!ChosenInSource || KeepInterface)
+      return;
+    SmallVector<ValueDecl *, 4> ChosenBindings;
+    ChosenIn = ChosenInSource;
+    CollectSelectedBindings(Source, ChosenBindings, CollectSelectedBindings);
+    ChosenIn = nullptr;
+    // The elements of a pack share a name: the pack is remapped as a whole.
+    auto IsUnique = [](ArrayRef<ValueDecl *> Bindings, ValueDecl *Binding) {
+      return llvm::count_if(Bindings, [&](ValueDecl *Other) {
+               return Other->getDeclName() == Binding->getDeclName();
+             }) == 1;
+    };
+    for (ValueDecl *Chosen : ChosenBindings) {
+      if (Chosen->isParameterPack() || !IsUnique(ChosenBindings, Chosen))
+        continue;
+      auto Selected = llvm::find_if(SelectedBindings, [&](ValueDecl *Binding) {
+        return Binding->getDeclName() == Chosen->getDeclName();
+      });
+      if (Selected != SelectedBindings.end() &&
+          IsUnique(SelectedBindings, *Selected) &&
+          !(*Selected)->isParameterPack())
+        getDerived().remapTransformedLocalDecl(Chosen, *Selected);
     }
   }
 
@@ -20493,7 +20528,9 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
       ProjectionCache.Entries.resize(SavedProjectionCount);
     } else {
       getDerived().RemapSelectedOrPatternBindings(
-          E->getPattern(), TransformedPattern, PatternState, KeepUnattached);
+          E->getPattern(), TransformedPattern, PatternState, KeepUnattached,
+          E->hasSemanticInstantiations() ? E->getPatternInstantiation()
+                                         : nullptr);
       if (KeepUnattached)
         getDerived().KeepSourcePatternPacks(E->getPattern(),
                                             TransformedPattern);
