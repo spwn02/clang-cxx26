@@ -207,10 +207,10 @@ struct Invalid {
   auto tr_ok_plus(this Invalid &) -> decltype(ok() + 1); // expected-error {{call to non-static member function without an object argument}}
   auto tr_v_plus_ok(this Invalid &) -> decltype(v + ok()); // expected-error {{call to non-static member function without an object argument}}
   auto tr_bare_ok(this Invalid &) -> decltype(ok); // expected-error {{call to non-static member function without an object argument}}
-  auto tr_this(this Invalid &) -> decltype(this); // expected-error {{invalid use of 'this' outside of a non-static member function}}
-  auto tr_this_v(this Invalid &) -> decltype(this->v); // expected-error {{invalid use of 'this' outside of a non-static member function}}
+  auto tr_this(this Invalid &) -> decltype(this); // expected-error {{invalid use of 'this' in a function with an explicit object parameter}}
+  auto tr_this_v(this Invalid &) -> decltype(this->v); // expected-error {{invalid use of 'this' in a function with an explicit object parameter}}
   template <class Self> auto tt_ok(this Self &&) -> decltype(ok()); // expected-error {{call to non-static member function without an object argument}}
-  template <class Self> auto tt_this_v(this Self &&) -> decltype(this->v); // expected-error {{invalid use of 'this' outside of a non-static member function}}
+  template <class Self> auto tt_this_v(this Self &&) -> decltype(this->v); // expected-error {{invalid use of 'this' in a function with an explicit object parameter}}
   template <class Self> auto tt_dependent_ok(this Self &&) -> decltype(ok() + sizeof(Self)); // expected-error {{call to non-static member function without an object argument}}
 
   // The parameters.
@@ -222,7 +222,7 @@ struct Invalid {
   template <class Self> auto rq_ok(this Self &&) requires (ok()); // expected-error {{call to non-static member function without an object argument}}
   template <class Self> auto rq_sizeof_ok(this Self &&) requires (sizeof(ok()) > 0); // expected-error {{call to non-static member function without an object argument}}
   template <class Self> auto rq_noexcept_ok(this Self &&) requires (noexcept(ok())); // expected-error {{call to non-static member function without an object argument}}
-  template <class Self> auto rq_this(this Self &&) requires (this->v > 0); // expected-error {{invalid use of 'this' outside of a non-static member function}}
+  template <class Self> auto rq_this(this Self &&) requires (this->v > 0); // expected-error {{invalid use of 'this' in a function with an explicit object parameter}}
   template <class Self> auto rq_trailing_ok(this Self &&) -> int requires (ok()); // expected-error {{call to non-static member function without an object argument}}
 
   // The exception specification.
@@ -253,7 +253,7 @@ template <class T> struct InvalidTemplate {
   T t;
   bool ok() const { return true; }
   auto g1(this InvalidTemplate &) -> decltype(ok()); // expected-error {{call to non-static member function without an object argument}}
-  auto g2(this InvalidTemplate &) -> decltype(this->t); // expected-error {{invalid use of 'this' outside of a non-static member function}}
+  auto g2(this InvalidTemplate &) -> decltype(this->t); // expected-error {{invalid use of 'this' in a function with an explicit object parameter}}
   auto g3(this InvalidTemplate &) -> int requires (ok()); // expected-error {{call to non-static member function without an object argument}}
   template <class Self> auto g4(this Self &&) -> decltype(ok()); // expected-error {{call to non-static member function without an object argument}}
   void g5(this InvalidTemplate &) noexcept(noexcept(ok())); // expected-error {{call to non-static member function without an object argument}}

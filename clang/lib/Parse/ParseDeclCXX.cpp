@@ -4972,7 +4972,10 @@ void Parser::ParseTrailingRequiresClause(Declarator &D) {
   // an object there either: leave the scope out, and 'this' and the call of a
   // member function without an object are diagnosed where they are written.
   std::optional<Sema::CXXThisScopeRAII> ThisScope;
-  if (!D.isExplicitObjectMemberFunction())
+  if (D.isExplicitObjectMemberFunction())
+    ThisScope.emplace(Actions,
+                      Sema::CXXThisScopeRAII::ExplicitObjectDeclaration{});
+  else
     InitCXXThisScopeForDeclaratorIfRelevant(D, D.getDeclSpec(), ThisScope);
 
   TrailingRequiresClause =

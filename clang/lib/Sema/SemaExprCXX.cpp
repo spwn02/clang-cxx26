@@ -1346,17 +1346,24 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
                                          Decl *ContextDecl,
                                          Qualifiers CXXThisTypeQuals,
                                          bool Enabled)
-  : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride), Enabled(false)
+  : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride),
+    OldInExplicitObjectDeclaration(S.CXXThisInExplicitObjectDeclaration),
+    Enabled(false)
 {
   if (!Enabled || !ContextDecl)
     return;
 
   // [expr.prim.this]: 'this' shall not appear within the declaration of an
   // explicit object member function, and the name of a member cannot be used
-  // without an object there either: do not enter the scope of 'this' (a data
-  // member in an unevaluated operand stays well-formed).
-  if (isInPrototypeOfExplicitObjectFunction(S))
+  // without an object there either: enter a scope where 'this' is not
+  // available instead (a data member in an unevaluated operand stays
+  // well-formed).
+  if (isInPrototypeOfExplicitObjectFunction(S)) {
+    S.CXXThisTypeOverride = QualType();
+    S.CXXThisInExplicitObjectDeclaration = true;
+    this->Enabled = true;
     return;
+  }
 
   CXXRecordDecl *Record = nullptr;
   if (ClassTemplateDecl *Template = dyn_cast<ClassTemplateDecl>(ContextDecl))
@@ -1373,14 +1380,28 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
 
   S.CXXThisTypeOverride =
       S.Context.getLangOpts().HLSL ? T : S.Context.getPointerType(T);
+  S.CXXThisInExplicitObjectDeclaration = false;
 
   this->Enabled = true;
 }
 
 
+Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S, ExplicitObjectDeclaration)
+    : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride),
+      OldInExplicitObjectDeclaration(S.CXXThisInExplicitObjectDeclaration),
+      Enabled(true) {
+  // The scope of 'this' of an enclosing class (a default member initializer,
+  // a noexcept-specifier, a trailing return type) is not the one of the
+  // function declared here, and a member of the class of that function is not
+  // one of the enclosing class: there is no 'this' to find them in.
+  S.CXXThisTypeOverride = QualType();
+  S.CXXThisInExplicitObjectDeclaration = true;
+}
+
 Sema::CXXThisScopeRAII::~CXXThisScopeRAII() {
   if (Enabled) {
     S.CXXThisTypeOverride = OldCXXThisTypeOverride;
+    S.CXXThisInExplicitObjectDeclaration = OldInExplicitObjectDeclaration;
   }
 }
 
@@ -1568,6 +1589,8 @@ bool Sema::CheckCXXThisType(SourceLocation Loc, QualType Type) {
   DeclContext *DC = getFunctionLevelDeclContext();
   const auto *Method = dyn_cast<CXXMethodDecl>(DC);
   if (Method && Method->isExplicitObjectMemberFunction()) {
+    Diag(Loc, diag::err_invalid_this_use) << 1;
+  } else if (CXXThisInExplicitObjectDeclaration) {
     Diag(Loc, diag::err_invalid_this_use) << 1;
   } else if (Method && isLambdaCallWithExplicitObjectParameter(CurContext)) {
     Diag(Loc, diag::err_invalid_this_use) << 1;

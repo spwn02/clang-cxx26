@@ -9306,6 +9306,11 @@ public:
 
   QualType CXXThisTypeOverride;
 
+  /// Whether the declaration of an explicit object member function is being
+  /// parsed or instantiated, where 'this' is not available
+  /// ([expr.prim.this]); see CXXThisScopeRAII.
+  bool CXXThisInExplicitObjectDeclaration = false;
+
   /// Whether the current CXXThisTypeOverride has `const` added to it by a
   /// contract constification context when the current 'this' type would have
   /// otherwise been non-const. Used when issuing diagnostics.
@@ -9316,6 +9321,7 @@ public:
   class CXXThisScopeRAII {
     Sema &S;
     QualType OldCXXThisTypeOverride;
+    bool OldInExplicitObjectDeclaration;
     bool Enabled;
 
   public:
@@ -9325,6 +9331,15 @@ public:
     /// along with the qualifiers placed on '*this'.
     CXXThisScopeRAII(Sema &S, Decl *ContextDecl, Qualifiers CXXThisTypeQuals,
                      bool Enabled = true);
+
+    /// Tag for the declaration of an explicit object member function.
+    struct ExplicitObjectDeclaration {};
+
+    /// Introduce a new scope where 'this' is not available, whatever the
+    /// enclosing scopes allow (a default member initializer, a
+    /// noexcept-specifier or a trailing return type of an enclosing class):
+    /// the declaration of an explicit object member function.
+    CXXThisScopeRAII(Sema &S, ExplicitObjectDeclaration);
 
     ~CXXThisScopeRAII();
     CXXThisScopeRAII(const CXXThisScopeRAII &) = delete;

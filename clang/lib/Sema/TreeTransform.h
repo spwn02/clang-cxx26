@@ -7395,9 +7395,13 @@ QualType TreeTransform<Derived>::TransformFunctionProtoType(
       bool HasExplicitObjectParam =
           TL.getNumParams() != 0 && TL.getParam(0) &&
           TL.getParam(0)->isExplicitObjectParameter();
-      Sema::CXXThisScopeRAII ThisScope(
-          SemaRef, !ThisContext && RD ? RD : ThisContext, ThisTypeQuals,
-          !HasExplicitObjectParam);
+      std::optional<Sema::CXXThisScopeRAII> ThisScope;
+      if (HasExplicitObjectParam)
+        ThisScope.emplace(SemaRef,
+                          Sema::CXXThisScopeRAII::ExplicitObjectDeclaration{});
+      else
+        ThisScope.emplace(SemaRef, !ThisContext && RD ? RD : ThisContext,
+                          ThisTypeQuals);
 
       ResultType = getDerived().TransformType(TLB, TL.getReturnLoc());
       if (ResultType.isNull())

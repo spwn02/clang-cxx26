@@ -380,6 +380,8 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
   InFunctionTemplateScope.Scopes.Enter(Scope::FunctionPrototypeScope |
                                        Scope::FunctionDeclarationScope |
                                        Scope::DeclScope);
+  const auto *MethodForDefaultArgs =
+      dyn_cast_if_present<CXXMethodDecl>(LM.Method->getAsFunction());
   for (unsigned I = 0, N = LM.DefaultArgs.size(); I != N; ++I) {
     auto Param = cast<ParmVarDecl>(LM.DefaultArgs[I].Param);
     // Introduce the parameter into scope.
@@ -388,6 +390,15 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
     std::unique_ptr<CachedTokens> Toks = std::move(LM.DefaultArgs[I].Toks);
     if (Toks) {
       ParenBraceBracketBalancer BalancerRAIIObj(*this);
+
+      // An explicit object member function has no 'this' in its declaration
+      // ([expr.prim.this]), nor has it the one of an enclosing class: the
+      // members of its own class are the ones found in the default argument.
+      std::optional<Sema::CXXThisScopeRAII> ThisScope;
+      if (MethodForDefaultArgs &&
+          MethodForDefaultArgs->isExplicitObjectMemberFunction())
+        ThisScope.emplace(Actions,
+                          Sema::CXXThisScopeRAII::ExplicitObjectDeclaration{});
 
       // Mark the end of the default argument so that we know when to stop when
       // we parse it later on.
@@ -526,12 +537,15 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
     Actions.PushFunctionScope();
 
     // An explicit object member function has no 'this' in its declaration
-    // either ([expr.prim.this]).
-    Sema::CXXThisScopeRAII ThisScope(
-        Actions, Method ? Method->getParent() : nullptr,
-        Method ? Method->getMethodQualifiers() : Qualifiers{},
-        Method && !Method->isExplicitObjectMemberFunction() &&
-            getLangOpts().CPlusPlus11);
+    // either ([expr.prim.this]), nor has it the one of an enclosing class.
+    std::optional<Sema::CXXThisScopeRAII> ThisScope;
+    if (Method && Method->isExplicitObjectMemberFunction())
+      ThisScope.emplace(Actions,
+                        Sema::CXXThisScopeRAII::ExplicitObjectDeclaration{});
+    else
+      ThisScope.emplace(Actions, Method ? Method->getParent() : nullptr,
+                        Method ? Method->getMethodQualifiers() : Qualifiers{},
+                        Method && getLangOpts().CPlusPlus11);
 
     // Parse the exception-specification.
     SourceRange SpecificationRange;
