@@ -4668,6 +4668,33 @@ private:
   /// A statement in the handler of an enclosing expansion, expanded where it
   /// is written, and the condition, body and increment it had before: the
   /// enclosing expansion transforms the statement from those.
+  ///
+  /// The invariant of these records. A recorded statement is in the tree in one
+  /// of two forms: the source form (its condition, body and increment as they
+  /// were written) or the expanded form (those three replaced by the
+  /// expansion). Nothing else about the statement is changed, and what is
+  /// changed is changed back:
+  ///  - The other parts of the statement, those that no expansion of it
+  ///    replaces (the init-statement, the condition variable, the else branch),
+  ///    can hold recorded statements of their own (an else-if, a lambda in the
+  ///    init-statement). They are in the form of the statement that holds them:
+  ///    a walk that changes the form of a statement (restoreEagerCaseExpansions,
+  ///    setEagerCaseExpansions) visits all of its parts, recorded or not, the
+  ///    condition of a statement as well as its handler.
+  ///  - Whatever transforms code (PrepareCaseCondition for the expansion of the
+  ///    statement it is preparing, which restores the condition, the handler
+  ///    and the increment first, and so, through the walk, the statements in
+  ///    them that are in the init, else and condition parts of the statements
+  ///    it restores) or analyzes it as written (the body of a lambda, when the
+  ///    lambda is complete) sees the source form of every statement in it: a
+  ///    transformation of an expanded statement is an error
+  ///    (hasExpandedCaseConditionHandler).
+  ///  - The expansion leaves no trace in the source form: the label of a
+  ///    handler designates the statement that was written, as it did before
+  ///    (the transformation of the copies points it to one of them), and a
+  ///    jump to it is analyzed in the source form.
+  ///  - A record of a statement that is dropped (error recovery) is never
+  ///    reached: it is looked up by the statement that the tree holds.
   struct EagerCaseExpansion {
     Expr *Condition;
     Stmt *Body;

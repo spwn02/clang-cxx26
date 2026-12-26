@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/AST/PrettyDeclStackTrace.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Attributes.h"
 #include "clang/Basic/PrettyStackTrace.h"
 #include "clang/Basic/TargetInfo.h"
@@ -1654,6 +1655,9 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
   // and the handler as a template has them, and the transformation expands the
   // statement for each of those candidates, with the handler of the candidate.
   if (isParsingCaseExpansionHandler()) {
+  restoreEagerCaseExpansions(ConditionExpr);
+  if (VarDecl *ConditionVar = Condition.get().first)
+    restoreEagerCaseExpansions(ConditionVar->getInit());
     ++DeferredCaseExpansions;
     PendingDeferredCaseStatement = DeferredCaseStatementParts{
         Condition, Handler, Increment, MatchToExpand->getMatchLoc(), Kind};
@@ -1672,6 +1676,35 @@ void Parser::expandDeferredCaseStatement(Stmt *S) {
   PendingDeferredCaseStatement.reset();
   // A statement in an arm of a match, and one that expands as a constexpr
   // condition, are left to the transformation.
+namespace {
+/// Calls a function on every statement of a tree before the parts of that
+/// statement are visited, the statements that children() does not reach
+/// included: the subject, the patterns and the guard of a case condition and of
+/// a match, the body of a lambda, the initializer of a variable, the body of a
+/// block and the statement of a captured region.
+class CaseStatementWalker : public RecursiveASTVisitor<CaseStatementWalker> {
+  llvm::function_ref<void(Stmt *)> Visit;
+
+public:
+  explicit CaseStatementWalker(llvm::function_ref<void(Stmt *)> Visit)
+      : Visit(Visit) {}
+  bool dataTraverseStmtPre(Stmt *S) {
+    Visit(S);
+    return true;
+  }
+};
+} // namespace
+
+/// The labels written in \p S (those of its lambdas as well) and the statement
+/// that each designates.
+static void collectLabelStatements(
+    Stmt *S, SmallVectorImpl<std::pair<LabelDecl *, LabelStmt *>> &Labels) {
+  CaseStatementWalker([&](Stmt *Visited) {
+    if (auto *Label = dyn_cast<LabelStmt>(Visited))
+      Labels.emplace_back(Label->getDecl(), Label->getDecl()->getStmt());
+  }).TraverseStmt(S);
+}
+
   if (!Parts || !S || MatchArmHandlers ||
       Parts->Kind != Sema::ConditionKind::Boolean ||
       Parts->Condition.isInvalid() || Parts->Condition.get().first)
@@ -1692,6 +1725,12 @@ void Parser::expandDeferredCaseStatement(Stmt *S) {
     Diags.setSuppressAllDiagnostics(true);
     llvm::scope_exit RestoreDiagnostics(
         [&] { Diags.setSuppressAllDiagnostics(PreviouslySuppressed); });
+  // The expansion points the labels of the handler it transforms to the labels
+  // of the copies, and the handler it was made from stays in the tree (see
+  // EagerCaseExpansion): the labels are put back, for a jump to them to be
+  // analyzed in the form that was written.
+  SmallVector<std::pair<LabelDecl *, LabelStmt *>, 4> Labels;
+  collectLabelStatements(Source.Body, Labels);
     Sema::TentativeAnalysisScope Trap(Actions);
     Failed = Actions.ExpandMatchCondition(Condition, Parts->Loc, Handler,
                                           Increment, Parts->Kind);
@@ -1702,6 +1741,8 @@ void Parser::expandDeferredCaseStatement(Stmt *S) {
   // The expansion owns the handler: the statement keeps an empty compound
   // statement where it was written.
   if (!Handler)
+  for (auto [Label, Statement] : Labels)
+    Label->setStmt(Statement);
     Handler = new (Actions.Context)
         CompoundStmt(Source.Body->getBeginLoc(), Source.Body->getEndLoc());
 
@@ -1751,32 +1792,37 @@ static void setCaseStatementParts(Stmt *S, Expr *Condition, Stmt *Body,
 void Parser::setEagerCaseExpansions(Stmt *S, bool Expanded) {
   if (!S || EagerCaseExpansions.empty())
     return;
-  auto Found = EagerCaseExpansions.find(S);
-  if (Found == EagerCaseExpansions.end()) {
-    for (Stmt *Child : S->children())
-      setEagerCaseExpansions(Child, Expanded);
-    return;
-  }
-  const EagerCaseExpansion &Parts = Found->second;
-  if (Expanded)
-    setCaseStatementParts(S, Parts.ExpandedCondition, Parts.ExpandedBody,
-                          Parts.ExpandedIncrement);
-  else
-    setCaseStatementParts(S, Parts.Condition, Parts.Body, Parts.Increment);
+  // Every statement of the tree is visited, and every part of a recorded
+  // statement: the init-statement, the condition variable and the else branch
+  // are not replaced by the expansion, and hold statements of their own (see
+  // EagerCaseExpansion). The form of a statement is set before its parts are
+  // visited.
+  CaseStatementWalker([&](Stmt *Visited) {
+    auto Found = EagerCaseExpansions.find(Visited);
+    if (Found == EagerCaseExpansions.end())
+      return;
+    const EagerCaseExpansion &Parts = Found->second;
+    if (Expanded)
+      setCaseStatementParts(Visited, Parts.ExpandedCondition,
+                            Parts.ExpandedBody, Parts.ExpandedIncrement);
+    else
+      setCaseStatementParts(Visited, Parts.Condition, Parts.Body,
+                            Parts.Increment);
+  }).TraverseStmt(S);
 }
 
 void Parser::restoreEagerCaseExpansions(Stmt *S) {
   if (!S || EagerCaseExpansions.empty())
     return;
-  auto Found = EagerCaseExpansions.find(S);
-  if (Found == EagerCaseExpansions.end()) {
-    for (Stmt *Child : S->children())
-      restoreEagerCaseExpansions(Child);
-    return;
-  }
-  EagerCaseExpansion Source = Found->second;
-  EagerCaseExpansions.erase(Found);
-  setCaseStatementParts(S, Source.Condition, Source.Body, Source.Increment);
+  CaseStatementWalker([&](Stmt *Visited) {
+    auto Found = EagerCaseExpansions.find(Visited);
+    if (Found == EagerCaseExpansions.end())
+      return;
+    EagerCaseExpansion Source = Found->second;
+    EagerCaseExpansions.erase(Found);
+    setCaseStatementParts(Visited, Source.Condition, Source.Body,
+                          Source.Increment);
+  }).TraverseStmt(S);
 }
 
 StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
