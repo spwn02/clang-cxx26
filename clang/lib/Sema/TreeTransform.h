@@ -204,6 +204,11 @@ protected:
   /// rather than in the subclass (e.g., lambda closure types).
   llvm::DenseMap<Decl *, Decl *> TransformedLocalDecls;
 
+  /// Whether the declarations of the packs of a pattern that is kept for a
+  /// later transformation are their own pack source (see
+  /// KeepSourcePatternPacks).
+  bool KeepPatternPackSources = false;
+
 public:
   /// Initializes a new tree transformer.
   TreeTransform(Sema &SemaRef) : SemaRef(SemaRef) { }
@@ -4594,6 +4599,43 @@ public:
     }
   }
 
+  /// Whether the pattern declares a pack of variables, at any depth.
+  static bool patternDeclaresPack(const MatchPattern *Pattern) {
+    if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
+      return Declaration->getDeclaration()->isParameterPack();
+    return llvm::any_of(Pattern->children(), [](const MatchPattern *Child) {
+      return patternDeclaresPack(Child);
+    });
+  }
+
+  /// Makes the code that follows a pattern that is kept for a later
+  /// transformation refer to the packs of variables the pattern declares as
+  /// packs, not to their elements.
+  ///
+  /// The length of such a pack is known once the subject is checked against the
+  /// pattern, and the elements are then what the references to the pack are
+  /// transformed to: a fold expression over the pack, or an expansion, would be
+  /// expanded for good by the first transformation, and the later one, that
+  /// starts from the declarations of the transformed pattern, would not find
+  /// the elements. A pack that is kept is the declaration of the transformed
+  /// pattern (\p KeepPatternPackSources makes it its own pack source): the
+  /// later transformation checks the pattern again and declares the elements
+  /// of the pack for the references to it that the code holds.
+  void KeepSourcePatternPacks(MatchPattern *Source, MatchPattern *Transformed) {
+    if (auto *Declaration = dyn_cast<DeclarationPattern>(Source)) {
+      if (Declaration->getDeclaration()->isParameterPack())
+        if (auto *TransformedDeclaration =
+                dyn_cast<DeclarationPattern>(Transformed))
+          getDerived().remapTransformedLocalDecl(
+              Declaration->getPackSourceDeclaration(),
+              TransformedDeclaration->getDeclaration());
+      return;
+    }
+    for (auto [SourceChild, TransformedChild] :
+         llvm::zip(Source->children(), Transformed->children()))
+      KeepSourcePatternPacks(SourceChild, TransformedChild);
+  }
+
   ActionResult<MatchPattern *> TransformPattern(MatchPattern *Pattern,
                                                 bool Rebuild) {
     switch (Pattern->getMatchPatternClass()) {
@@ -4635,8 +4677,9 @@ public:
         VD->setPatternVariable(Old->isPatternVariable());
         if (Old->hasAttrs())
           VD->setAttrs(Old->getAttrs());
-        return getSema().ActOnDeclarationPattern(VD, P->getSourceRange(),
-                                                 P->getPackSourceDeclaration());
+        return getSema().ActOnDeclarationPattern(
+            VD, P->getSourceRange(),
+            KeepPatternPackSources ? nullptr : P->getPackSourceDeclaration());
       }
       // A declaration pattern has no source initializer. Its current
       // initializer was synthesized by semantic pattern checking and may
@@ -9093,10 +9136,16 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
                                                  nullptr, S->isConstexpr());
     if (Transformed.Invalid)
       return StmtError();
+    // The condition of a statement that is transformed again once its context
+    // is instantiated selects nothing here, and is not evaluated: it is kept
+    // for the transformation that has the subject and the values, which
+    // evaluates it. The parser builds it the same way in a dependent context
+    // (Parser::ParseCaseCondition checks it as a plain boolean condition).
     Sema::ConditionResult Cond = getSema().ActOnCondition(
         nullptr, S->getIfLoc(), Transformed.Condition,
-        S->isConstexpr() ? Sema::ConditionKind::ConstexprIf
-                         : Sema::ConditionKind::Boolean,
+        S->isConstexpr() && !getDerived().caseConditionsStayUnattached()
+            ? Sema::ConditionKind::ConstexprIf
+            : Sema::ConditionKind::Boolean,
         /*MissingOK=*/false);
     if (Cond.isInvalid())
       return StmtError();
@@ -20301,6 +20350,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     MatchPattern *TransformedPattern = nullptr;
     Sema::MatchPatternState PatternState;
     auto TransformAndCheckPattern = [&] {
+      llvm::SaveAndRestore<bool> KeepPacks(KeepPatternPackSources,
+                                           KeepUnattached);
       ActionResult<MatchPattern *> Pattern = getDerived().TransformPattern(
           E->getPattern(), LHS.get() != E->getSubject());
       if (Pattern.isInvalid())
@@ -20330,6 +20381,9 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     } else {
       getDerived().RemapSelectedOrPatternBindings(
           E->getPattern(), TransformedPattern, PatternState, KeepUnattached);
+      if (KeepUnattached)
+        getDerived().KeepSourcePatternPacks(E->getPattern(),
+                                            TransformedPattern);
       HasViableCandidate = true;
       Sema::MatchPatternSemanticAnalysis Semantic =
           getSema().AnalyzeMatchPatternSemantics(TransformedPattern,
@@ -20434,7 +20488,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
         HoldingVar, LHS.get(), E->getMatchLoc(), Only.Pattern,
         Only.PatternInstantiation, Only.PatternIsIrrefutable,
         /*NeedsCaseInstantiation=*/LHS.get()->isTypeDependent() ||
-            ProjectionCache.HasDeferredAlternativeChoices,
+            ProjectionCache.HasDeferredAlternativeChoices ||
+            patternDeclaresPack(Only.Pattern),
         /*Instantiations=*/{}, /*HasSemanticInstantiations=*/false);
     if (Condition.isInvalid())
       return ExprError();
@@ -20591,6 +20646,17 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   SmallVector<MatchCaseInstantiation, 32> Instantiations;
   Sema::MatchUsefulnessContext UsefulnessContext(LHS.get()->getType());
   Sema::MatchProjectionCache ProjectionCache;
+  // A match that is transformed again later (a subject that is still dependent
+  // after this transformation, or a context that is instantiated later: the
+  // body of a generic lambda of a template) is kept in the form the parser
+  // gives it in a dependent context, like a case condition (see
+  // TransformMatchTestExpr): the alternatives of its patterns are not chosen,
+  // and the code of an arm refers to the declarations the or-patterns of its
+  // pattern declare, for the transformation that has the subject to make it
+  // refer to those of the alternative it chooses.
+  bool KeepUnattached = LHS.get()->isTypeDependent() ||
+                        getDerived().caseConditionsStayUnattached();
+  ProjectionCache.DeferAlternativeChoices = KeepUnattached;
   enum class TransformCaseResult { Success, NotUseful, NoMatch, Error };
   // Whether the last TransformCase call skipped a substitution-dependent case
   // because its pattern did not apply, and why (-Wmatch-case-never-selected).
@@ -20623,6 +20689,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     ProjectionCache.CandidateUsefulness.CaseIndex = CaseIndex;
     ProjectionCache.CandidateUsefulness.IsNotUseful = false;
     auto TransformAndCheckPattern = [&] {
+      llvm::SaveAndRestore<bool> KeepPacks(KeepPatternPackSources,
+                                           KeepUnattached);
       ActionResult<MatchPattern *> Pattern = getDerived().TransformPattern(
           Case.Pattern, LHS.get() != E->getSubject());
       if (Pattern.isInvalid())
@@ -20659,7 +20727,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Error;
 
     getDerived().RemapSelectedOrPatternBindings(
-        Case.Pattern, TransformedPattern, PatternState);
+        Case.Pattern, TransformedPattern, PatternState, KeepUnattached);
+    if (KeepUnattached)
+      getDerived().KeepSourcePatternPacks(Case.Pattern, TransformedPattern);
 
     MatchPatternInstantiation *PatternInstantiation =
         MatchPatternInstantiation::Create(getSema().Context, TransformedPattern,
@@ -20694,14 +20764,17 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     }
     if (Case.Guard.hasGuard())
       getSema().CheckGuardedMatchPattern(TransformedPattern);
+    // Nothing is selected before the values are known: the arms of a match
+    // that is kept for a later transformation are all kept.
+    bool SelectsConstexprArm = E->isConstexpr() && !KeepUnattached;
     Sema::ConditionResult Guard = getDerived().TransformCondition(
         Case.IfLoc, Case.Guard.ConditionVariable, Case.Guard.Condition,
-        E->isConstexpr() ? Sema::ConditionKind::ConstexprIf
-                         : Sema::ConditionKind::Boolean);
+        SelectsConstexprArm ? Sema::ConditionKind::ConstexprIf
+                            : Sema::ConditionKind::Boolean);
     if (Guard.isInvalid())
       return TransformCaseResult::Error;
 
-    if (E->isConstexpr()) {
+    if (SelectsConstexprArm) {
       if (Semantic.Domain.empty() &&
           Semantic.Refutability ==
               Sema::MatchPatternRefutability::Irrefutable) {
@@ -20798,7 +20871,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     bool SawViableCandidate = false;
     // Whether every candidate of this case was skipped as not applicable, and
     // the first reason; recorded only for an instantiation proper.
-    bool RecordApplicability = !LHS.get()->isTypeDependent();
+    bool RecordApplicability = !KeepUnattached;
     bool AllCandidatesNotApplicable = true;
     std::optional<PartialDiagnosticAt> NotApplicableReason;
     while (true) {
@@ -20833,7 +20906,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         assert(Result == TransformCaseResult::NotUseful);
         SawViableCandidate = true;
       }
-      if (!SelectionPlan.advance(ProjectionCache))
+      // The candidates are the business of the later transformation.
+      if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
         break;
     }
     if (RecordApplicability)
