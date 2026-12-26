@@ -960,13 +960,14 @@ private:
     const auto *D = N.get<NamedDecl>();
     SourceRange Full = N.getSourceRange();
     // The range is in the macro body, or ends at the name itself (a field
-    // `int \(name);`), or lies apart from the name. A range that a
-    // preprocessor macro begins is no such range (`INT a;`).
+    // `int \(name);`), or lies apart from the name. A range that ends at the
+    // name begins with a token a token-sequence macro made: a preprocessor
+    // macro begins `INT a;` too.
     return D && Early.isValid() && Early.getBegin() == Early.getEnd() &&
            Early.getBegin().isFileID() &&
-           ((isMadeToken(Full.getBegin()) &&
-             (Full.getEnd().isMacroID() ||
-              Full.getEnd() == Early.getBegin())) ||
+           ((Full.getBegin().isMacroID() &&
+             (Full.getEnd().isMacroID() || (Full.getEnd() == Early.getBegin() &&
+                                            isMadeToken(Full.getBegin())))) ||
             (!D->getDeclName().isEmpty() && isApart(Early.getBegin(), Full)));
   }
 

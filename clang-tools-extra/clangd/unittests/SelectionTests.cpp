@@ -1010,8 +1010,6 @@ TEST(SelectionTest, PreprocessorMacroDeclarationIsUnaffectedByRawArgumentRule) {
                      "^struct X; struct^ X;"},
            RangeCase{"#define STRUCT struct\n^STRUCT X; STRUCT X;^",
                      "^struct X; struct X;^"},
-           RangeCase{"#define INT int\n#define ONE 1\n^INT x = ONE; int^ b;",
-                     "^int x = 1; int^ b;"},
        }) {
     auto MacroAST = TestTU::withCode(Annotations(C.WithMacro).code()).build();
     auto MacroTree = makeSelectionTree(C.WithMacro, MacroAST);
@@ -1021,6 +1019,15 @@ TEST(SelectionTest, PreprocessorMacroDeclarationIsUnaffectedByRawArgumentRule) {
               nodeKind(MacroTree.commonAncestor()))
         << C.WithMacro << "\n"
         << MacroTree;
+  }
+  // A declaration whose range begins and ends in preprocessor macros, while
+  // its name is in the file, keeps the selection it had under the rule for raw
+  // argument names that predates token-sequence macros' relaxed rules.
+  {
+    const char *Code = "#define INT int\n#define ONE 1\n^INT x = ONE; int^ b;";
+    auto AST = TestTU::withCode(Annotations(Code).code()).build();
+    auto T = makeSelectionTree(Code, AST);
+    EXPECT_EQ("VarDecl", nodeKind(T.commonAncestor())) << Code << "\n" << T;
   }
 }
 
