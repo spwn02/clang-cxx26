@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "RedundantControlFlowCheck.h"
+#include "../utils/Matchers.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchersMacros.h"
 #include "clang/Lex/Lexer.h"
@@ -40,10 +41,13 @@ void RedundantControlFlowCheck::registerMatchers(MatchFinder *Finder) {
                    hasBody(compoundStmt(hasFinalStmt(
                        returnStmt(unless(has(expr()))).bind("stmt"))))),
       this);
-  Finder->addMatcher(mapAnyOf(forStmt, cxxForRangeStmt, whileStmt, doStmt)
-                         .with(hasBody(compoundStmt(
-                             hasFinalStmt(continueStmt(isUnlabeled()).bind("stmt"))))),
-                     this);
+  // The body of a loop whose case condition is expanded (C++29) is the handler
+  // in the instantiations of the condition.
+  Finder->addMatcher(
+      mapAnyOf(forStmt, cxxForRangeStmt, whileStmt, doStmt)
+          .with(matchers::hasBodyOrExpandedHandler(compoundStmt(
+              hasFinalStmt(continueStmt(isUnlabeled()).bind("stmt"))))),
+      this);
 }
 
 void RedundantControlFlowCheck::check(const MatchFinder::MatchResult &Result) {

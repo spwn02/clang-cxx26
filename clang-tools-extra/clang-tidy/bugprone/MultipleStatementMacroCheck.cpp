@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "MultipleStatementMacroCheck.h"
+#include "../utils/ASTUtils.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -30,7 +32,7 @@ static const Stmt *nextStmt(const MatchFinder::MatchResult &Result,
   if (!Parent)
     return nullptr;
   const Stmt *Prev = nullptr;
-  for (const Stmt *Child : Parent->children()) {
+  for (const Stmt *Child : utils::getChildrenWithExpandedHandler(Parent)) {
     if (Prev == S)
       return Child;
     Prev = Child;
@@ -56,9 +58,13 @@ getExpansionRanges(SourceLocation Loc, const MatchFinder::MatchResult &Result) {
 
 void MultipleStatementMacroCheck::registerMatchers(MatchFinder *Finder) {
   const auto Inner = expr(isInMacro(), unless(compoundStmt())).bind("inner");
+  // The handler of an expanded case condition (C++29) is not the then-statement
+  // or the body of its statement.
   Finder->addMatcher(
-      stmt(anyOf(ifStmt(hasThen(Inner)), ifStmt(hasElse(Inner)).bind("else"),
-                 whileStmt(hasBody(Inner)), forStmt(hasBody(Inner))))
+      stmt(anyOf(ifStmt(matchers::hasThenOrExpandedHandler(Inner)),
+                 ifStmt(hasElse(Inner)).bind("else"),
+                 whileStmt(matchers::hasBodyOrExpandedHandler(Inner)),
+                 forStmt(matchers::hasBodyOrExpandedHandler(Inner))))
           .bind("outer"),
       this);
 }

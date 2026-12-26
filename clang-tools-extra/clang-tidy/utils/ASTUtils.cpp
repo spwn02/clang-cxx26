@@ -8,6 +8,7 @@
 
 #include "ASTUtils.h"
 
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "clang/Lex/Lexer.h"
@@ -133,6 +134,60 @@ findOutermostIndirectFieldDeclForField(const FieldDecl *FD) {
   }
 
   return nullptr;
+}
+
+const Expr *getIncrementOrExpandedIncrement(const ForStmt *For) {
+  if (const Expr *Increment = For->getInc())
+    return Increment;
+  if (const Expr *Condition = For->getCond())
+    return getExpandedCaseCondition(Condition).Increment;
+  return nullptr;
+}
+
+llvm::SmallVector<const Stmt *, 8>
+getChildrenWithExpandedHandler(const Stmt *S) {
+  llvm::SmallVector<const Stmt *, 8> Children;
+  if (!S)
+    return Children;
+
+  // The statement that stands for the handler, and the condition whose
+  // instantiations hold the handler.
+  const Stmt *Placeholder = nullptr;
+  const Expr *Condition = nullptr;
+  const ForStmt *For = nullptr;
+  if (const auto *If = dyn_cast<IfStmt>(S)) {
+    Placeholder = If->getThen();
+    Condition = If->getCond();
+  } else if (const auto *While = dyn_cast<WhileStmt>(S)) {
+    Placeholder = While->getBody();
+    Condition = While->getCond();
+  } else if ((For = dyn_cast<ForStmt>(S))) {
+    Placeholder = For->getBody();
+    Condition = For->getCond();
+  }
+
+  ExpandedCaseCondition Expanded;
+  if (Condition)
+    Expanded = getExpandedCaseCondition(Condition);
+  if (!Expanded.Handler && Expanded.Continuations.empty()) {
+    Children.append(S->child_begin(), S->child_end());
+    return Children;
+  }
+
+  for (const Stmt *Child : S->children()) {
+    const Stmt *Original = Child;
+    if (Child && Child == Placeholder) {
+      if (For && !For->getInc() && Expanded.Increment)
+        Children.push_back(Expanded.Increment);
+      if (Expanded.Handler)
+        Child = Expanded.Handler;
+    }
+    Children.push_back(Child);
+    if (Original && Original == Condition)
+      Children.append(Expanded.Continuations.begin(),
+                      Expanded.Continuations.end());
+  }
+  return Children;
 }
 
 } // namespace clang::tidy::utils

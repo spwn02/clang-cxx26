@@ -9,6 +9,7 @@
 #include "InconsistentIfElseBracesCheck.h"
 #include "../utils/BracesAroundStatement.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Stmt.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "clang/Basic/SourceLocation.h"
@@ -27,7 +28,9 @@ static const Stmt *ignoreAttributed(const Stmt *S) {
 
 /// Check that at least one branch of the \p If statement is a \c CompoundStmt.
 static bool shouldHaveBraces(const IfStmt *If) {
-  const Stmt *const Then = ignoreAttributed(If->getThen());
+  // The then-statement of an if with an expanded case condition (C++29) is an
+  // empty compound statement; the handler is in the condition.
+  const Stmt *const Then = ignoreAttributed(getThenOrExpandedHandler(If));
   if (isa<CompoundStmt>(Then))
     return true;
 
@@ -61,16 +64,17 @@ void InconsistentIfElseBracesCheck::check(
 
 void InconsistentIfElseBracesCheck::checkIfStmt(
     const MatchFinder::MatchResult &Result, const IfStmt *If) {
-  const Stmt *Then = ignoreAttributed(If->getThen());
+  const Stmt *const WrittenThen = getThenOrExpandedHandler(If);
+  const Stmt *Then = ignoreAttributed(WrittenThen);
   if (const auto *NestedIf = dyn_cast<const IfStmt>(Then)) {
     // If the then-branch is a nested IfStmt, first we need to add braces to
     // it, then we need to check the inner IfStmt.
-    emitDiagnostic(Result, If->getThen(), If->getRParenLoc(), If->getElseLoc());
+    emitDiagnostic(Result, WrittenThen, If->getRParenLoc(), If->getElseLoc());
 
     if (shouldHaveBraces(NestedIf))
       checkIfStmt(Result, NestedIf);
   } else if (!isa<CompoundStmt>(Then)) {
-    emitDiagnostic(Result, If->getThen(), If->getRParenLoc(), If->getElseLoc());
+    emitDiagnostic(Result, WrittenThen, If->getRParenLoc(), If->getElseLoc());
   }
 
   if (const Stmt *Else = If->getElse()) {

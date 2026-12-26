@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ExceptionAnalyzer.h"
+#include "ASTUtils.h"
 
 namespace clang::tidy::utils {
 
@@ -590,8 +591,9 @@ ExceptionAnalyzer::throwsException(const Stmt *St,
       Results.merge(Excs);
     }
   } else {
-    // Check whether any of this node's subexpressions throws.
-    for (const Stmt *Child : St->children()) {
+    // Check whether any of this node's subexpressions throws. The handler of
+    // an expanded case condition (C++29) is not a child of its statement.
+    for (const Stmt *Child : getChildrenWithExpandedHandler(St)) {
       const ExceptionInfo Excs = throwsException(Child, Caught, CallStack);
       Results.merge(Excs);
     }

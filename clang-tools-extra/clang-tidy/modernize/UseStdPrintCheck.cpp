@@ -78,13 +78,18 @@ static clang::ast_matchers::StatementMatcher unusedReturnValue(
                    // expressions, so disable the checker inside them to avoid
                    // false positives.
                    unless(hasParent(stmtExpr())));
+  // The handler and the increment of a statement whose case condition is
+  // expanded (C++29) are in the instantiations of the condition.
   auto UnusedInIfStmt =
-      ifStmt(eachOf(hasThen(MatchedCallExpr), hasElse(MatchedCallExpr)));
-  auto UnusedInWhileStmt = whileStmt(hasBody(MatchedCallExpr));
+      ifStmt(eachOf(matchers::hasThenOrExpandedHandler(MatchedCallExpr),
+                    hasElse(MatchedCallExpr)));
+  auto UnusedInWhileStmt =
+      whileStmt(matchers::hasBodyOrExpandedHandler(MatchedCallExpr));
   auto UnusedInDoStmt = doStmt(hasBody(MatchedCallExpr));
   auto UnusedInForStmt =
       forStmt(eachOf(hasLoopInit(MatchedCallExpr),
-                     hasIncrement(MatchedCallExpr), hasBody(MatchedCallExpr)));
+                     matchers::hasIncrementOrExpandedIncrement(MatchedCallExpr),
+                     matchers::hasBodyOrExpandedHandler(MatchedCallExpr)));
   auto UnusedInRangeForStmt = cxxForRangeStmt(hasBody(MatchedCallExpr));
   auto UnusedInCaseStmt = switchCase(forEach(MatchedCallExpr));
 

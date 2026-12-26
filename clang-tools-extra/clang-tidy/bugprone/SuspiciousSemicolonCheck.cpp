@@ -8,6 +8,7 @@
 
 #include "SuspiciousSemicolonCheck.h"
 #include "../utils/LexerUtils.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -16,12 +17,17 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::bugprone {
 
 void SuspiciousSemicolonCheck::registerMatchers(MatchFinder *Finder) {
+  // The handler of an expanded case condition (C++29) is not the body of its
+  // statement.
   Finder->addMatcher(
-      stmt(anyOf(ifStmt(hasThen(nullStmt().bind("semi")),
+      stmt(anyOf(ifStmt(matchers::hasThenOrExpandedHandler(
+                            nullStmt().bind("semi")),
                         unless(hasElse(stmt())), unless(isConstexpr())),
-                 forStmt(hasBody(nullStmt().bind("semi"))),
+                 forStmt(matchers::hasBodyOrExpandedHandler(
+                     nullStmt().bind("semi"))),
                  cxxForRangeStmt(hasBody(nullStmt().bind("semi"))),
-                 whileStmt(hasBody(nullStmt().bind("semi")))))
+                 whileStmt(matchers::hasBodyOrExpandedHandler(
+                     nullStmt().bind("semi")))))
           .bind("stmt"),
       this);
 }

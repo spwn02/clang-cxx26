@@ -8,7 +8,9 @@
 
 #include "MisleadingIndentationCheck.h"
 #include "../utils/LexerUtils.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
 using namespace clang::ast_matchers;
@@ -38,7 +40,7 @@ void MisleadingIndentationCheck::danglingElseCheck(const SourceManager &SM,
   if (IfLoc.isMacroID() || ElseLoc.isMacroID())
     return;
 
-  if (SM.getExpansionLineNumber(If->getThen()->getEndLoc()) ==
+  if (SM.getExpansionLineNumber(getThenOrExpandedHandler(If)->getEndLoc()) ==
       SM.getExpansionLineNumber(ElseLoc))
     return;
 
@@ -74,14 +76,16 @@ void MisleadingIndentationCheck::missingBracesCheck(
 
     if (const auto *CurrentIf = dyn_cast<IfStmt>(CurrentStmt)) {
       StmtKind = 0;
-      Inner =
-          CurrentIf->getElse() ? CurrentIf->getElse() : CurrentIf->getThen();
+      // The handler of an expanded case condition (C++29) is not the
+      // then-statement of its if.
+      Inner = CurrentIf->getElse() ? CurrentIf->getElse()
+                                   : getThenOrExpandedHandler(CurrentIf);
     } else if (const auto *CurrentFor = dyn_cast<ForStmt>(CurrentStmt)) {
       StmtKind = 1;
-      Inner = CurrentFor->getBody();
+      Inner = getBodyOrExpandedHandler(CurrentFor);
     } else if (const auto *CurrentWhile = dyn_cast<WhileStmt>(CurrentStmt)) {
       StmtKind = 2;
-      Inner = CurrentWhile->getBody();
+      Inner = getBodyOrExpandedHandler(CurrentWhile);
     } else {
       continue;
     }
@@ -120,7 +124,10 @@ void MisleadingIndentationCheck::missingBracesCheck(
 
 void MisleadingIndentationCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
-      ifStmt(unless(hasThen(nullStmt())), hasElse(stmt())).bind("if"), this);
+      ifStmt(unless(matchers::hasThenOrExpandedHandler(nullStmt())),
+             hasElse(stmt()))
+          .bind("if"),
+      this);
   Finder->addMatcher(
       compoundStmt(has(stmt(anyOf(ifStmt(), forStmt(), whileStmt()))))
           .bind("compound"),

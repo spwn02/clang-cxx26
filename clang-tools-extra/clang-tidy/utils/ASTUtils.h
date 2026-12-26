@@ -10,6 +10,7 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_UTILS_ASTUTILS_H
 
 #include "clang/AST/AST.h"
+#include "llvm/ADT/SmallVector.h"
 
 namespace clang::tidy::utils {
 // Returns the (closest) Function declaration surrounding |Statement| or NULL.
@@ -44,6 +45,23 @@ bool areStatementsIdentical(const Stmt *FirstStmt, const Stmt *SecondStmt,
 // IndirectFieldDecl in the outermost possible scope.
 const IndirectFieldDecl *
 findOutermostIndirectFieldDeclForField(const FieldDecl *FD);
+
+/// The increment of \p For, or the one that an expanded case condition (C++29)
+/// owns: the parser moves the increment of a for statement whose condition is
+/// expanded into the instantiations of the condition, and the statement keeps
+/// none.
+const Expr *getIncrementOrExpandedIncrement(const ForStmt *For);
+
+/// The children of \p S as a traversal of the AST visits them. The children of
+/// an if, while or for statement with an expanded case condition (C++29) hold
+/// an empty compound statement where the handler was written, and neither the
+/// rest of the condition nor the increment of the loop: they are in the
+/// instantiations of the condition. The result has the handler where the
+/// statement holds the empty one, the increment before it, and the rest of the
+/// condition after the condition. A child may be null, as it is for
+/// \c Stmt::children().
+llvm::SmallVector<const Stmt *, 8>
+getChildrenWithExpandedHandler(const Stmt *S);
 
 } // namespace clang::tidy::utils
 

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SuspiciousReallocUsageCheck.h"
+#include "../utils/ASTUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
@@ -92,9 +93,11 @@ public:
     return false;
   }
   bool VisitStmt(const Stmt *S) {
-    return llvm::any_of(S->children(), [this](const Stmt *Child) {
-      return Child && Visit(Child);
-    });
+    // The handler of an expanded case condition (C++29) is not a child of its
+    // statement.
+    return llvm::any_of(
+        tidy::utils::getChildrenWithExpandedHandler(S),
+        [this](const Stmt *Child) { return Child && Visit(Child); });
   }
 };
 

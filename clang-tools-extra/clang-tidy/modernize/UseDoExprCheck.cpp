@@ -8,6 +8,7 @@
 
 #include "UseDoExprCheck.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
@@ -165,12 +166,14 @@ bool isStatementPosition(const Stmt *Parent, const Stmt *Child) {
   if (isa<CompoundStmt, LabelStmt, CaseStmt, DefaultStmt, AttributedStmt>(
           Parent))
     return true;
+  // The parent of the handler of an expanded case condition (C++29) is its
+  // statement, which holds an empty compound statement instead.
   if (const auto *S = dyn_cast<IfStmt>(Parent))
-    return Child == S->getThen() || Child == S->getElse();
+    return Child == getThenOrExpandedHandler(S) || Child == S->getElse();
   if (const auto *S = dyn_cast<WhileStmt>(Parent))
-    return Child == S->getBody();
+    return Child == getBodyOrExpandedHandler(S);
   if (const auto *S = dyn_cast<ForStmt>(Parent))
-    return Child == S->getBody();
+    return Child == getBodyOrExpandedHandler(S);
   if (const auto *S = dyn_cast<DoStmt>(Parent))
     return Child == S->getBody();
   if (const auto *S = dyn_cast<SwitchStmt>(Parent))

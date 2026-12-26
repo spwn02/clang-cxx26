@@ -9,7 +9,9 @@
 #include "RedundantBranchConditionCheck.h"
 #include "../utils/Aliasing.h"
 #include "../utils/LexerUtils.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/Lex/Lexer.h"
@@ -53,7 +55,9 @@ void RedundantBranchConditionCheck::registerMatchers(MatchFinder *Finder) {
                   hasOperatorName("&&"),
                   hasEitherOperand(declRefExpr(hasDeclaration(ImmutableVar))
                                        .bind(OuterIfVar2Str))))),
-          hasThen(hasDescendant(
+          // The handler of an expanded case condition (C++29) is not the
+          // then-statement of its if.
+          matchers::hasThenOrExpandedHandler(hasDescendant(
               ifStmt(hasCondition(anyOf(
                          declRefExpr(hasDeclaration(
                                          varDecl(equalsBoundNode(CondVarStr))))
@@ -89,8 +93,8 @@ void RedundantBranchConditionCheck::check(
     OuterIfVar = Result.Nodes.getNodeAs<DeclRefExpr>(OuterIfVar2Str);
 
   if (OuterIfVar && InnerIfVar) {
-    if (isChangedBefore(OuterIf->getThen(), InnerIfVar, OuterIfVar, CondVar,
-                        Result.Context))
+    if (isChangedBefore(getThenOrExpandedHandler(OuterIf), InnerIfVar,
+                        OuterIfVar, CondVar, Result.Context))
       return;
 
     if (isChangedBefore(OuterIf->getCond(), InnerIfVar, OuterIfVar, CondVar,
@@ -114,7 +118,7 @@ void RedundantBranchConditionCheck::check(
   if (isa<DeclRefExpr>(InnerIf->getCond()->IgnoreParenImpCasts()) ||
       (BinOpCond && BinOpCond->getOpcode() == BO_LOr)) {
     const SourceLocation IfBegin = InnerIf->getBeginLoc();
-    const Stmt *Body = InnerIf->getThen();
+    const Stmt *Body = getThenOrExpandedHandler(InnerIf);
     const Expr *OtherSide = nullptr;
     if (BinOpCond) {
       const auto *LeftDRE =

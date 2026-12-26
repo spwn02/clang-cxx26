@@ -10,6 +10,7 @@
 #include "../ClangTidyDiagnosticConsumer.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
@@ -240,6 +241,12 @@ public:
       CC.account(Node->getIfLoc(), CurrentNestingLevel, Reasons);
     }
 
+    // The handler and the rest of the condition of an expanded case condition
+    // (C++29) are in the instantiations of the condition: the "Then" that the
+    // statement holds is an empty compound statement.
+    const ExpandedCaseCondition Expanded =
+        getExpandedCaseCondition(Node->getCond());
+
     // If this IfStmt is *NOT* "else if", then only the body (i.e. "Then" and
     // "Else") is traversed with increased Nesting level.
     // However if this IfStmt *IS* "else if", then Nesting level is increased
@@ -251,16 +258,23 @@ public:
 
       if (!TraverseStmt(Node->getCond()))
         return false;
+
+      if (!traverseContinuations(Expanded.Continuations, /*Nested=*/false))
+        return false;
     } else {
       if (!traverseStmtWithIncreasedNestingLevel(Node->getInit()))
         return false;
 
       if (!traverseStmtWithIncreasedNestingLevel(Node->getCond()))
         return false;
+
+      if (!traverseContinuations(Expanded.Continuations, /*Nested=*/true))
+        return false;
     }
 
     // "Then" always increases nesting level.
-    if (!traverseStmtWithIncreasedNestingLevel(Node->getThen()))
+    if (!traverseStmtWithIncreasedNestingLevel(
+            Expanded.Handler ? Expanded.Handler : Node->getThen()))
       return false;
 
     if (!Node->getElse())
@@ -335,6 +349,37 @@ public:
     // And remove the top frame.
     BinaryOperatorsStack.pop();
 
+    return ShouldContinue;
+  }
+
+  // The rest of an expanded case condition (what follows its 'and') is in the
+  // instantiations of the condition. The condition is the left operand of a
+  // '&&' in the plain form, but the 'and' has no node of its own in the
+  // expanded one: account for it as the operator it is, and traverse the rest
+  // as its right operand, so that it continues the same sequence of operators.
+  bool traverseContinuations(ArrayRef<Stmt *> Continuations, bool Nested) {
+    if (Continuations.empty())
+      return true;
+
+    if (Nested)
+      ++CurrentNestingLevel;
+    if (BinaryOperatorsStack.empty())
+      BinaryOperatorsStack.emplace();
+    if (!CurrentBinaryOperator || *CurrentBinaryOperator != BO_LAnd)
+      CC.account(Continuations.front()->getBeginLoc(), CurrentNestingLevel,
+                 CognitiveComplexity::Criteria::Increment);
+    const std::optional<BinaryOperator::Opcode> BinOpCopy(
+        CurrentBinaryOperator);
+    CurrentBinaryOperator = BO_LAnd;
+
+    bool ShouldContinue = true;
+    for (Stmt *Continuation : Continuations)
+      if (!(ShouldContinue = TraverseStmt(Continuation)))
+        break;
+
+    CurrentBinaryOperator = BinOpCopy;
+    if (Nested)
+      --CurrentNestingLevel;
     return ShouldContinue;
   }
 

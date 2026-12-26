@@ -27,6 +27,7 @@
 #include "clang/Sema/HeuristicResolver.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
+#include <vector>
 
 namespace clang::tidy::bugprone {
 
@@ -117,6 +118,29 @@ static bool consumesOperand(const Stmt *Parent, const Expr *Operand) {
   return false;
 }
 
+/// The non-const members of \p Record named `clear` that take no arguments.
+///
+/// The class of the argument of a non-member `empty` need not be complete: the
+/// call binds a reference, so a specialization of a class template that
+/// nothing else needed is declared and never instantiated, and a class that was
+/// only declared has no definition. Members are not looked up in a class
+/// that has no definition (the lookup asserts on one): it is not known whether
+/// the class has a `clear`, and the result of `empty` is reported without
+/// suggesting it.
+static std::vector<const NamedDecl *> lookupClear(CXXRecordDecl *Record) {
+  if (!Record->hasDefinition())
+    return {};
+  ASTContext &Context = Record->getASTContext();
+  const DeclarationName Name =
+      Context.DeclarationNames.getIdentifier(&Context.Idents.get("clear"));
+  return HeuristicResolver(Context).lookupDependentName(
+      Record, Name, [](const NamedDecl *ND) {
+        return isa<CXXMethodDecl>(ND) &&
+               llvm::cast<CXXMethodDecl>(ND)->getMinRequiredArguments() == 0 &&
+               !llvm::cast<CXXMethodDecl>(ND)->isConst();
+      });
+}
+
 void StandaloneEmptyCheck::registerMatchers(ast_matchers::MatchFinder *Finder) {
   // Ignore empty calls in a template definition which fall under callExpr
   // non-member matcher even if they are methods.
@@ -170,17 +194,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
     const SourceRange ReplacementRange =
         SourceRange(ReplacementLoc, ReplacementLoc);
 
-    ASTContext &Context = MemberCall->getRecordDecl()->getASTContext();
-    const DeclarationName Name =
-        Context.DeclarationNames.getIdentifier(&Context.Idents.get("clear"));
-
-    auto Candidates = HeuristicResolver(Context).lookupDependentName(
-        MemberCall->getRecordDecl(), Name, [](const NamedDecl *ND) {
-          return isa<CXXMethodDecl>(ND) &&
-                 llvm::cast<CXXMethodDecl>(ND)->getMinRequiredArguments() ==
-                     0 &&
-                 !llvm::cast<CXXMethodDecl>(ND)->isConst();
-        });
+    auto Candidates = lookupClear(MemberCall->getRecordDecl());
 
     const bool HasClear = !Candidates.empty();
     if (HasClear) {
@@ -220,17 +234,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
     if (ArgRecordDecl == nullptr)
       return;
 
-    ASTContext &Context = ArgRecordDecl->getASTContext();
-    const DeclarationName Name =
-        Context.DeclarationNames.getIdentifier(&Context.Idents.get("clear"));
-
-    auto Candidates = HeuristicResolver(Context).lookupDependentName(
-        ArgRecordDecl, Name, [](const NamedDecl *ND) {
-          return isa<CXXMethodDecl>(ND) &&
-                 llvm::cast<CXXMethodDecl>(ND)->getMinRequiredArguments() ==
-                     0 &&
-                 !llvm::cast<CXXMethodDecl>(ND)->isConst();
-        });
+    auto Candidates = lookupClear(ArgRecordDecl);
 
     const bool HasClear = !Candidates.empty();
 

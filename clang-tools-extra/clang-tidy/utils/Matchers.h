@@ -9,10 +9,13 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_UTILS_MATCHERS_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_UTILS_MATCHERS_H
 
+#include "ASTUtils.h"
 #include "TypeTraits.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include <optional>
+#include <type_traits>
 
 namespace clang::tidy::matchers {
 
@@ -21,6 +24,47 @@ AST_MATCHER(BinaryOperator, isRelationalOperator) {
 }
 
 AST_MATCHER(BinaryOperator, isEqualityOperator) { return Node.isEqualityOp(); }
+
+// The matchers for the parts of an if, while or for statement that look through
+// the empty statement a case condition (C++29) leaves where the handler was
+// written, when the case condition is expanded into instantiations (an
+// or-pattern, a braced alternative pattern, a pack): the handler and the
+// increment of the loop are in the instantiations of the condition, see
+// getExpandedCaseCondition(). The matchers of the same name without the suffix
+// see the empty statement.
+
+/// Matches the then-statement of an if statement, or the handler of its
+/// expanded case condition.
+AST_MATCHER_P(IfStmt, hasThenOrExpandedHandler,
+              ast_matchers::internal::Matcher<Stmt>, InnerMatcher) {
+  const Stmt *const Then = getThenOrExpandedHandler(&Node);
+  return Then != nullptr && InnerMatcher.matches(*Then, Finder, Builder);
+}
+
+/// Matches the body of a do, for, while or range-based for statement, or the
+/// handler of the expanded case condition of a for or while statement.
+AST_POLYMORPHIC_MATCHER_P(hasBodyOrExpandedHandler,
+                          AST_POLYMORPHIC_SUPPORTED_TYPES(DoStmt, ForStmt,
+                                                          WhileStmt,
+                                                          CXXForRangeStmt),
+                          ast_matchers::internal::Matcher<Stmt>, InnerMatcher) {
+  const Stmt *Body;
+  if constexpr (std::is_same_v<NodeType, ForStmt> ||
+                std::is_same_v<NodeType, WhileStmt>)
+    Body = getBodyOrExpandedHandler(&Node);
+  else
+    Body = Node.getBody();
+  return Body != nullptr && InnerMatcher.matches(*Body, Finder, Builder);
+}
+
+/// Matches the increment of a for statement, or the one that its expanded case
+/// condition owns.
+AST_MATCHER_P(ForStmt, hasIncrementOrExpandedIncrement,
+              ast_matchers::internal::Matcher<Expr>, InnerMatcher) {
+  const Expr *const Increment = utils::getIncrementOrExpandedIncrement(&Node);
+  return Increment != nullptr &&
+         InnerMatcher.matches(*Increment, Finder, Builder);
+}
 
 AST_MATCHER(QualType, isExpensiveToCopy) {
   std::optional<bool> IsExpensive =

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Aliasing.h"
+#include "ASTUtils.h"
 
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -64,9 +65,12 @@ static bool hasPtrOrReferenceInStmt(const Stmt *S, const ValueDecl *Var) {
   if (isPtrOrReferenceForVar(S, Var))
     return true;
 
-  return llvm::any_of(S->children(), [&](const Stmt *Child) {
-    return Child && hasPtrOrReferenceInStmt(Child, Var);
-  });
+  // The handler of an expanded case condition (C++29) is not a child of its
+  // statement.
+  return llvm::any_of(getChildrenWithExpandedHandler(S),
+                      [&](const Stmt *Child) {
+                        return Child && hasPtrOrReferenceInStmt(Child, Var);
+                      });
 }
 
 static bool refersToEnclosingLambdaCaptureByRef(const Decl *Func,

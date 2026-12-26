@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "ElseAfterReturnCheck.h"
+#include "../utils/ASTUtils.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Lex/Lexer.h"
@@ -54,7 +56,8 @@ static const DeclRefExpr *findUsage(const Stmt *Node, int64_t DeclIdentifier) {
     if (DeclRef->getDecl()->getID() == DeclIdentifier)
       return DeclRef;
   } else {
-    for (const Stmt *ChildNode : Node->children())
+    // The handler of an expanded case condition is not a child of its if.
+    for (const Stmt *ChildNode : utils::getChildrenWithExpandedHandler(Node))
       if (const DeclRefExpr *Result = findUsage(ChildNode, DeclIdentifier))
         return Result;
   }
@@ -70,7 +73,7 @@ findUsageRange(const Stmt *Node,
     if (llvm::is_contained(DeclIdentifiers, DeclRef->getDecl()->getID()))
       return DeclRef;
   } else {
-    for (const Stmt *ChildNode : Node->children())
+    for (const Stmt *ChildNode : utils::getChildrenWithExpandedHandler(Node))
       if (const DeclRefExpr *Result =
               findUsageRange(ChildNode, DeclIdentifiers))
         return Result;
@@ -173,7 +176,9 @@ void ElseAfterReturnCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       compoundStmt(
           forEach(ifStmt(unless(isConstexpr()), unless(isConsteval()),
-                         hasThen(stmt(
+                         // The handler of an expanded case condition (C++29)
+                         // is not the then-statement of its if.
+                         matchers::hasThenOrExpandedHandler(stmt(
                              anyOf(InterruptsControlFlow,
                                    compoundStmt(has(InterruptsControlFlow))))),
                          hasElse(stmt().bind("else")))
