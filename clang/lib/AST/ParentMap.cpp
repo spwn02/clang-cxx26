@@ -13,6 +13,7 @@
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/StmtObjC.h"
 #include "llvm/ADT/DenseMap.h"
 
@@ -89,6 +90,71 @@ static void BuildParentMap(MapTy& M, Stmt* S,
     }
     if (Inserted)
       BuildParentMap(M, SrcExpr, OV_Transparent);
+    break;
+  }
+  case Stmt::MatchTestExprClass:
+  case Stmt::CaseConditionExprClass: {
+    // A test of a pattern (C++29, P2688) has no children that a traversal of
+    // the statement reaches: its subject, its guard and the parts of the
+    // statement that its instantiations own (the rest of the condition, the
+    // handler, the increment) are held by the node.
+    auto *Match = cast<MatchTestExpr>(S);
+    auto Add = [&](Stmt *Child) {
+      if (Child) {
+        M[Child] = S;
+        BuildParentMap(M, Child, OVMode);
+      }
+    };
+    auto AddGuard = [&](const MatchGuard &Guard) {
+      Add(Guard.Init);
+      if (Guard.ConditionVariable)
+        Add(Guard.ConditionVariable->getInit());
+      Add(Guard.Condition);
+    };
+    if (VarDecl *HoldingVar = Match->getHoldingVar())
+      Add(HoldingVar->getInit());
+    Add(Match->getSubject());
+    AddGuard(Match->getGuard());
+    for (const MatchTestInstantiation &Instantiation :
+         Match->getInstantiations()) {
+      AddGuard(Instantiation.Guard);
+      Add(Instantiation.Condition);
+      Add(Instantiation.Handler);
+      Add(Instantiation.Increment);
+    }
+    break;
+  }
+  case Stmt::MatchSelectExprClass: {
+    // Likewise for a selection: the statements, the subject and the arms are
+    // held by the node, and so are the arms that the expansion of a pattern
+    // made.
+    auto *Match = cast<MatchSelectExpr>(S);
+    auto Add = [&](Stmt *Child) {
+      if (Child) {
+        M[Child] = S;
+        BuildParentMap(M, Child, OVMode);
+      }
+    };
+    auto AddGuard = [&](const MatchGuard &Guard) {
+      Add(Guard.Init);
+      if (Guard.ConditionVariable)
+        Add(Guard.ConditionVariable->getInit());
+      Add(Guard.Condition);
+    };
+    Add(Match->getInitStmt());
+    if (VarDecl *HoldingVar = Match->getHoldingVar())
+      Add(HoldingVar->getInit());
+    Add(Match->getSubject());
+    for (Stmt *Statement : Match->getPreamble())
+      Add(Statement);
+    for (const MatchCase &Case : Match->getCases()) {
+      AddGuard(Case.Guard);
+      Add(Case.Handler);
+    }
+    for (const MatchCaseInstantiation &Case : Match->getCaseInstantiations()) {
+      AddGuard(Case.Guard);
+      Add(Case.Handler);
+    }
     break;
   }
   case Stmt::CapturedStmtClass:

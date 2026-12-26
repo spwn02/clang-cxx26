@@ -4650,6 +4650,11 @@ private:
   /// way it is in a dependent context and expanded by the transformation.
   SmallVector<DeclContext *, 2> CaseExpansionHandlerContexts;
 
+  /// The contexts of CaseExpansionHandlerContexts that are those of the
+  /// handler of a statement, not of an arm of a match: the expansion of the
+  /// statement is certain, the one of a match depends on its arms.
+  SmallVector<DeclContext *, 2> CaseExpansionStatementContexts;
+
   /// How many expansions were left to an enclosing expansion so far. A match
   /// that parsed its arms with such expansions pending has to be transformed.
   unsigned DeferredCaseExpansions = 0;
@@ -4695,6 +4700,16 @@ private:
   ///    jump to it is analyzed in the source form.
   ///  - A record of a statement that is dropped (error recovery) is never
   ///    reached: it is looked up by the statement that the tree holds.
+  ///
+  /// A statement in a part of an enclosing statement that the enclosing
+  /// expansion transforms and that is parsed before its handler (the header:
+  /// the condition and the increment of an if, while or for statement, the
+  /// subject of a match) is expanded where it is written when it is parsed, as
+  /// the code of the function is (the lambda that holds it is not part of a
+  /// handler yet). It is recorded the same way (InPlace): the enclosing
+  /// expansion that finds it puts it back to the form that the transformation
+  /// starts from. An analysis of the lambda sees the statement as it is: the
+  /// lambda is analyzed once, as it was parsed.
   struct EagerCaseExpansion {
     Expr *Condition;
     Stmt *Body;
@@ -4703,8 +4718,43 @@ private:
     Expr *ExpandedCondition = nullptr;
     Stmt *ExpandedBody = nullptr;
     Expr *ExpandedIncrement = nullptr;
+    /// The statement was expanded where it is written, not deferred.
+    bool InPlace = false;
+    /// The else branch that a constexpr condition that selected its handler
+    /// dropped (an if statement).
+    Stmt *Else = nullptr;
+    bool RestoreElse = false;
   };
   llvm::DenseMap<const Stmt *, EagerCaseExpansion> EagerCaseExpansions;
+
+  /// The subject of a match that was expanded where it is written, inside a
+  /// handler that an expansion transforms later: the expansion transformed the
+  /// subject, and the transformation that follows starts from the subject as it
+  /// was written (restoreEagerCaseExpansions puts it back), like the
+  /// statements of EagerCaseExpansions.
+  llvm::DenseMap<const Stmt *, Expr *> ExpandedMatchSubjects;
+
+  /// How many headers of statements and matches are being parsed, the code of
+  /// which an enclosing expansion transforms (see EagerCaseExpansion). The
+  /// depth counts the code in them at any depth: a lambda in the condition of
+  /// an if statement, and the statements of that lambda.
+  unsigned CaseHeaderDepth = 0;
+
+  class CaseHeaderRAII {
+    Parser &P;
+
+  public:
+    explicit CaseHeaderRAII(Parser &P) : P(P) { ++P.CaseHeaderDepth; }
+    ~CaseHeaderRAII() { --P.CaseHeaderDepth; }
+    CaseHeaderRAII(const CaseHeaderRAII &) = delete;
+    CaseHeaderRAII &operator=(const CaseHeaderRAII &) = delete;
+  };
+
+  /// Records that \p S, a statement that PrepareCaseCondition expanded where it
+  /// is written, was made from \p Source (the condition, handler and increment
+  /// that it had before; \p Else is the else branch that it had) when it is in
+  /// a header.
+  void recordInPlaceCaseExpansion(Stmt *S, const EagerCaseExpansion &Source);
 
   /// How many handlers of the arms of a match are being parsed. The expansion
   /// of a match is not made from statements restored to their source.
@@ -4737,6 +4787,11 @@ private:
   /// is transformed with it; a local class is not.
   bool isParsingCaseExpansionHandler() const;
 
+  /// Whether the code being parsed is part of the handler of a statement (not
+  /// of an arm of a match) that expands its case condition once the handler is
+  /// parsed.
+  bool isParsingCaseStatementHandler() const;
+
   /// Whether PrepareCaseCondition expands \p Condition when the handler that
   /// follows it has been parsed.
   bool willExpandCaseCondition(const Sema::ConditionResult &Condition) const;
@@ -4747,21 +4802,33 @@ private:
     Parser &P;
     bool Active;
     bool IsMatchArm;
+    sema::FunctionScopeInfo *Function = nullptr;
 
   public:
     CaseExpansionHandlerRAII(Parser &P, bool Active, bool IsMatchArm = false)
         : P(P), Active(Active), IsMatchArm(IsMatchArm) {
       if (Active) {
         P.CaseExpansionHandlerContexts.push_back(P.Actions.CurContext);
-        if (IsMatchArm)
+        if (IsMatchArm) {
           ++P.MatchArmHandlers;
+        } else {
+          P.CaseExpansionStatementContexts.push_back(P.Actions.CurContext);
+          Function = P.Actions.getCurFunction();
+          if (Function)
+            ++Function->CaseHandlerPatternDepth;
+        }
       }
     }
     ~CaseExpansionHandlerRAII() {
       if (Active) {
         P.CaseExpansionHandlerContexts.pop_back();
-        if (IsMatchArm)
+        if (IsMatchArm) {
           --P.MatchArmHandlers;
+        } else {
+          P.CaseExpansionStatementContexts.pop_back();
+          if (Function)
+            --Function->CaseHandlerPatternDepth;
+        }
       }
     }
     CaseExpansionHandlerRAII(const CaseExpansionHandlerRAII &) = delete;

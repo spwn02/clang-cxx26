@@ -145,6 +145,26 @@ public:
   /// operand converted to the deduced type.
   bool HasDivergingReturn : 1;
 
+  /// Whether this is a lambda that is part of the handler of a statement whose
+  /// case condition is expanded once the handler is parsed (C++29, P2688). The
+  /// expansion transforms the lambda for each candidate, and the body that is
+  /// parsed here is only the pattern of those transformations: it is not
+  /// analyzed, the transformations are.
+  bool InCaseExpansionHandler : 1;
+
+  /// The number of handlers of case conditions that the parser is in the
+  /// middle of, in this function, whose expansion is certain (see
+  /// InCaseExpansionHandler). What is parsed in one is the pattern of the
+  /// transformations that the expansion makes: the diagnostics of the
+  /// statements that the transformations analyze again are theirs.
+  unsigned CaseHandlerPatternDepth = 0;
+
+  /// Whether what is parsed now is the pattern of the transformations of a
+  /// handler whose case condition is expanded.
+  bool isCaseHandlerPattern() const {
+    return InCaseExpansionHandler || CaseHandlerPatternDepth;
+  }
+
   /// Whether we make reference to a declaration that could be
   /// unavailable.
   bool HasPotentialAvailabilityViolations : 1;
@@ -417,7 +437,7 @@ public:
         HasBranchIntoScope(false), HasIndirectGoto(false), HasMustTail(false),
         HasDroppedStmt(false), HasOMPDeclareReductionCombiner(false),
         HasFallthroughStmt(false), UsesFPIntrin(false),
-        HasDivergingReturn(false),
+        HasDivergingReturn(false), InCaseExpansionHandler(false),
         HasPotentialAvailabilityViolations(false), ObjCShouldCallSuper(false),
         ObjCIsDesignatedInit(false), ObjCWarnForNoDesignatedInitChain(false),
         ObjCIsSecondaryInit(false), ObjCWarnForNoInitDelegation(false),

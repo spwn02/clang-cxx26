@@ -17442,8 +17442,11 @@ Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
       if (FD && isa<CXXConstructorDecl>(FD) && isa<CXXTryStmt>(Body))
         DiagnoseReturnInConstructorExceptionHandler(cast<CXXTryStmt>(Body));
 
-      // Verify that gotos and switch cases don't jump into scopes illegally.
-      if (FSI->NeedsScopeChecking() && !PP.isCodeCompletionEnabled())
+      // Verify that gotos and switch cases don't jump into scopes illegally. A
+      // lambda in a handler that a case condition expands is the pattern of
+      // the lambdas that the expansion builds, and each of them is checked.
+      if (FSI->NeedsScopeChecking() && !PP.isCodeCompletionEnabled() &&
+          !FSI->InCaseExpansionHandler)
         DiagnoseInvalidJumps(Body);
 
       if (CXXDestructorDecl *Destructor = dyn_cast<CXXDestructorDecl>(dcl)) {

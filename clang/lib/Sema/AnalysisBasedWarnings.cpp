@@ -3023,7 +3023,10 @@ static bool hasCaseConditionToExpand(const Stmt *S) {
 /// flow) does not apply. The control flow of each candidate is what the
 /// expansion made it, and the code that is unreachable in it is reported for
 /// that candidate, as it is for the statements of the handler.
-static bool isCandidateOfSkippedLambda(Sema &S, const FunctionDecl *Function) {
+static bool isCandidateOfSkippedLambda(
+    Sema &S,
+    const llvm::SmallPtrSetImpl<const Decl *> &LambdasAnalyzedByExpansion,
+    const FunctionDecl *Function) {
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
   if (!Method || !Method->getParent()->isLambda() ||
       !Method->isTemplateInstantiation())
@@ -3045,7 +3048,8 @@ static bool isCandidateOfSkippedLambda(Sema &S, const FunctionDecl *Function) {
   // that were expanded where they are written go back to the form that the
   // transformation starts from), which is the form IssueWarnings saw.
   const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern();
-  return Pattern && hasCaseConditionToExpand(Pattern->getBody());
+  return Pattern && (LambdasAnalyzedByExpansion.contains(Pattern) ||
+                     hasCaseConditionToExpand(Pattern->getBody()));
 }
 
 void clang::sema::AnalysisBasedWarnings::IssueWarnings(
@@ -3084,8 +3088,10 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // the form parsed here is only the pattern of those transformations.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
       Method && Method->getParent()->isLambda() &&
-      hasCaseConditionToExpand(Body))
+      (fscope->InCaseExpansionHandler || hasCaseConditionToExpand(Body))) {
+    LambdasAnalyzedByExpansion.insert(D);
     return;
+  }
 
   // Construct the analysis context with the specified CFG build options.
   AnalysisDeclContext AC(/* AnalysisDeclContextManager */ nullptr, D);
@@ -3163,7 +3169,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     bool isTemplateInstantiation = false;
     if (const FunctionDecl *Function = dyn_cast<FunctionDecl>(D))
       isTemplateInstantiation = Function->isTemplateInstantiation() &&
-                                !isCandidateOfSkippedLambda(S, Function);
+                                !isCandidateOfSkippedLambda(
+                                    S, LambdasAnalyzedByExpansion, Function);
     if (!isTemplateInstantiation)
       CheckUnreachable(S, AC);
   }

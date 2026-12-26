@@ -16,6 +16,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeStats.h"
 #include "clang/Sema/ScopeInfo.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <memory>
 
 namespace clang {
@@ -62,6 +63,11 @@ private:
   llvm::DenseMap<const FunctionDecl*, VisitFlag> VisitedFD;
   std::multimap<VarDecl *, PossiblyUnreachableDiag>
       VarDeclPossiblyUnreachableDiags;
+
+  /// The lambdas that were not analyzed as they were parsed, because the
+  /// expansion of a case condition transforms them and analyzes each
+  /// transformation (see FunctionScopeInfo::InCaseExpansionHandler).
+  llvm::SmallPtrSet<const Decl *, 4> LambdasAnalyzedByExpansion;
 
   Policy PolicyOverrides;
   void clearOverrides();

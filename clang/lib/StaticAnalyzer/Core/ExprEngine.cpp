@@ -2843,12 +2843,37 @@ static const Stmt *ResolveCondition(const Stmt *Condition,
   if (const auto *Ex = dyn_cast<Expr>(Condition))
     Condition = Ex->IgnoreParens();
 
+  // A condition that holds a case condition (C++29, P2688) is wrapped as the
+  // statement needs it (in the cleanups of its temporaries): the chain of `and`
+  // is what is inside.
+  bool IsCaseConditionChain = false;
+  if (const auto *Ex = dyn_cast<Expr>(Condition);
+      Ex && MatchTestExpr::containsCaseCondition(Ex)) {
+    IsCaseConditionChain = true;
+    Condition = MatchTestExpr::getConditionSubExpr(Ex);
+  }
+
   const auto *BO = dyn_cast<BinaryOperator>(Condition);
   if (!BO || !BO->isLogicalOp())
     return Condition;
 
   assert(B->getTerminator().isStmtBranch() &&
          "Other kinds of branches are handled separately!");
+
+  // The rightmost operand of such a chain can be a case condition (`b and case
+  // P = e`): the block that holds its test has no statement of its own, the
+  // test of the pattern is the condition of the branch, and the value of
+  // the pattern is not modeled.
+  if (IsCaseConditionChain) {
+    const Expr *Leaf = BO;
+    while (const auto *LeafBO = dyn_cast<BinaryOperator>(Leaf)) {
+      if (!LeafBO->isLogicalOp())
+        break;
+      Leaf = MatchTestExpr::getConditionSubExpr(LeafBO->getRHS());
+    }
+    if (isa<MatchTestExpr>(Leaf))
+      return Leaf;
+  }
 
   // For logical operations, we still have the case where some branches
   // use the traditional "merge" approach and others sink the branch

@@ -1717,6 +1717,11 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   ParseScope BodyScope(this, ScopeFlags);
 
   Actions.ActOnStartOfLambdaDefinition(Intro, D, DS);
+  // The expansion of the case condition that the lambda is part of the handler
+  // of transforms the lambda for each candidate; the body parsed here is not
+  // analyzed (see FunctionScopeInfo::InCaseExpansionHandler).
+  if (sema::FunctionScopeInfo *FSI = Actions.getCurFunction())
+    FSI->InCaseExpansionHandler = isParsingCaseStatementHandler();
   // Mirrors the same fix in ParseDecl.cpp (see its comment there): without
   // the code-completion half of this guard, a completion request right at
   // this position (e.g. `[] () pre(x) <cursor>`) never reaches
@@ -4565,6 +4570,11 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   Sema::MatchBodyContextRAII MatchBody(Actions, MatchLoc);
   bool IsConstexpr = TryConsumeToken(tok::kw_constexpr);
 
+  // The statements in the init-statement and in the subjects are transformed by
+  // the expansion of the match (see EagerCaseExpansion).
+  std::optional<CaseHeaderRAII> Header;
+  Header.emplace(*this);
+
   StmtResult InitStmt;
   ExprResult Subject;
   ExprVector Subjects;
@@ -4658,6 +4668,8 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
     }
   }
 
+  Header.reset();
+
   QualType RetTy;
   TypeSourceInfo *TSI = nullptr;
   if (Tok.is(tok::arrow)) {
@@ -4742,10 +4754,30 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
     if (OrigResultType.getType()->getContainedAutoType())
       RetTy = Actions.Context.DependentTy;
   }
-  return Actions.ActOnMatchSelectExpr(
+  // The expansion transforms the init-statement and the subject: the statements
+  // in them that were expanded where they are written go back to the form that
+  // the transformation starts from.
+  if (HasDeferredCases && !Actions.CurContext->isDependentContext()) {
+    restoreEagerCaseExpansions(InitStmt.get());
+    restoreEagerCaseExpansions(Subject.get());
+    if (HoldingVar)
+      restoreEagerCaseExpansions(HoldingVar->getInit());
+  }
+  Expr *WrittenSubject = HoldingVar ? HoldingVar->getInit() : nullptr;
+  ExprResult Result = Actions.ActOnMatchSelectExpr(
       InitStmt.get(), HoldingVar, Subject.get(), MatchLoc, IsConstexpr,
       IsStatement, OrigResultType, RetTy, Preamble, Cases, Braces,
       HasDeferredCases);
+  // A match in a handler or in the condition of a statement that is expanded
+  // here is transformed again by the expansion of that statement: from the
+  // subject as it was written.
+  if (HasDeferredCases && WrittenSubject && Result.isUsable() &&
+      (isParsingCaseExpansionHandler() || CaseHeaderDepth))
+    if (auto *Select = dyn_cast<MatchSelectExpr>(Result.get());
+        Select && Select->getHoldingVar() &&
+        Select->getHoldingVar()->getInit() != WrittenSubject)
+      ExpandedMatchSubjects[Select] = WrittenSubject;
+  return Result;
 }
 
 bool Parser::hasPossibleOrdinaryMatchCall() {
@@ -4965,6 +4997,9 @@ ExprResult Parser::ParseMatchTestExpression() {
   if (Parens.expectAndConsume())
     return ExprError();
 
+  // The statements in the test are transformed by its expansion (see
+  // EagerCaseExpansion).
+  CaseHeaderRAII Header(*this);
   ExprVector Subjects;
   while (true) {
     ExprResult Subject;
@@ -5071,6 +5106,10 @@ ExprResult Parser::ParseMatchTestExpression() {
     ++DeferredCaseExpansions;
     return Result;
   }
+  // The expansion transforms the subject and the guard: the statements in them
+  // that were expanded where they are written go back to the form that the
+  // transformation starts from.
+  restoreEagerCaseExpansions(Result.get());
   return Actions.ExpandDeferredMatchTestExpr(cast<MatchTestExpr>(Result.get()));
 }
 

@@ -107,6 +107,13 @@ collectPatternBindings(MatchPattern *Pattern,
         Bindings.insert(Binding);
   }
 
+  // The names that an or-pattern declares are the declarations of its
+  // interface, not those of an alternative: a use of the name after the
+  // pattern has been parsed finds them.
+  if (auto *Or = dyn_cast<OrPattern>(Pattern))
+    for (VarDecl *Binding : Or->bindings())
+      Bindings.insert(Binding);
+
   if (auto *Alternative = dyn_cast<AlternativePattern>(Pattern))
     if (MatchPattern *Selector = Alternative->getSelector())
       collectPatternBindings(Selector, Bindings);

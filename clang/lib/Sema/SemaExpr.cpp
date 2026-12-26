@@ -8210,6 +8210,51 @@ bool Sema::EvaluateMemberMacroInvocation(
       TemplateArgs);
 }
 
+/// Calls \p Visit with each part of a pattern-matching test or of a match
+/// (C++29), none of which is a child of its node; \p S is anything else, there
+/// is nothing to call. The second argument is true for the parts that are
+/// alternatives of one another (the handlers and the rest of the condition of
+/// each candidate of an expanded condition, the guards and the handlers of the
+/// arms of a match): only one of them runs.
+static void
+forEachMatchPart(const Stmt *S,
+                 llvm::function_ref<void(const Stmt *, bool)> Visit) {
+  auto VisitGuard = [&](const MatchGuard &Guard, bool Alternative) {
+    Visit(Guard.Init, Alternative);
+    if (Guard.ConditionVariable)
+      Visit(Guard.ConditionVariable->getInit(), Alternative);
+    Visit(Guard.Condition, Alternative);
+  };
+  if (const auto *Test = dyn_cast<MatchTestExpr>(S)) {
+    if (const VarDecl *HoldingVar = Test->getHoldingVar())
+      Visit(HoldingVar->getInit(), false);
+    Visit(Test->getSubject(), false);
+    VisitGuard(Test->getGuard(), false);
+    for (const MatchTestInstantiation &Instantiation :
+         Test->getInstantiations()) {
+      VisitGuard(Instantiation.Guard, true);
+      Visit(Instantiation.Condition, true);
+      Visit(Instantiation.Handler, true);
+      Visit(Instantiation.Increment, true);
+    }
+  } else if (const auto *Select = dyn_cast<MatchSelectExpr>(S)) {
+    Visit(Select->getInitStmt(), false);
+    if (const VarDecl *HoldingVar = Select->getHoldingVar())
+      Visit(HoldingVar->getInit(), false);
+    Visit(Select->getSubject(), false);
+    for (const Stmt *Statement : Select->getPreamble())
+      Visit(Statement, false);
+    for (const MatchCase &Case : Select->getCases()) {
+      VisitGuard(Case.Guard, true);
+      Visit(Case.Handler, true);
+    }
+    for (const MatchCaseInstantiation &Case : Select->getCaseInstantiations()) {
+      VisitGuard(Case.Guard, true);
+      Visit(Case.Handler, true);
+    }
+  }
+}
+
 namespace {
 /// Counts how often each interpolated argument appears in a
 /// potentially-evaluated position of a macro expansion. A nested macro
@@ -8224,6 +8269,20 @@ class MacroArgumentUseCounter
 
   const llvm::SmallPtrSetImpl<const OpaqueValueExpr *> &Tracked;
   llvm::SmallPtrSet<const OpaqueValueExpr *, 16> Visited;
+  /// Whether an appearance counts as an evaluation. The arms of a match and the
+  /// candidates of an expanded case condition are alternatives of one another
+  /// (only one runs): they are searched for lambdas and not counted.
+  bool CountUses = true;
+
+  void visitMatchParts(const Stmt *S) {
+    forEachMatchPart(S, [&](const Stmt *Part, bool Alternative) {
+      if (!Part)
+        return;
+      llvm::SaveAndRestore<bool> NotCounted(CountUses,
+                                            CountUses && !Alternative);
+      this->Visit(Part);
+    });
+  }
 
 public:
   llvm::SmallDenseMap<const OpaqueValueExpr *, unsigned, 8> Uses;
@@ -8241,7 +8300,8 @@ public:
     // nested macro's interpolation, whose source leads back to this macro's
     // arguments.
     if (Tracked.contains(E)) {
-      ++Uses[E];
+      if (CountUses)
+        ++Uses[E];
       return;
     }
     if (E->isUnique()) {
@@ -8274,6 +8334,13 @@ public:
     Lambdas.push_back(LE);
     Inherited::VisitLambdaExpr(LE);
   }
+  // The parts of a pattern-matching test and of a match (C++29) are not
+  // children of their nodes.
+  void VisitMatchTestExpr(const MatchTestExpr *E) { visitMatchParts(E); }
+  void VisitCaseConditionExpr(const CaseConditionExpr *E) {
+    visitMatchParts(E);
+  }
+  void VisitMatchSelectExpr(const MatchSelectExpr *E) { visitMatchParts(E); }
 };
 } // namespace
 
@@ -8290,7 +8357,11 @@ static bool stmtContains(const Stmt *Haystack, const Stmt *Needle) {
   for (const Stmt *Child : Haystack->children())
     if (Child && stmtContains(Child, Needle))
       return true;
-  return false;
+  bool Found = false;
+  forEachMatchPart(Haystack, [&](const Stmt *Part, bool) {
+    Found = Found || (Part && stmtContains(Part, Needle));
+  });
+  return Found;
 }
 
 /// Each interpolated argument expression is evaluated exactly once. Two

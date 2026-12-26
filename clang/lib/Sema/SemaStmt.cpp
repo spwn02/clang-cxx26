@@ -1870,6 +1870,15 @@ namespace {
   // Use SetVector since the diagnostic cares about the ordering of the Decl's.
   using DeclSetVector = llvm::SmallSetVector<VarDecl *, 8>;
 
+  // Whether a pattern declares a reference: the handler can change the subject
+  // through it.
+  bool patternDeclaresReference(const MatchPattern *Pattern) {
+    if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
+      if (Declaration->getDeclaration()->getType()->isReferenceType())
+        return true;
+    return llvm::any_of(Pattern->children(), patternDeclaresReference);
+  }
+
   // This visitor will traverse a conditional statement and store all
   // the evaluated decls into a vector.  Simple is set to true if none
   // of the excluded constructs are used.
@@ -1930,6 +1939,42 @@ namespace {
       Visit(E->getFalseExpr());
     }
 
+    // A case condition (C++29) evaluates its subject and, for each candidate of
+    // an expanded condition, the terms that follow it. The pattern tests the
+    // value of the subject: what it declares is bound for each evaluation and
+    // is not a variable of the loop. The handler and the increment that the
+    // condition holds are part of the loop, not of what it evaluates.
+    void VisitMatchTestExpr(MatchTestExpr *E) {
+      if (!E->getPattern() || patternDeclaresReference(E->getPattern())) {
+        Simple = false;
+        return;
+      }
+      auto VisitGuard = [&](MatchGuard &Guard) {
+        if (Guard.Init || Guard.ConditionVariable)
+          Simple = false;
+        else if (Guard.Condition)
+          Visit(Guard.Condition);
+      };
+      if (VarDecl *HoldingVar = E->getHoldingVar()) {
+        if (HoldingVar->getInit())
+          Visit(HoldingVar->getInit());
+        else
+          Simple = false;
+      } else {
+        Visit(E->getSubject());
+      }
+      VisitGuard(E->getGuard());
+      for (const MatchTestInstantiation &Instantiation : E->getInstantiations()) {
+        MatchGuard Guard = Instantiation.Guard;
+        VisitGuard(Guard);
+        if (Instantiation.Condition)
+          Visit(Instantiation.Condition);
+      }
+    }
+    void VisitCaseConditionExpr(CaseConditionExpr *E) {
+      VisitMatchTestExpr(E);
+    }
+
     void VisitIntegerLiteral(IntegerLiteral *E) { }
     void VisitFloatingLiteral(FloatingLiteral *E) { }
     void VisitCXXBoolLiteralExpr(CXXBoolLiteralExpr *E) { }
@@ -1944,6 +1989,11 @@ namespace {
         Simple = false;
         return;
       }
+
+      // A variable that a case condition declares is bound again by every
+      // evaluation of the condition.
+      if (VD->isPatternVariable())
+        return;
 
       Ranges.push_back(E->getSourceRange());
 
@@ -2015,6 +2065,41 @@ namespace {
       if (VarDecl *VD = dyn_cast<VarDecl>(E->getDecl()))
         if (Decls.count(VD))
           FoundDecl = true;
+    }
+
+    // The parts of a case condition (C++29) are not its children: the subject,
+    // the guard and, for each candidate, the terms that follow, the handler and
+    // the increment of the loop that it was attached to.
+    void VisitMatchTestExpr(MatchTestExpr *E) {
+      auto VisitPart = [&](Stmt *Part) {
+        if (Part)
+          Visit(Part);
+      };
+      auto VisitGuard = [&](MatchGuard &Guard) {
+        VisitPart(Guard.Init);
+        if (Guard.ConditionVariable)
+          VisitPart(Guard.ConditionVariable->getInit());
+        VisitPart(Guard.Condition);
+      };
+      // The subject is read, not changed: it is a variable that the pattern
+      // looks at (a pattern that declares a reference is not analyzed).
+      if (VarDecl *HoldingVar = E->getHoldingVar()) {
+        if (Expr *Init = HoldingVar->getInit())
+          CheckLValueToRValueCast(Init);
+      } else if (Expr *Subject = E->getSubject()) {
+        CheckLValueToRValueCast(Subject);
+      }
+      VisitGuard(E->getGuard());
+      for (const MatchTestInstantiation &Instantiation : E->getInstantiations()) {
+        MatchGuard Guard = Instantiation.Guard;
+        VisitGuard(Guard);
+        VisitPart(Instantiation.Condition);
+        VisitPart(Instantiation.Handler);
+        VisitPart(Instantiation.Increment);
+      }
+    }
+    void VisitCaseConditionExpr(CaseConditionExpr *E) {
+      VisitMatchTestExpr(E);
     }
 
     void VisitPseudoObjectExpr(PseudoObjectExpr *POE) {
@@ -2312,10 +2397,14 @@ StmtResult Sema::ActOnForStmt(SourceLocation ForLoc, SourceLocation LParenLoc,
   CheckBreakContinueBinding(Second.get().second);
   CheckBreakContinueBinding(third.get());
 
-  if (!Second.get().first)
-    CheckForLoopConditionalStatement(*this, Second.get().second, third.get(),
-                                     Body);
-  CheckForRedundantIteration(*this, third.get(), Body);
+  // The pattern of the transformations of a handler (see
+  // FunctionScopeInfo::isCaseHandlerPattern) is analyzed by each of them.
+  if (!getCurFunction() || !getCurFunction()->isCaseHandlerPattern()) {
+    if (!Second.get().first)
+      CheckForLoopConditionalStatement(*this, Second.get().second, third.get(),
+                                       Body);
+    CheckForRedundantIteration(*this, third.get(), Body);
+  }
 
   if (Second.get().second &&
       !Diags.isIgnored(diag::warn_comma_operator,

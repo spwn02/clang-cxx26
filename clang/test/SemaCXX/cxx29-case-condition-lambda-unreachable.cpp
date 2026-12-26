@@ -185,13 +185,15 @@ int three_levels(P p, P q, P r) {
   return 0;
 }
 
-// A lambda that holds no condition of its own is analyzed where it is written,
-// as it is parsed, and not for each candidate.
+// A lambda that holds no condition of its own is in the handler of every
+// candidate as well, and is analyzed for each of them, like the statements of
+// the handler: the lambda that is parsed in the handler is not analyzed in
+// addition to those.
 int lambda_without_a_condition(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [&] {
       return v;
-      q.a = 9; // expected-warning {{code will never be executed}}
+      q.a = 9; // expected-warning 2 {{code will never be executed}}
     };
     return l();
   }

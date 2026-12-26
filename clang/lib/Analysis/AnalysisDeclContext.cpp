@@ -212,7 +212,9 @@ static void addParentsForSyntheticStmts(const CFG *TheCFG, ParentMap &PM) {
   for (CFG::synthetic_stmt_iterator I = TheCFG->synthetic_stmt_begin(),
                                     E = TheCFG->synthetic_stmt_end();
        I != E; ++I) {
-    PM.setParent(I->first, PM.getParent(I->second));
+    // A statement that no traversal of the body reaches has no parent.
+    if (const Stmt *Parent = PM.getParent(I->second))
+      PM.setParent(I->first, Parent);
   }
 }
 

@@ -1581,13 +1581,16 @@ struct MisleadingIndentationChecker {
 
 }
 
-bool Parser::isParsingCaseExpansionHandler() const {
-  for (DeclContext *Root : CaseExpansionHandlerContexts) {
+/// Whether \p CurContext is part of one of the handlers that are being parsed
+/// in the contexts \p Roots.
+static bool isInCaseExpansionHandler(ArrayRef<DeclContext *> Roots,
+                                     DeclContext *CurContext) {
+  for (DeclContext *Root : Roots) {
     // A lambda in the handler is transformed with the handler, the way its body
     // is when the handler is instantiated, and so is the body of a block and
     // the region of a captured statement (an OpenMP construct): they hold
     // statements of the handler. Any other context is not (a local class).
-    for (DeclContext *DC = Actions.CurContext; DC;) {
+    for (DeclContext *DC = CurContext; DC;) {
       if (DC == Root)
         return true;
       if (isa<BlockDecl, CapturedDecl>(DC)) {
@@ -1601,6 +1604,16 @@ bool Parser::isParsingCaseExpansionHandler() const {
     }
   }
   return false;
+}
+
+bool Parser::isParsingCaseExpansionHandler() const {
+  return isInCaseExpansionHandler(CaseExpansionHandlerContexts,
+                                  Actions.CurContext);
+}
+
+bool Parser::isParsingCaseStatementHandler() const {
+  return isInCaseExpansionHandler(CaseExpansionStatementContexts,
+                                  Actions.CurContext);
 }
 
 bool Parser::willExpandCaseCondition(
@@ -1795,6 +1808,15 @@ static void setCaseStatementParts(Stmt *S, Expr *Condition, Stmt *Body,
   }
 }
 
+void Parser::recordInPlaceCaseExpansion(Stmt *S,
+                                        const EagerCaseExpansion &Source) {
+  if (!S || !CaseHeaderDepth)
+    return;
+  EagerCaseExpansion Record = Source;
+  Record.InPlace = true;
+  EagerCaseExpansions[S] = Record;
+}
+
 void Parser::setEagerCaseExpansions(Stmt *S, bool Expanded) {
   if (!S || EagerCaseExpansions.empty())
     return;
@@ -1808,6 +1830,9 @@ void Parser::setEagerCaseExpansions(Stmt *S, bool Expanded) {
     if (Found == EagerCaseExpansions.end())
       return;
     const EagerCaseExpansion &Parts = Found->second;
+    // A statement that was expanded where it is written is analyzed as it is.
+    if (Parts.InPlace)
+      return;
     if (Expanded)
       setCaseStatementParts(Visited, Parts.ExpandedCondition,
                             Parts.ExpandedBody, Parts.ExpandedIncrement);
@@ -1818,9 +1843,16 @@ void Parser::setEagerCaseExpansions(Stmt *S, bool Expanded) {
 }
 
 void Parser::restoreEagerCaseExpansions(Stmt *S) {
-  if (!S || EagerCaseExpansions.empty())
+  if (!S || (EagerCaseExpansions.empty() && ExpandedMatchSubjects.empty()))
     return;
   CaseStatementWalker([&](Stmt *Visited) {
+    if (auto Subject = ExpandedMatchSubjects.find(Visited);
+        Subject != ExpandedMatchSubjects.end()) {
+      Expr *Written = Subject->second;
+      ExpandedMatchSubjects.erase(Subject);
+      if (VarDecl *HoldingVar = cast<MatchSelectExpr>(Visited)->getHoldingVar())
+        HoldingVar->setInit(Written);
+    }
     auto Found = EagerCaseExpansions.find(Visited);
     if (Found == EagerCaseExpansions.end())
       return;
@@ -1828,6 +1860,9 @@ void Parser::restoreEagerCaseExpansions(Stmt *S) {
     EagerCaseExpansions.erase(Found);
     setCaseStatementParts(Visited, Source.Condition, Source.Body,
                           Source.Increment);
+    if (Source.RestoreElse)
+      if (auto *If = dyn_cast<IfStmt>(Visited))
+        If->setElse(Source.Else);
   }).TraverseStmt(S);
 }
 
@@ -1896,6 +1931,9 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   std::optional<bool> ConstexprCondition;
   if (!IsConsteval) {
 
+    // The statements in the condition are transformed by the expansion of the
+    // condition (see EagerCaseExpansion).
+    CaseHeaderRAII Header(*this);
     if (ParseParenExprOrCondition(&InitStmt, Cond, IfLoc,
                                   IsConstexpr ? Sema::ConditionKind::ConstexprIf
                                               : Sema::ConditionKind::Boolean,
@@ -2074,6 +2112,8 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
       Kind == IfStatementKind::Ordinary || Kind == IfStatementKind::Constexpr;
   Stmt *Then = ThenStmt.get();
   Expr *Increment = nullptr;
+  EagerCaseExpansion Source{Cond.isInvalid() ? nullptr : Cond.get().second,
+                            Then, nullptr};
   CaseConditionPreparation Preparation = CaseConditionPreparation::Ready;
   if (AttachPatternCondition)
     Preparation = PrepareCaseCondition(Cond, IfLoc, Then, Increment,
@@ -2090,15 +2130,21 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   if (!Then)
     Then = new (Actions.Context) CompoundStmt(ThenStmt.get()->getBeginLoc(),
                                               ThenStmt.get()->getEndLoc());
-  if (SelectedConstexprHandler && ElseStmt.get())
+  Source.Else = ElseStmt.get();
+  if (SelectedConstexprHandler && ElseStmt.get()) {
+    Source.RestoreElse = true;
     ElseStmt = new (Actions.Context) CompoundStmt(ElseStmt.get()->getBeginLoc(),
                                                   ElseStmt.get()->getEndLoc());
+  }
 
   StmtResult IfResult =
       Actions.ActOnIfStmt(IfLoc, Kind, LParen, InitStmt.get(), Cond, RParen,
                           Then, ElseLoc, ElseStmt.get());
   if (Preparation == CaseConditionPreparation::Deferred)
     expandDeferredCaseStatement(IfResult.get());
+  else if (Preparation == CaseConditionPreparation::Expanded &&
+           IfResult.isUsable() && Source.Condition)
+    recordInPlaceCaseExpansion(IfResult.get(), Source);
   return IfResult;
 }
 
@@ -2223,13 +2269,18 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
     ScopeFlags = Scope::BreakScope | Scope::ContinueScope;
   ParseScope WhileScope(this, ScopeFlags);
 
-  // Parse the condition.
+  // Parse the condition. The statements in it are transformed by the expansion
+  // of the condition (see EagerCaseExpansion).
   Sema::ConditionResult Cond;
   SourceLocation LParen;
   SourceLocation RParen;
-  if (ParseParenExprOrCondition(nullptr, Cond, WhileLoc,
-                                Sema::ConditionKind::Boolean, LParen, RParen))
-    return StmtError();
+  {
+    CaseHeaderRAII Header(*this);
+    if (ParseParenExprOrCondition(nullptr, Cond, WhileLoc,
+                                  Sema::ConditionKind::Boolean, LParen,
+                                  RParen))
+      return StmtError();
+  }
 
   // OpenACC Restricts a while-loop inside of certain construct/clause
   // combinations, so diagnose that here in OpenACC mode.
@@ -2272,6 +2323,7 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
 
   Stmt *TransformedBody = Body.get();
   Expr *Increment = nullptr;
+  EagerCaseExpansion Source{Cond.get().second, TransformedBody, nullptr};
   CaseConditionPreparation WhilePreparation =
       PrepareCaseCondition(Cond, WhileLoc, TransformedBody, Increment);
   if (WhilePreparation == CaseConditionPreparation::Invalid)
@@ -2285,6 +2337,9 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
                                                   RParen, TransformedBody);
   if (WhilePreparation == CaseConditionPreparation::Deferred)
     expandDeferredCaseStatement(WhileResult.get());
+  else if (WhilePreparation == CaseConditionPreparation::Expanded &&
+           WhileResult.isUsable() && Source.Condition)
+    recordInPlaceCaseExpansion(WhileResult.get(), Source);
   return WhileResult;
 }
 
@@ -2512,10 +2567,13 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
         Actions.ActOnCXXForRangeIdentifier(getCurScope(), Loc, Name, attrs);
   } else if (getLangOpts().PatternMatching && Tok.is(tok::kw_case)) {
     ProhibitAttributes(attrs);
-    SecondPart = ParseCXXCondition(&FirstPart, ForLoc,
-                                   Sema::ConditionKind::Boolean,
-                                   /*MissingOK=*/true,
-                                   /*InjectedDecls=*/nullptr, &ForRangeInfo);
+    {
+      CaseHeaderRAII Header(*this);
+      SecondPart = ParseCXXCondition(&FirstPart, ForLoc,
+                                     Sema::ConditionKind::Boolean,
+                                     /*MissingOK=*/true,
+                                     /*InjectedDecls=*/nullptr, &ForRangeInfo);
+    }
     if (ForRangeInfo.Pattern) {
       ForRangeInfo.LoopVar = Actions.BuildMatchForRangeLoopVar(
           getCurScope(), ForRangeInfo.PatternCaseLoc);
@@ -2643,12 +2701,17 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
         ColonProtectionRAIIObject ColonProtection(*this, MightBeForRangeStmt);
         SourceLocation SecondPartStart = Tok.getLocation();
         Sema::ConditionKind CK = Sema::ConditionKind::Boolean;
-        SecondPart = ParseCXXCondition(
-            /*InitStmt=*/nullptr, ForLoc, CK,
-            // FIXME: recovery if we don't see another semi!
-            /*MissingOK=*/true, /*InjectedDecls=*/nullptr,
-            MightBeForRangeStmt ? &ForRangeInfo : nullptr,
-            /*EnterForConditionScope=*/true);
+        {
+          // The statements in the condition are transformed by its expansion
+          // (see EagerCaseExpansion).
+          CaseHeaderRAII Header(*this);
+          SecondPart = ParseCXXCondition(
+              /*InitStmt=*/nullptr, ForLoc, CK,
+              // FIXME: recovery if we don't see another semi!
+              /*MissingOK=*/true, /*InjectedDecls=*/nullptr,
+              MightBeForRangeStmt ? &ForRangeInfo : nullptr,
+              /*EnterForConditionScope=*/true);
+        }
 
         if (ForRangeInfo.ParsedForRangeDecl()) {
           Diag(FirstPart.get() ? FirstPart.get()->getBeginLoc()
@@ -2718,6 +2781,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
     }
 
     if (Tok.isNot(tok::r_paren)) {   // for (...;...;)
+      // The statements in the increment are transformed by the expansion of the
+      // condition (see EagerCaseExpansion).
+      CaseHeaderRAII Header(*this);
       ExprResult Third = ParseExpression();
       // FIXME: The C++11 standard doesn't actually say that this is a
       // discarded-value expression, but it clearly should be.
@@ -2889,6 +2955,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
 
   Stmt *TransformedBody = Body.get();
   Expr *Increment = ThirdPart.get();
+  EagerCaseExpansion Source{SecondPart.isInvalid() ? nullptr
+                                                   : SecondPart.get().second,
+                            TransformedBody, Increment};
   CaseConditionPreparation Preparation =
       PrepareCaseCondition(SecondPart, ForLoc, TransformedBody, Increment);
   if (Preparation == CaseConditionPreparation::Invalid)
@@ -2904,6 +2973,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
       T.getCloseLocation(), TransformedBody);
   if (Preparation == CaseConditionPreparation::Deferred)
     expandDeferredCaseStatement(ForResult.get());
+  else if (Preparation == CaseConditionPreparation::Expanded &&
+           ForResult.isUsable() && Source.Condition)
+    recordInPlaceCaseExpansion(ForResult.get(), Source);
   return ForResult;
 }
 
