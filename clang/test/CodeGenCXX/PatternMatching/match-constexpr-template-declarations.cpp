@@ -16,9 +16,18 @@ template <class T> int default_argument(int x = match constexpr (6) { case 6 => 
 template <class T, int N = match constexpr (4) { case 4 => 1000; case _ => 0; }>
 struct Argument { static constexpr int value = N; };
 
+// A member template of a class template: the class is instantiated first.
+template <class T> struct Outer {
+  template <int N = match constexpr (4) { case 4 => 10000; case _ => 0; }>
+  static constexpr int value = N;
+  template <int N = match constexpr (4) { case 3 => 5; case 4 => 100000; case _ => 0; }>
+  int function() const { return N; }
+};
+
 // O0-LABEL: define {{.*}} @use(
 // O2-LABEL: define {{.*}} @use(
-// O2: ret i32 1111
+// O2: ret i32 111111
 extern "C" int use() {
-  return first_arm<int> + middle_arm<int> + default_argument<int>() + Argument<int>::value;
+  return first_arm<int> + middle_arm<int> + default_argument<int>() + Argument<int>::value +
+         Outer<int>::value<> + Outer<int>{}.function<>();
 }

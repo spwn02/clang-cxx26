@@ -99,6 +99,12 @@ enum class TemplateSubstitutionKind : char {
 
     bool RetainInnerDepths = false;
 
+    /// Whether the substitution is into a template that stays a template: the
+    /// default arguments of the parameters of a member template, when the
+    /// class that it is a member of is instantiated. What it makes is
+    /// substituted again when the member template is.
+    bool PartialSubstitution = false;
+
   public:
     /// Construct an empty set of template argument lists.
     MultiLevelTemplateArgumentList() = default;
@@ -113,6 +119,10 @@ enum class TemplateSubstitutionKind : char {
     void setRetainInnerDepths() { RetainInnerDepths = true; }
 
     bool retainInnerDepths() const { return RetainInnerDepths; }
+
+    void setPartialSubstitution() { PartialSubstitution = true; }
+
+    bool isPartialSubstitution() const { return PartialSubstitution; }
 
     /// Determine the kind of template substitution being performed.
     TemplateSubstitutionKind getKind() const { return Kind; }

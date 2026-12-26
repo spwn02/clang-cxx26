@@ -4244,8 +4244,12 @@ Decl *TemplateDeclInstantiator::VisitTemplateTypeParmDecl(
     }
   }
   if (D->hasDefaultArgument() && !D->defaultArgumentWasInherited()) {
+    // The parameter stays a parameter of the template it belongs to: its
+    // default argument is substituted again, when the template is.
+    MultiLevelTemplateArgumentList PartialArgs(TemplateArgs);
+    PartialArgs.setPartialSubstitution();
     TemplateArgumentLoc Output;
-    if (!SemaRef.SubstTemplateArgument(D->getDefaultArgument(), TemplateArgs,
+    if (!SemaRef.SubstTemplateArgument(D->getDefaultArgument(), PartialArgs,
                                        Output))
       Inst->setDefaultArgument(SemaRef.getASTContext(), Output);
   }
@@ -4408,8 +4412,12 @@ Decl *TemplateDeclInstantiator::VisitNonTypeTemplateParmDecl(
   if (D->hasDefaultArgument() && !D->defaultArgumentWasInherited()) {
     EnterExpressionEvaluationContext ConstantEvaluated(
         SemaRef, Sema::ExpressionEvaluationContext::ConstantEvaluated);
+    // The parameter stays a parameter of the template it belongs to: its
+    // default argument is substituted again, when the template is.
+    MultiLevelTemplateArgumentList PartialArgs(TemplateArgs);
+    PartialArgs.setPartialSubstitution();
     TemplateArgumentLoc Result;
-    if (!SemaRef.SubstTemplateArgument(D->getDefaultArgument(), TemplateArgs,
+    if (!SemaRef.SubstTemplateArgument(D->getDefaultArgument(), PartialArgs,
                                        Result))
       Param->setDefaultArgument(SemaRef.Context, Result);
   }

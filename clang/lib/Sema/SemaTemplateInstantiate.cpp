@@ -1730,6 +1730,15 @@ namespace {
       return Result;
     }
 
+    /// The default argument of a parameter of a member template is substituted
+    /// when the class it is a member of is instantiated, and again when the
+    /// member template is: a match in it is transformed again, like one in the
+    /// body of a generic lambda, and keeps its arms for that transformation.
+    bool caseConditionsStayUnattached() const {
+      return TemplateArgs.isPartialSubstitution() ||
+             inherited::caseConditionsStayUnattached();
+    }
+
     /// The expansion of case conditions and matches in the code of a function
     /// that does not depend on template arguments (Sema::ExpandMatchCondition,
     /// Sema::ExpandDeferredMatchSelectExpr) transforms code that was parsed in

@@ -1190,15 +1190,17 @@ Parser::isCXXDeclarationSpecifier(ImplicitTypenameContext AllowImplicitTypename,
                                        BracedCastResult, InvalidAsDeclSpec);
     }
 
-    // A match selection is an expression, and the name `match` that it begins
-    // with is not looked up: annotating it here, as the name of something that
-    // is not declared, would hide the selection from the parse of the
-    // expression (after a comma, in a template argument, in sizeof and
-    // alignas). A type, a function or a variable named `match` is not taken for
-    // a selection (see isPrefixMatchSelection).
+    // A match selection is an expression, and its first token is not to be
+    // annotated here as the name of something that is not declared: that would
+    // hide the selection from the parse of the expression (after a comma, in a
+    // template argument, in sizeof and alignas). The classification is the one
+    // of a statement, which looks the name up: a type or a class template named
+    // `match` still begins a declaration when the parentheses that follow it
+    // hold a declarator (`match (x) {1}`), and a function, a variable or an
+    // undeclared name is not a declaration specifier.
     if (Tok.is(tok::identifier)) {
       bool MissingSubjectParens = false;
-      if (isPrefixMatchSelection(/*StatementContext=*/false,
+      if (isPrefixMatchSelection(/*StatementContext=*/true,
                                  /*MissingCasePatternLoc=*/nullptr,
                                  &MissingSubjectParens) &&
           !MissingSubjectParens)

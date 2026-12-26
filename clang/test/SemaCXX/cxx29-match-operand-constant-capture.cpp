@@ -70,3 +70,90 @@ void odr_use() {
   };
   (void)l(3); // expected-note {{in instantiation of function template specialization 'odr_use()::(lambda)::operator()<int>' requested here}}
 }
+
+// ---- an immediate function context and a constant evaluated operand -----------
+
+// A consteval lambda, an `if consteval` branch and a constant expression are
+// constant evaluated contexts: the constant is read there too, and the match
+// does not decide its use before the rest of the expression is known.
+
+consteval int five() { return 5; }
+
+void immediate_contexts() {
+  constexpr int k = 5;
+
+  constexpr auto in_consteval = [](auto w) consteval {
+    return k + match (w) { case [auto &&a, auto &&b] => a + b; case _ => 1; };
+  };
+  constexpr auto consteval_right = [](auto w) consteval {
+    return match (w) { case [auto &&a, auto &&b] => a + b; case _ => 1; } + k;
+  };
+  constexpr auto consteval_guard = [](auto w) consteval {
+    return k * match (w) { case int a if (a > 1) => a; case _ => 1; } + k;
+  };
+  constexpr auto in_if_consteval = [](auto w) {
+    if consteval {
+      return k + match (w) { case [auto &&a, auto &&b] => a + b; case _ => 1; };
+    } else {
+      return 0;
+    }
+  };
+  constexpr auto in_if_not_consteval = [](auto w) {
+    if !consteval {
+      return 0;
+    } else {
+      return k + match (w) { case [auto &&a, auto &&b] => a + b; case _ => 1; };
+    }
+  };
+  constexpr auto nested_consteval = [](auto w) consteval {
+    return k + match (w) {
+      case int a if (a > 2) => k + match (a) { case 3 => 1; case _ => 2; };
+      case _ => 1;
+    };
+  };
+  constexpr auto with_immediate_call = [](auto w) consteval {
+    return k + match (w) { case int a => a + five(); };
+  };
+  static_assert(in_consteval(P{1, 2}) == 8);
+  static_assert(in_consteval(3) == 6);
+  static_assert(consteval_right(P{1, 2}) == 8);
+  static_assert(consteval_guard(3) == 20);
+  static_assert(in_if_consteval(P{1, 2}) == 8);
+  static_assert(in_if_not_consteval(P{1, 2}) == 8);
+  static_assert(nested_consteval(3) == 11);
+  static_assert(with_immediate_call(1) == 11);
+}
+
+// A constant evaluated operand of a generic lambda.
+void constant_contexts() {
+  constexpr int k = 5;
+  auto in_static_assert = [](auto w) {
+    static_assert(k + match (sizeof(w)) { case 4 => 1; case _ => 2; } == 6);
+    return 0;
+  };
+  auto in_array_bound = [](auto w) {
+    char buffer[k + match (sizeof(w)) { case 4 => 1; case _ => 2; }];
+    return sizeof(buffer);
+  };
+  auto in_template_argument = [](auto w) {
+    return __is_same(char[k + match (sizeof(w)) { case 4 => 1; case _ => 2; }], char[6]);
+  };
+  auto in_noexcept = [](auto w) noexcept(k + match (sizeof(w)) { case 4 => 1; case _ => 2; } == 6) { return 0; };
+  (void)in_static_assert(1);
+  (void)in_array_bound(1);
+  (void)in_template_argument(1);
+  (void)in_noexcept(1);
+}
+
+// A use that is an odr-use is still one.
+void odr_use_in_if_consteval() {
+  constexpr int k = 5; // expected-note {{'k' declared here}}
+  auto l = [](auto w) { // expected-note {{lambda expression begins here}} expected-note 2 {{capture 'k' by}} expected-note 2 {{default capture by}}
+    if consteval {
+      return (long)&k + match (w) { case int a if (a > 1) => a; case _ => 1; }; // expected-error {{variable 'k' cannot be implicitly captured in a lambda with no capture-default specified}}
+    } else {
+      return 0L;
+    }
+  };
+  (void)l(3); // expected-note {{in instantiation of function template specialization 'odr_use_in_if_consteval()::(lambda)::operator()<int>' requested here}}
+}

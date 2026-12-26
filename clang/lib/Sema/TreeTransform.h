@@ -4715,6 +4715,11 @@ public:
               TransformedDeclaration->getDeclaration());
       return;
     }
+    // A pack that the transformation expanded is several patterns in the
+    // result: the children are not those of the pattern as it was written, and
+    // there is no pack left to keep.
+    if (llvm::size(Source->children()) != llvm::size(Transformed->children()))
+      return;
     for (auto [SourceChild, TransformedChild] :
          llvm::zip(Source->children(), Transformed->children()))
       KeepSourcePatternPacks(SourceChild, TransformedChild);
@@ -20710,8 +20715,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
   // and not odr-used, in a lambda without a capture).
   std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
-  if (!getSema().ExprEvalContexts.back().isUnevaluated() &&
-      !getSema().ExprEvalContexts.back().isConstantEvaluated())
+  if (!getSema().ExprEvalContexts.back().isUnevaluated())
     MatchEvaluation.emplace(getSema(),
                             getSema().ExprEvalContexts.back().Context,
                             Sema::ReuseLambdaContextDecl);
@@ -20970,10 +20974,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // the pattern of an arm applies to the type is for the substitution that
     // has it (a pattern of another arity does not), and the arms after it are
     // not redundant before then.
+    // The same holds for a pattern that still depends on a substitution (a
+    // type that a parameter of a generic lambda gives): it may not apply at
+    // all, and the arms after it are not redundant before then.
     bool ContributesCoverage =
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
         !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
-        !LHS.get()->isTypeDependent();
+        !LHS.get()->isTypeDependent() &&
+        !(TransformedPattern->getDependence() & ExprDependence::Instantiation);
     Sema::MatchPatternUsefulness Usefulness = getSema().UpdateMatchUsefulness(
         UsefulnessContext, TransformedPattern, PatternInstantiation, CaseIndex,
         ContributesCoverage);

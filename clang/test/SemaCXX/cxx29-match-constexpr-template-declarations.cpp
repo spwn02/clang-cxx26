@@ -4,7 +4,9 @@
 // A constexpr match in the initializer of a variable template, in a default
 // argument and in a default template argument is selected by the
 // instantiation, with all its arms: the arms after the selected one still
-// make it exhaustive.
+// make it exhaustive. The default template argument of a member template of a
+// class template is substituted twice (when the class is instantiated, and
+// when the member template is): the first substitution keeps the arms.
 
 // ---- the initializer of a variable template ------------------------------------
 
@@ -100,3 +102,78 @@ static_assert(Partial<int *>::v == 1);
 
 constexpr int plain = match constexpr (4) { case 4 => 1; case _ => 0; };
 static_assert(plain == 1);
+
+// ---- a default template argument of a member template -------------------------
+
+template <class T> struct Outer {
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+  template <int N = match constexpr (4) { case 3 => 5; case 4 => 6; case _ => 0; }> static constexpr int middle = N;
+  template <int N = match constexpr (4) { case 3 => 5; case 5 => 6; case _ => 9; }> static constexpr int last = N;
+  template <int N = match constexpr (sizeof(T)) { case 4 => 1; case 8 => 2; case _ => 0; }> static constexpr int by_class = N;
+  template <int N = match constexpr (4) { case 4 => 1; case _ => T::missing; }> static constexpr int unselected = N;
+  template <int N = match constexpr (4) { case int x => x + 1; }> static constexpr int binding = N;
+  template <int N = match constexpr (4) { case int x if (true) => 1; case _ => 0; }> static constexpr int guarded = N;
+  template <int N = match constexpr (4) { case 3 or 4 => 1; case _ => 0; }> static constexpr int alternatives = N;
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> constexpr int function() const { return N; }
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> struct Nested { static constexpr int value = N; };
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> using Alias = Nested<N>;
+  template <class U> struct Inner {
+    template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+    template <int N = match constexpr (sizeof(T) + sizeof(U)) { case 5 => 7; case _ => 0; }> static constexpr int both = N;
+  };
+  template <int N, int M = match constexpr (N + int(sizeof(T))) { case 5 => 10; case 6 => 20; case _ => 0; }>
+  static constexpr int own_parameter = M;
+  template <class U = decltype(match constexpr (4) { case 4 => 1; case _ => 0L; })> using Type = U;
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }, int M = match constexpr (N) { case 1 => 7; case _ => 0; }>
+  static constexpr int chain = M;
+};
+static_assert(Outer<int>::var<> == 1);
+static_assert(Outer<int>::var<5> == 5);
+static_assert(Outer<int>::middle<> == 6);
+static_assert(Outer<int>::last<> == 9);
+static_assert(Outer<int>::by_class<> == 1);
+static_assert(Outer<long>::by_class<> == 2);
+static_assert(Outer<char>::by_class<> == 0);
+static_assert(Outer<int>::unselected<> == 1);
+static_assert(Outer<int>::binding<> == 5);
+static_assert(Outer<int>::guarded<> == 1);
+static_assert(Outer<int>::alternatives<> == 1);
+static_assert(Outer<int>{}.function<>() == 1);
+static_assert(Outer<int>::Nested<>::value == 1);
+static_assert(Outer<int>::Alias<>::value == 1);
+static_assert(Outer<int>::Inner<long>::var<> == 1);
+static_assert(Outer<int>::Inner<char>::both<> == 7);
+static_assert(Outer<int>::own_parameter<1> == 10);
+static_assert(Outer<int>::own_parameter<2> == 20);
+static_assert(Outer<int>::own_parameter<3> == 0);
+static_assert(__is_same(Outer<int>::Type<>, int));
+static_assert(Outer<int>::chain<> == 7);
+
+template <class... Ts> struct Pack {
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+  template <int N = match constexpr (sizeof...(Ts)) { case 0 => 5; case 2 => 6; case _ => 7; }> static constexpr int count = N;
+};
+static_assert(Pack<>::var<> == 1);
+static_assert(Pack<int, long>::var<> == 1);
+static_assert(Pack<>::count<> == 5);
+static_assert(Pack<int, long>::count<> == 6);
+static_assert(Pack<int>::count<> == 7);
+
+template <class T> struct Level1 {
+  template <class U> struct Level2 {
+    template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+  };
+};
+static_assert(Level1<int>::Level2<long>::var<> == 1);
+
+template <class T> struct Special { static constexpr int v = 0; };
+template <class T> struct Special<T *> {
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+};
+static_assert(Special<int *>::var<> == 1);
+
+// A member template of a non-template class is substituted once.
+struct Plain {
+  template <int N = match constexpr (4) { case 4 => 1; case _ => 0; }> static constexpr int var = N;
+};
+static_assert(Plain::var<> == 1);

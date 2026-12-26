@@ -121,3 +121,36 @@ constexpr int ordinary() {
   return f();
 }
 static_assert(ordinary() == 6);
+
+// A pattern pack that the substitution of a template parameter pack expands is
+// several patterns, and is not kept as a pack for the transformation of the body
+// of a generic lambda that follows.
+template <class... Ts> constexpr int expanded_pack_in_generic_lambda() {
+  constexpr Agg3 t{1, 2, 3};
+  constexpr auto l = [&](auto) {
+    return match (t) { case [Ts... xs] => 1; case _ => 2; };
+  };
+  return l(0);
+}
+static_assert(expanded_pack_in_generic_lambda<>() == 2);
+static_assert(expanded_pack_in_generic_lambda<int>() == 2);
+static_assert(expanded_pack_in_generic_lambda<int, int, int>() == 1);
+
+template <class... Ts> constexpr int expanded_pack_used_in_handler() {
+  constexpr Agg3 t{1, 2, 3};
+  constexpr auto l = [&](auto) {
+    return match (t) { case [Ts... xs] => (0 + ... + xs); case _ => -1; };
+  };
+  return l(0);
+}
+static_assert(expanded_pack_used_in_handler<int, int, int>() == 6);
+static_assert(expanded_pack_used_in_handler<int, int>() == -1);
+
+template <class... Ts> constexpr int expanded_pack_with_siblings() {
+  constexpr Agg3 t{1, 2, 3};
+  constexpr auto l = [&](auto) {
+    return match (t) { case [Ts... xs, auto last] => last + (0 + ... + xs); case _ => -1; };
+  };
+  return l(0);
+}
+static_assert(expanded_pack_with_siblings<int, int>() == 6);
