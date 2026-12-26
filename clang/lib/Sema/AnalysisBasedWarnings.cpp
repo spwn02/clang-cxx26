@@ -48,6 +48,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -2979,6 +2980,26 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   }
 }
 
+/// Whether \p S holds a case condition that an enclosing expansion still has to
+/// expand (C++29, P2688).
+///
+/// A lambda in the handler of a case condition that is expanded after the
+/// handler is parsed is parsed as the pattern of the transformation that
+/// builds the handler of every candidate (Parser::CaseExpansionHandlerContexts):
+/// a statement of it whose own case condition needs an expansion is left as a
+/// template has it, the condition and the written handler, and the
+/// transformation expands it. Its pattern variables are the interface
+/// declarations of the or-patterns, which no declaration statement declares.
+static bool hasCaseConditionToExpand(const Stmt *S) {
+  if (!S)
+    return false;
+  if (const auto *Match = dyn_cast<MatchTestExpr>(S);
+      Match && Match->needsCaseInstantiation() &&
+      Match->getInstantiations().empty())
+    return true;
+  return llvm::any_of(S->children(), hasCaseConditionToExpand);
+}
+
 void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     sema::AnalysisBasedWarnings::Policy P, sema::FunctionScopeInfo *fscope,
     const Decl *D, QualType BlockType) {
@@ -3009,6 +3030,14 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
 
   const Stmt *Body = D->getBody();
   assert(Body);
+
+  // A lambda that a case condition expands later is transformed once per
+  // candidate, and each transformation is analyzed at its own instantiation:
+  // the form parsed here is only the pattern of those transformations.
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
+      Method && Method->getParent()->isLambda() &&
+      hasCaseConditionToExpand(Body))
+    return;
 
   // Construct the analysis context with the specified CFG build options.
   AnalysisDeclContext AC(/* AnalysisDeclContextManager */ nullptr, D);

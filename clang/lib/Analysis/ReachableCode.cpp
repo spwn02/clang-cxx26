@@ -14,6 +14,7 @@
 #include "clang/Analysis/Analyses/ReachableCode.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
@@ -713,8 +714,14 @@ void DeadCodeScan::reportDeadCode(const CFGBlock *B,
 
       if (const ForStmt *FS = dyn_cast<ForStmt>(LoopTarget)) {
         const Expr *Inc = FS->getInc();
-        Loc = Inc->getBeginLoc();
-        R2 = Inc->getSourceRange();
+        // A for statement whose case condition was expanded keeps no increment
+        // of its own: the instantiations of the condition own it.
+        if (!Inc && FS->getCond())
+          Inc = getExpandedCaseCondition(FS->getCond()).Increment;
+        if (Inc) {
+          Loc = Inc->getBeginLoc();
+          R2 = Inc->getSourceRange();
+        }
       }
 
       CB.HandleUnreachable(reachable_code::UK_Loop_Increment, Loc,
