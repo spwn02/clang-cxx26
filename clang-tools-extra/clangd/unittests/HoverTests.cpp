@@ -1786,8 +1786,13 @@ public:
 } // namespace std::meta
 using std::meta::token_sequence;
 __macro declare_it(token_sequence name) { return @@{ int \(name) = 1; }; }
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
 declare_it!(z^z);
+mk_struct!(a$aa^a);
 int use_zz() { return zz; }
+int use_a() { aa a{}; return a.x; }
 )cpp");
   TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
   TU.ExtraArgs.push_back("-std=c++29");
@@ -1797,6 +1802,12 @@ int use_zz() { return zz; }
   EXPECT_EQ(H->Name, "zz");
   ASSERT_TRUE(H->Type);
   EXPECT_EQ(H->Type->Type, "int");
+  // The class a declaration macro makes, at the user's token (#570); not its
+  // constructor, which the macro declares at the same token.
+  auto HA = getHover(AST, Code.point("aa"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HA);
+  EXPECT_EQ(HA->Name, "aa");
+  EXPECT_EQ(HA->Kind, index::SymbolKind::Struct);
 }
 
 TEST(Hover, MacroReference) {

@@ -283,20 +283,55 @@ public:
 } // namespace std::meta
 using std::meta::token_sequence;
 __macro declare_it(token_sequence name) { return @@{ int \(name) = 1; }; }
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
+__macro mk_full(token_sequence name) {
+  return @@{ struct \(name) { constexpr \(name)() = default; ~\(name)() {} }; };
+}
+__macro ex(token_sequence t) { return @@{ \(t) + 1 }; }
 declare_it!($arg[[zz]]);
+$mk_struct[[mk_struct]]!($aa[[aa]]);
+mk_full!($ee[[ee]]);
 int use_zz() { return zz; }
+int use_a() { aa a{}; return a.x + $ex[[ex]]!(zz); }
 )cpp");
   TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
   TU.ExtraArgs.push_back("-std=c++29");
   auto AST = TU.build();
   auto Tokens =
       getSemanticHighlightings(AST, /*IncludeInactiveRegionTokens=*/true);
-  auto It = llvm::find_if(Tokens, [&](const HighlightingToken &Token) {
-    return Token.R == Code.range("arg");
-  });
-  ASSERT_NE(It, Tokens.end());
-  EXPECT_EQ(It->Kind, HighlightingKind::Variable);
-  EXPECT_TRUE(It->Modifiers & (1 << unsigned(HighlightingModifier::Definition)));
+  auto TokenAt = [&](llvm::StringRef Name) -> const HighlightingToken * {
+    auto It = llvm::find_if(Tokens, [&](const HighlightingToken &Token) {
+      return Token.R == Code.range(Name);
+    });
+    return It == Tokens.end() ? nullptr : &*It;
+  };
+  auto Has = [](const HighlightingToken *Tok, HighlightingModifier M) {
+    return (Tok->Modifiers & (1 << unsigned(M))) != 0;
+  };
+  const HighlightingToken *Arg = TokenAt("arg");
+  ASSERT_NE(Arg, nullptr);
+  EXPECT_EQ(Arg->Kind, HighlightingKind::Variable);
+  EXPECT_TRUE(Has(Arg, HighlightingModifier::Definition));
+  // The name of an expression macro is a macro where it is invoked, in
+  // declaration and in expression position (#582).
+  for (llvm::StringRef Name : {"mk_struct", "ex"}) {
+    const HighlightingToken *Macro = TokenAt(Name);
+    ASSERT_NE(Macro, nullptr) << Name;
+    EXPECT_EQ(Macro->Kind, HighlightingKind::Macro) << Name;
+  }
+  // The type name token is the class declaration, not the constructor or the
+  // destructor the macro makes at the same token (#582).
+  for (llvm::StringRef Name : {"aa", "ee"}) {
+    const HighlightingToken *Class = TokenAt(Name);
+    ASSERT_NE(Class, nullptr) << Name;
+    EXPECT_EQ(Class->Kind, HighlightingKind::Class) << Name;
+    EXPECT_TRUE(Has(Class, HighlightingModifier::Declaration)) << Name;
+    EXPECT_TRUE(Has(Class, HighlightingModifier::Definition)) << Name;
+    EXPECT_FALSE(Has(Class, HighlightingModifier::ConstructorOrDestructor))
+        << Name;
+  }
 }
 
 // The label operand of a C++29 `break label;` / `continue label;` is a use of

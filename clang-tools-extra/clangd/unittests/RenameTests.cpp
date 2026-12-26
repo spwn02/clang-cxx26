@@ -1006,6 +1006,43 @@ int use_zz() { return [[zz]]; }
   ASSERT_EQ(1u, Results->GlobalChanges.size());
   EXPECT_EQ(applyEdits(std::move(Results->GlobalChanges)).front().second,
             withReflectionOperator(expectedResult(Code, "renamed_zz")));
+
+  // The class a declaration macro makes, renamed at the user's token that
+  // names it (#570): that token and the use, once each (the constructor the
+  // macro declares at the same token is the same edit).
+  Annotations ClassCode(R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+  friend consteval auto operator+=(token_sequence &, const token_sequence &)
+      -> token_sequence &;
+  friend consteval auto operator+(token_sequence, const token_sequence &)
+      -> token_sequence;
+  friend consteval bool operator==(const token_sequence &,
+                                   const token_sequence &);
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
+mk_struct!([[a^a]]);
+int use_a() { [[aa]] a{}; return a.x; }
+)cpp");
+  TestTU ClassTU = TestTU::withCode(withReflectionOperator(ClassCode.code()));
+  ClassTU.ExtraArgs.push_back("-std=c++29");
+  auto ClassAST = ClassTU.build();
+  auto ClassIndex = ClassTU.index();
+  auto ClassResults = rename({ClassCode.point(), "renamed_aa", ClassAST,
+                              testPath(ClassTU.Filename),
+                              getVFSFromAST(ClassAST), ClassIndex.get()});
+  ASSERT_TRUE(bool(ClassResults)) << llvm::toString(ClassResults.takeError());
+  ASSERT_EQ(1u, ClassResults->GlobalChanges.size());
+  EXPECT_EQ(applyEdits(std::move(ClassResults->GlobalChanges)).front().second,
+            withReflectionOperator(expectedResult(ClassCode, "renamed_aa")));
 }
 
 TEST(RenameTest, TokenSequenceQuoteRenameSafety) {

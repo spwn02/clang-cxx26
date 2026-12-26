@@ -13,6 +13,8 @@ semantic-tokens must-contain 8:7:4:class:globalScope
 semantic-tokens never-contain 3:12:4:class:declaration
 semantic-tokens never-contain 3:3:4:unknown
 semantic-tokens never-contain 8:7:4:unknown
+# The macro name at a declaration invocation is a macro, not a function (#582).
+semantic-tokens must-contain 2:1:7:macro
 # A "literal" is a string and a character class a regexp, each of its tokens
 # from '[' through ']'; the same in an invocation with an error.
 semantic-tokens must-contain 3:19:3:string
@@ -35,13 +37,20 @@ semantic-tokens never-contain 10:37:3:unknown
 definition-user-code must-contain 1 results
 definition-user-code must-contain 4:3
 definition-user-code never-contain 3:12
-# Today (a gap): from a rule token inside the grammar the editor finds no
-# symbol, as for any class name a declaration macro makes (go-to-definition on
-# a use, rename at the definition).
-definition-rule-use must-contain 0 results
-definition-rule-use never-contain 4:3
-rename-in-grammar must-contain no symbol at the given location
-rename-in-grammar never-contain edits
+# From a rule token inside the grammar: go-to-definition on a use reaches the
+# rule's definition, and renaming at the definition edits the same tokens as
+# renaming from user code (the class name a declaration macro makes is
+# navigable at the user's token, #570).
+definition-rule-use must-contain 1 results
+definition-rule-use must-contain 4:3
+rename-in-grammar must-contain 4 edits
+rename-in-grammar must-contain 3:12
+rename-in-grammar must-contain 3:30
+rename-in-grammar must-contain 4:3
+rename-in-grammar must-contain 8:7
+rename-in-grammar never-contain 10:
+rename-in-grammar never-contain grammar.h
+rename-in-grammar never-contain no symbol at the given location
 # Renaming term from user code edits exactly the user's own tokens: the
 # definition, the two uses in the grammar and calc::term; none in the header
 # and none twice.

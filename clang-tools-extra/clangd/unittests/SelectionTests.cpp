@@ -684,6 +684,102 @@ int use_zz() { return zz; }
   EXPECT_TRUE(SelectsDeclaredZZ);
 }
 
+// The marker of a declaration macro invocation claims only the tokens of the
+// invocation itself, the callee through '(' and ')': the user's token that
+// names a declaration the macro makes is claimed by that declaration (#570).
+// A constructor the macro declares at the same token gives way to its class,
+// and a forward declaration at the same token to the definition.
+TEST(SelectionTest, DeclMacroRawArgumentClassNotMarker) {
+  const char *Prefix = R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+  friend consteval auto operator+=(token_sequence &, const token_sequence &)
+      -> token_sequence &;
+  friend consteval auto operator+(token_sequence, const token_sequence &)
+      -> token_sequence;
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
+__macro mk_ctor(token_sequence name) {
+  return @@{ struct \(name) { constexpr \(name)() = default; int x; }; };
+}
+__macro mk_fwd(token_sequence name) {
+  return @@{ struct \(name); struct \(name) { int x; }; };
+}
+__macro mk_ns_fwd(token_sequence name) {
+  return @@{ namespace holder { struct \(name); struct \(name) { int x; }; } };
+}
+__macro mk_second(token_sequence unused, token_sequence name) {
+  return @@{ struct \(name); };
+}
+)cpp";
+  auto IsMarker = [](const SelectionTree::Node *N) {
+    return N->ASTNode.get<ConstevalBlockDecl>() ||
+           N->ASTNode.get<CXXMacroInvocationExpr>();
+  };
+  for (llvm::StringRef Call : {"mk_struct!(a^a);", "mk_ctor!(a^a);",
+                               "mk_fwd!(a^a);", "mk_ns_fwd!(a^a);"}) {
+    std::string MarkedCode = std::string(Prefix) + Call.str();
+    Annotations Code(MarkedCode);
+    TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+    TU.ExtraArgs.push_back("-std=c++29");
+    auto AST = TU.build();
+    SelectionTree ST = makeSelectionTree(MarkedCode, AST);
+    const SelectionTree::Node *Common = ST.commonAncestor();
+    const auto *RD = Common ? Common->ASTNode.get<CXXRecordDecl>() : nullptr;
+    if (!RD) {
+      ADD_FAILURE() << "no class selected: " << Call << "\n" << ST;
+      continue;
+    }
+    EXPECT_EQ(RD->getName(), "aa") << Call;
+    EXPECT_TRUE(RD->isThisDeclarationADefinition()) << Call;
+    EXPECT_FALSE(llvm::any_of(allNodes(ST),
+                              [&](const SelectionTree::Node *N) {
+                                return N->Selected && IsMarker(N);
+                              }))
+        << Call << "\n"
+        << ST;
+  }
+  // The tokens of the invocation itself still select the marker.
+  for (llvm::StringRef Call : {"mk_str^uct!(aa);", "mk_struct^!(aa);",
+                               "mk_struct!^(aa);", "mk_struct!(aa^);"}) {
+    std::string MarkedCode = std::string(Prefix) + Call.str();
+    Annotations Code(MarkedCode);
+    TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+    TU.ExtraArgs.push_back("-std=c++29");
+    auto AST = TU.build();
+    // A point prefers the token on its right: '!', '(' and ')'.
+    SelectionTree At = makeSelectionTree(MarkedCode, AST);
+    const SelectionTree::Node *Common = At.commonAncestor();
+    ASSERT_NE(Common, nullptr) << Call << "\n" << At;
+    bool UnderMarker = false;
+    for (const SelectionTree::Node *N = Common; N; N = N->Parent)
+      UnderMarker |= IsMarker(N);
+    EXPECT_TRUE(UnderMarker) << Call << "\n" << At;
+  }
+  // An argument token that names nothing the macro makes selects nothing:
+  // the forward declaration, whose range runs from a token the macro made to
+  // the user's name, claims only its name.
+  {
+    std::string MarkedCode = std::string(Prefix) + "mk_second!(un^used, aa);";
+    Annotations Code(MarkedCode);
+    TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+    TU.ExtraArgs.push_back("-std=c++29");
+    auto AST = TU.build();
+    SelectionTree ST = makeSelectionTree(MarkedCode, AST);
+    EXPECT_FALSE(llvm::any_of(allNodes(ST), [](const SelectionTree::Node *N) {
+      return N->Selected;
+    })) << ST;
+  }
+}
+
 TEST(SelectionTest, DeclMacroRawArgumentEdgeCases) {
   const char *Prefix = R"cpp(
 namespace std::meta {
@@ -874,14 +970,27 @@ int f(S object) { return )cpp",
 // are selected: a declaration whose name is a file-located token between macro
 // locations (the shape the rule looks for) is selected exactly as before.
 TEST(SelectionTest, PreprocessorMacroDeclarationIsUnaffectedByRawArgumentRule) {
-  for (const char *Code : {
-           "#define INT int\n#define ONE 1\nINT ^x = ONE;",
-           "#define DECL(T, N) T N = 1;\nDECL(int, v^v)",
+  struct Case {
+    const char *Code;
+    const char *Kind;
+  };
+  for (const Case &C : {
+           Case{"#define INT int\n#define ONE 1\nINT ^x = ONE;", "VarDecl"},
+           Case{"#define DECL(T, N) T N = 1;\nDECL(int, v^v)", "VarDecl"},
+           Case{"#define STRUCT struct\nSTRUCT ^Foo {};", "CXXRecordDecl"},
+           Case{"#define STRUCT struct\nSTRUCT ^Foo;", "CXXRecordDecl"},
+           Case{"#define INT int\nstruct S { INT ^f; };", "FieldDecl"},
+           Case{"#define NS namespace\nNS ^n {}", "NamespaceDecl"},
+           Case{"#define DECL(N) struct N {};\nDECL(F^oo)", "CXXRecordDecl"},
+           Case{"#define TEMPLATE template <class T>\nTEMPLATE struct ^X {};",
+                "CXXRecordDecl"},
+           Case{"#define TEMPLATE template <class T>\nTEMPLATE void ^f();",
+                "FunctionDecl"},
        }) {
-    auto AST = TestTU::withCode(Annotations(Code).code()).build();
-    auto T = makeSelectionTree(Code, AST);
-    ASSERT_NE(T.commonAncestor(), nullptr) << Code;
-    EXPECT_EQ("VarDecl", nodeKind(T.commonAncestor())) << Code << "\n" << T;
+    auto AST = TestTU::withCode(Annotations(C.Code).code()).build();
+    auto T = makeSelectionTree(C.Code, AST);
+    ASSERT_NE(T.commonAncestor(), nullptr) << C.Code;
+    EXPECT_EQ(C.Kind, nodeKind(T.commonAncestor())) << C.Code << "\n" << T;
   }
 }
 

@@ -982,6 +982,18 @@ private:
 
 } // namespace
 
+bool isMemberAtClassName(const NamedDecl *D) {
+  const auto *Class = dyn_cast<CXXRecordDecl>(D->getDeclContext());
+  if (!Class)
+    return false;
+  if (isa<CXXConstructorDecl>(D))
+    return D->getLocation() == Class->getLocation();
+  if (const auto *Dtor = dyn_cast<CXXDestructorDecl>(D))
+    if (const TypeSourceInfo *TSI = Dtor->getNameInfo().getNamedTypeInfo())
+      return TSI->getTypeLoc().getBeginLoc() == Class->getLocation();
+  return false;
+}
+
 SmallVector<const ParmVarDecl *>
 resolveForwardingParameters(const FunctionDecl *D, unsigned MaxDepth) {
   auto Parameters = D->parameters();

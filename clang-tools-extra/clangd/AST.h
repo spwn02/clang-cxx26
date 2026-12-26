@@ -240,6 +240,11 @@ bool hasUnstableLinkage(const Decl *D);
 /// reasonable.
 bool isDeeplyNested(const Decl *D, unsigned MaxDepth = 10);
 
+/// Whether \p D is a constructor or destructor whose name is the token that
+/// names its class: a token-sequence macro that spells both with one raw
+/// argument (`struct \(name) { \(name)(); };`). The token is the class's.
+bool isMemberAtClassName(const NamedDecl *D);
+
 /// Recursively resolves the parameters of a FunctionDecl that forwards its
 /// parameters to another function via variadic template parameters. This can
 /// for example be used to retrieve the constructor parameter ParmVarDecl for a

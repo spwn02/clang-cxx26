@@ -2551,14 +2551,83 @@ public:
 } // namespace std::meta
 using std::meta::token_sequence;
 __macro declare_it(token_sequence name) { return @@{ int \(name) = 1; }; }
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
+__macro mk_var(token_sequence name) { return @@{ int \(name) = 1; }; }
+__macro mk_ns(token_sequence name) {
+  return @@{ namespace \(name) { int y = 2; } };
+}
+__macro mk_field(token_sequence name) {
+  return @@{ struct holder { int \(name); }; };
+}
+__macro ex(token_sequence t) { return @@{ \(t) + 1 }; }
+__macro mk_typed(token_sequence name, token_sequence type) {
+  return @@{ struct typed_holder { \(type) \(name) = 3; }; };
+}
 declare_it!($arg[[z^z]]);
+mk_struct!($aa[[a$aap^a]]);
+mk_var!($bb[[b$bbp^b]]);
+mk_ns!($cc[[c$ccp^c]]);
+mk_field!($dd[[d$ddp^d]]);
+mk_typed!($ff[[f$ffp^f]], int);
 int use_zz() { return zz; }
+int use_a() { aa a{}; return a.x + bb + cc::y + holder{}.dd + ex!(bb); }
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  TU.ExtraArgs.push_back("-std=c++29");
+  auto AST = TU.build();
+  auto Index = TU.index();
+  EXPECT_THAT(locateSymbolAt(AST, Code.point(), Index.get()),
+              ElementsAre(sym("zz", Code.range("arg"), Code.range("arg"))));
+  // A class, a namespace and a field a declaration macro makes are found at
+  // the user's token that names them, as the variable is (#570).
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("aap"), Index.get()),
+              ElementsAre(sym("aa", Code.range("aa"), Code.range("aa"))));
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("bbp"), Index.get()),
+              ElementsAre(sym("bb", Code.range("bb"), Code.range("bb"))));
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("ccp"), Index.get()),
+              ElementsAre(sym("cc", Code.range("cc"), std::nullopt)));
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("ddp"), Index.get()),
+              ElementsAre(sym("dd", Code.range("dd"), Code.range("dd"))));
+  // A field whose other tokens are the user's too, written after its name.
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("ffp"), Index.get()),
+              ElementsAre(sym("ff", Code.range("ff"), Code.range("ff"))));
+}
+
+// A user's token that a declaration macro uses inside the declarations it
+// makes is a reference to what it names (#570).
+TEST(TokenSequenceNavigation, DeclMacroRawArgumentUseInExpansion) {
+  Annotations Code(R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+  friend consteval auto operator+=(token_sequence &, const token_sequence &)
+      -> token_sequence &;
+  friend consteval auto operator+(token_sequence, const token_sequence &)
+      -> token_sequence;
+  friend consteval bool operator==(const token_sequence &,
+                                   const token_sequence &);
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro mk_struct(token_sequence name) {
+  return @@{ struct \(name) { \(name)() = default; int x; }; };
+}
+__macro mk_user(token_sequence name) {
+  return @@{ int user_size = sizeof(\(name)); };
+}
+mk_struct!($aa[[aa]]);
+mk_user!(a^a);
 )cpp");
   TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
   TU.ExtraArgs.push_back("-std=c++29");
   auto AST = TU.build();
   EXPECT_THAT(locateSymbolAt(AST, Code.point(), TU.index().get()),
-              ElementsAre(sym("zz", Code.range("arg"), Code.range("arg"))));
+              ElementsAre(sym("aa", Code.range("aa"), Code.range("aa"))));
 }
 
 TEST(TokenSequenceNavigation, DeclMacroRawArgumentReferences) {

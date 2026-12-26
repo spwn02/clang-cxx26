@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SemanticHighlighting.h"
+#include "AST.h"
 #include "Compiler.h"
 #include "Config.h"
 #include "FindTarget.h"
@@ -224,6 +225,10 @@ std::optional<HighlightingKind> kindForDecl(const NamedDecl *D,
     return HighlightingKind::Interface;
   if (isa<ObjCCategoryDecl, ObjCCategoryImplDecl>(D))
     return HighlightingKind::Namespace;
+  // An expression macro (`__macro`), where it is declared and where it is
+  // invoked, a member macro included.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->isExpressionMacro())
+    return HighlightingKind::Macro;
   if (auto *MD = dyn_cast<CXXMethodDecl>(D))
     return MD->isStatic() ? HighlightingKind::StaticMethod
                           : HighlightingKind::Method;
@@ -1060,6 +1065,8 @@ public:
   }
 
   bool VisitCXXDestructorDecl(CXXDestructorDecl *D) {
+    if (isMemberAtClassName(D))
+      return true;
     if (auto *TI = D->getNameInfo().getNamedTypeInfo()) {
       SourceLocation Loc = TI->getTypeLoc().getBeginLoc();
       H.addExtraModifier(Loc, HighlightingModifier::ConstructorOrDestructor);
@@ -1327,6 +1334,9 @@ void highlightReference(
         OnName) {
   for (const NamedDecl *Decl : R.Targets) {
     if (!canHighlightName(Decl->getDeclName()))
+      continue;
+    // The class owns the token, not the constructor declared at it.
+    if (R.IsDecl && isMemberAtClassName(Decl))
       continue;
     auto Kind = kindForDecl(Decl, Builder.getResolver());
     if (!Kind)

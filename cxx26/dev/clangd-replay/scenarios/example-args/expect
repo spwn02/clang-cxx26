@@ -47,10 +47,10 @@ definition-input never-contain 5:8
 # the macro makes it, in the header, not on the flag in the block.
 definition-dry-run must-contain 1 results
 definition-dry-run never-contain | 7:
-# Today (a gap): from a flag's name inside the invocation the editor finds no
-# symbol, as for any name a declaration macro makes.
-definition-in-invocation must-contain 0 results
-definition-in-invocation never-contain 6:8
+# From a flag's name inside the invocation go-to-definition finds the member it
+# declares, at the same token (#570).
+definition-in-invocation must-contain 1 results
+definition-in-invocation must-contain 6:8
 # The duplicate flag is reported at the second one with the first as related
 # information; the C++ error of the unfinished type at the user's token. The
 # valid block has none.

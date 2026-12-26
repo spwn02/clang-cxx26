@@ -605,6 +605,23 @@ bool isImplicit(const Stmt *S) {
   return false;
 }
 
+// The invocation that the marker of a declaration macro invocation records,
+// if N is that marker (a ConstevalBlockDecl: an expanded invocation, or one
+// deferred to instantiation) or its invocation (whose parent is the marker).
+const CXXMacroInvocationExpr *declMacroInvocation(const DynTypedNode &N,
+                                                  const DynTypedNode *Parent) {
+  auto InvocationOf = [](const ConstevalBlockDecl *D) {
+    return D ? dyn_cast_or_null<CXXMacroInvocationExpr>(D->getEvaluatingExpr())
+             : nullptr;
+  };
+  if (const auto *D = N.get<ConstevalBlockDecl>())
+    return InvocationOf(D);
+  if (const auto *E = N.get<CXXMacroInvocationExpr>())
+    if (Parent && InvocationOf(Parent->get<ConstevalBlockDecl>()) == E)
+      return E;
+  return nullptr;
+}
+
 // We find the selection by visiting written nodes in the AST, looking for nodes
 // that intersect with the selected character range.
 //
@@ -860,7 +877,8 @@ private:
   void pop() {
     Node &N = *Stack.top();
     dlog("{1}pop: {0}", printNodeToString(N.ASTNode, PrintPolicy), indent(-1));
-    claimTokensFor(N.ASTNode, N.Selected);
+    claimTokensFor(N.ASTNode, N.Parent ? &N.Parent->ASTNode : nullptr,
+                   N.Selected);
     if (N.Selected == NoTokens)
       N.Selected = SelectionTree::Unselected;
     if (N.Selected || !N.Children.empty()) {
@@ -903,21 +921,67 @@ private:
         return NameInfo.getNamedTypeInfo()->getTypeLoc().getBeginLoc();
     }
 
+    // A declaration that a token-sequence macro makes can be named by a raw
+    // argument token of the invocation: its name is a file location, while
+    // its range begins in the macro body, or lies apart from the name. The
+    // declaration claims its name before its children can (a constructor the
+    // macro declares at the same token). A template leaves the name to its
+    // templated declaration; an unnamed declaration has no name token.
+    if (const auto *ND = N.get<NamedDecl>()) {
+      SourceLocation Name = ND->getLocation();
+      SourceRange Full = N.getSourceRange();
+      if (!isa<TemplateDecl>(ND) && !ND->getDeclName().isEmpty() &&
+          Name.isValid() && Name.isFileID() &&
+          (Full.getBegin().isMacroID() || isApart(Name, Full)))
+        return Name;
+    }
+
     return SourceRange();
   }
 
   bool isRawArgumentName(const DynTypedNode &N, SourceRange Early) const {
     const auto *D = N.get<NamedDecl>();
     SourceRange Full = N.getSourceRange();
+    // The range is in the macro body, or ends at the name itself (a field
+    // `int \(name);`), or lies apart from the name.
     return D && Early.isValid() && Early.getBegin() == Early.getEnd() &&
-           Early.getBegin().isFileID() && Full.getBegin().isMacroID() &&
-           Full.getEnd().isMacroID();
+           Early.getBegin().isFileID() &&
+           ((Full.getBegin().isMacroID() &&
+             (Full.getEnd().isMacroID() ||
+              Full.getEnd() == Early.getBegin())) ||
+            (!D->getDeclName().isEmpty() && isApart(Early.getBegin(), Full)));
+  }
+
+  // Whether Name, a file location, lies before the range Full begins in the
+  // file or after it ends there: a token-sequence macro wrote the user's name
+  // apart from the rest of the declaration, made of other tokens of the user's
+  // (`count` in `--count <N: int>` declares `int count`).
+  bool isApart(SourceLocation Name, SourceRange Full) const {
+    SourceLocation Begin = Full.getBegin(), End = Full.getEnd();
+    return (Begin.isValid() && Begin.isFileID() &&
+            SM.isBeforeInTranslationUnit(Name, Begin)) ||
+           (End.isValid() && End.isFileID() &&
+            SM.isBeforeInTranslationUnit(End, Name));
   }
 
   // Claim tokens for N, after processing its children.
   // By default this claims all unclaimed tokens in getSourceRange().
   // We override this if we want to claim fewer tokens (e.g. there are gaps).
-  void claimTokensFor(const DynTypedNode &N, SelectionTree::Selection &Result) {
+  void claimTokensFor(const DynTypedNode &N, const DynTypedNode *Parent,
+                      SelectionTree::Selection &Result) {
+    // The marker of a declaration macro invocation, `name!(args);`, spans the
+    // invocation, but a raw argument token in it can name a declaration that
+    // the macro makes (a sibling after the marker). The marker and its
+    // invocation claim only the tokens of the invocation itself: the callee
+    // through `(`, and `)`.
+    if (const CXXMacroInvocationExpr *Invocation =
+            declMacroInvocation(N, Parent)) {
+      claimRange(
+          SourceRange(Invocation->getBeginLoc(), Invocation->getLParenLoc()),
+          Result);
+      claimRange(Invocation->getRParenLoc(), Result);
+      return;
+    }
     // CXXConstructExpr often shows implicit construction, like `string s;`.
     // Don't associate any tokens with it unless there's some syntax like {}.
     // This prevents it from claiming 's', its primary location.
@@ -986,7 +1050,27 @@ private:
         }
       }
     }
-    claimRange(getSourceRange(N), Result);
+    SourceRange Range = getSourceRange(N);
+    // A token that a token-sequence macro made is not in the token buffer, and
+    // its location maps to the start of the invocation: a range from such a
+    // token to a user's token of the invocation (`struct \(name);`) would
+    // claim every token between them, tokens of other declarations and of
+    // none among them. It claims only its last token.
+    if (Range.getBegin().isMacroID() && Range.getEnd().isFileID() &&
+        !isExpandedToken(Range.getBegin())) {
+      claimRange(Range.getEnd(), Result);
+      return;
+    }
+    claimRange(Range, Result);
+  }
+
+  // Whether Loc is the location of a token in the token buffer: a spelled
+  // token or one that a preprocessor macro expands to, not one that a
+  // token-sequence macro made.
+  bool isExpandedToken(SourceLocation Loc) const {
+    llvm::ArrayRef<syntax::Token> Expanded =
+        TokenBuf.expandedTokens(SourceRange(Loc, Loc));
+    return !Expanded.empty() && Expanded.front().location() == Loc;
   }
 
   // Perform hit-testing of a complete Node against the selection.
@@ -1124,26 +1208,68 @@ SelectionTree::SelectionTree(ASTContext &AST, const syntax::TokenBuffer &Tokens,
   dlog("Built selection tree\n{0}", *this);
 }
 
+// Whether D is the definition of what it declares, so that of the
+// redeclarations a macro makes at one raw argument token it is the one
+// selected.
+static bool isDefinitionDecl(const NamedDecl *D) {
+  if (const auto *TD = dyn_cast<TagDecl>(D))
+    return TD->isThisDeclarationADefinition();
+  if (const auto *VD = dyn_cast<VarDecl>(D))
+    return VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly;
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    return FD->isThisDeclarationADefinition();
+  return false;
+}
+
 const Node *SelectionTree::commonAncestor() const {
   const Node *Ancestor = Root;
   while (Ancestor->Children.size() == 1 && !Ancestor->Selected)
     Ancestor = Ancestor->Children.front();
-  if (Ancestor == Root) {
-    // A declaration produced by a token-sequence macro can be a separate AST
-    // root from the invocation marker. If its name is a raw argument token,
-    // that declaration is selected directly even though the invocation node
-    // is also partially selected.
+  // A declaration that a token-sequence macro makes can be named by a raw
+  // argument token, and then it is selected directly although other nodes
+  // are selected beside it:
+  //  - its redeclarations at the same token (a forward declaration that the
+  //    macro makes too), of which the definition is selected;
+  //  - a constructor or destructor that the macro declares at its class's
+  //    name token, which gives way to the class;
+  //  - at the top level, any other root (a selection that covers the
+  //    invocation marker too).
+  // Within a declaration (a namespace, a class), every selected child must be
+  // such a declaration.
+  if (!Ancestor->Selected) {
+    auto IsRawArgumentDecl = [](const Node &N) {
+      return N.ASTNode.get<NamedDecl>() && N.SelectedViaRawArgument &&
+             N.Selected == SelectionTree::Complete;
+    };
     const Node *DirectDecl = nullptr;
-    for (const Node &N : Nodes) {
+    bool Ambiguous = false;
+    auto Consider = [&](const Node &N) {
       const auto *D = N.ASTNode.get<NamedDecl>();
-      if (!D || !N.SelectedViaRawArgument ||
-          N.Selected != SelectionTree::Complete)
-        continue;
-      if (DirectDecl)
-        return nullptr;
-      DirectDecl = &N;
+      if (N.Parent && N.Parent->SelectedViaRawArgument &&
+          isMemberAtClassName(D) &&
+          N.Parent->ASTNode.get<CXXRecordDecl>() == D->getDeclContext())
+        return;
+      if (!DirectDecl) {
+        DirectDecl = &N;
+        return;
+      }
+      const auto *Other = DirectDecl->ASTNode.get<NamedDecl>();
+      if (Other->getCanonicalDecl() != D->getCanonicalDecl())
+        Ambiguous = true;
+      else if (isDefinitionDecl(D) && !isDefinitionDecl(Other))
+        DirectDecl = &N;
+    };
+    if (Ancestor == Root) {
+      for (const Node &N : Nodes)
+        if (IsRawArgumentDecl(N))
+          Consider(N);
+    } else if (llvm::all_of(Ancestor->Children, [&](const Node *Child) {
+                 return IsRawArgumentDecl(*Child);
+               })) {
+      for (const Node *Child : Ancestor->Children)
+        Consider(*Child);
     }
-    if (DirectDecl)
+    if (DirectDecl && !Ambiguous)
       return DirectDecl;
   }
   // Returning nullptr here is a bit unprincipled, but it makes the API safer:
