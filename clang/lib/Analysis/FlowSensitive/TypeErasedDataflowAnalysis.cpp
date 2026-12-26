@@ -18,6 +18,7 @@
 
 #include "clang/AST/ASTDumper.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/StmtVisitor.h"
@@ -221,6 +222,80 @@ static const Expr *getTerminatorCondition(const Stmt *TerminatorStmt) {
                                    : TerminatorVisitor().Visit(TerminatorStmt);
 }
 
+/// The instantiations of the case conditions in `Cond`, the condition of an if,
+/// while or for statement (C++29, P2688), looked for through the `&&` that
+/// joins it to the rest of the condition.
+static const MatchTestExpr *findInstantiatedMatch(const Expr *Cond) {
+  Cond = MatchTestExpr::getConditionSubExpr(Cond);
+  if (Cond == nullptr)
+    return nullptr;
+  if (const auto *Match = dyn_cast<MatchTestExpr>(Cond))
+    return Match->getInstantiations().empty() ? nullptr : Match;
+  if (const auto *And = dyn_cast<BinaryOperator>(Cond);
+      And && And->getOpcode() == BO_LAnd) {
+    if (const MatchTestExpr *Match = findInstantiatedMatch(And->getLHS()))
+      return Match;
+    return findInstantiatedMatch(And->getRHS());
+  }
+  return nullptr;
+}
+
+/// Whether `Operand` is the last operand that the rest of the condition of an
+/// expanded case condition evaluates: `flag(x)` in `case [int x] or [int x] = y
+/// and flag(x)`, and `b` in `... and (a && b)` and in `... and (a || b)`.
+///
+/// Every instantiation of the case condition (one per alternative of an
+/// or-pattern) owns a copy of the rest of the condition, so that the blocks of
+/// the control flow graph for the alternatives each evaluate their own copy.
+static bool isLastOperandOfRest(const Expr *Cond, const Expr *Operand) {
+  const MatchTestExpr *Match = findInstantiatedMatch(Cond);
+  if (Match == nullptr)
+    return false;
+  for (const MatchTestInstantiation &Instantiation :
+       Match->getInstantiations()) {
+    const auto *Rest = dyn_cast_or_null<Expr>(Instantiation.Condition);
+    if (Rest == nullptr)
+      continue;
+    const Expr *Last = Rest;
+    while (true) {
+      Last = Last->IgnoreParens();
+      const auto *BO = dyn_cast<BinaryOperator>(Last);
+      if (BO == nullptr || !BO->isLogicalOp())
+        break;
+      Last = BO->getRHS();
+    }
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Last))
+      Last = Cleanups->getSubExpr();
+    if (Last == Operand || isLastOperandOfRest(Rest, Operand))
+      return true;
+  }
+  return false;
+}
+
+/// The condition that the terminator of `Block` branches on, if the block
+/// evaluates the last operand of the rest of an expanded case condition; null
+/// otherwise.
+///
+/// The if, while or for statement of an expanded case condition holds the case
+/// condition alone, and the rest of the condition after the `and` is in the
+/// instantiations of the case condition. The block that evaluates the rest
+/// ends in the statement all the same: it branches on the value of the last
+/// operand of the rest, as the block of the right operand of the `&&` of the
+/// plain form does, and not on the case condition that the statement holds.
+static const Expr *getLastOperandOfExpandedRest(const CFGBlock &Block) {
+  const Stmt *Terminator = Block.getTerminatorStmt();
+  if (Terminator == nullptr || !isa<IfStmt, WhileStmt, ForStmt>(Terminator) ||
+      Block.empty())
+    return nullptr;
+  const std::optional<CFGStmt> Last = Block.back().getAs<CFGStmt>();
+  const Expr *Cond = getTerminatorCondition(Terminator);
+  if (!Last || Cond == nullptr)
+    return nullptr;
+  const auto *Operand = dyn_cast<Expr>(Last->getStmt());
+  return Operand != nullptr && isLastOperandOfRest(Cond, Operand) ? Operand
+                                                                  : nullptr;
+}
+
 /// Computes the input state for a given basic block by joining the output
 /// states of its predecessors.
 ///
@@ -295,6 +370,8 @@ computeBlockInputState(const CFGBlock &Block, AnalysisContext &AC) {
 
     const TypeErasedDataflowAnalysisState &PredState = *MaybePredState;
     const Expr *Cond = getTerminatorCondition(Pred->getTerminatorStmt());
+    if (const Expr *Rest = getLastOperandOfExpandedRest(*Pred))
+      Cond = Rest;
     if (Cond == nullptr) {
       Builder.addUnowned(PredState);
       continue;
@@ -462,8 +539,11 @@ transferCFGBlock(const CFGBlock &Block, AnalysisContext &AC,
   // important that we evaluate it here (rather than while processing the
   // terminator) so that we put the corresponding value in the right
   // environment.
-  if (const Expr *TerminatorCond =
-          dyn_cast_or_null<Expr>(Block.getTerminatorCondition())) {
+  const Expr *TerminatorCond =
+      dyn_cast_or_null<Expr>(Block.getTerminatorCondition());
+  if (const Expr *Rest = getLastOperandOfExpandedRest(Block))
+    TerminatorCond = Rest;
+  if (TerminatorCond != nullptr) {
     if (State.Env.getValue(*TerminatorCond) == nullptr)
       // FIXME: This only runs the builtin transfer, not the analysis-specific
       // transfer. Fixing this isn't trivial, as the analysis-specific transfer

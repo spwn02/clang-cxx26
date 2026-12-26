@@ -259,7 +259,8 @@ public:
       if (!TraverseStmt(Node->getCond()))
         return false;
 
-      if (!traverseContinuations(Expanded.Continuations, /*Nested=*/false))
+      if (!traverseContinuations(Node->getCond(), Expanded.Continuations,
+                                 /*Nested=*/false))
         return false;
     } else {
       if (!traverseStmtWithIncreasedNestingLevel(Node->getInit()))
@@ -268,7 +269,8 @@ public:
       if (!traverseStmtWithIncreasedNestingLevel(Node->getCond()))
         return false;
 
-      if (!traverseContinuations(Expanded.Continuations, /*Nested=*/true))
+      if (!traverseContinuations(Node->getCond(), Expanded.Continuations,
+                                 /*Nested=*/true))
         return false;
     }
 
@@ -357,7 +359,11 @@ public:
   // '&&' in the plain form, but the 'and' has no node of its own in the
   // expanded one: account for it as the operator it is, and traverse the rest
   // as its right operand, so that it continues the same sequence of operators.
-  bool traverseContinuations(ArrayRef<Stmt *> Continuations, bool Nested) {
+  // The 'and' continues the sequence of '&&' that the condition is when the
+  // condition has one (`x && case ... and y` is `(x && case ...) && y`), and a
+  // sequence of '&&' that is being processed.
+  bool traverseContinuations(const Expr *Condition,
+                             ArrayRef<Stmt *> Continuations, bool Nested) {
     if (Continuations.empty())
       return true;
 
@@ -365,7 +371,12 @@ public:
       ++CurrentNestingLevel;
     if (BinaryOperatorsStack.empty())
       BinaryOperatorsStack.emplace();
-    if (!CurrentBinaryOperator || *CurrentBinaryOperator != BO_LAnd)
+    const auto *Chain = dyn_cast_or_null<BinaryOperator>(
+        MatchTestExpr::getConditionSubExpr(Condition));
+    const bool ContinuesChain =
+        (Chain && Chain->getOpcode() == BO_LAnd) ||
+        (CurrentBinaryOperator && *CurrentBinaryOperator == BO_LAnd);
+    if (!ContinuesChain)
       CC.account(Continuations.front()->getBeginLoc(), CurrentNestingLevel,
                  CognitiveComplexity::Criteria::Increment);
     const std::optional<BinaryOperator::Opcode> BinOpCopy(
@@ -381,6 +392,58 @@ public:
     if (Nested)
       --CurrentNestingLevel;
     return ShouldContinue;
+  }
+
+  // The loops traverse the rest of an expanded case condition and the handler
+  // the way the if statement does: the rest of the condition after the
+  // condition, the increment of a for statement before the handler.
+  bool TraverseWhileStmt(WhileStmt *Node) {
+    if (!Node)
+      return Base::TraverseWhileStmt(Node);
+    const ExpandedCaseCondition Expanded =
+        getExpandedCaseCondition(Node->getCond());
+    if (Expanded.Continuations.empty())
+      return Base::TraverseWhileStmt(Node);
+
+    for (Stmt *Child : Node->children()) {
+      const Stmt *const Original = Child;
+      if (Child && Child == Node->getBody() && Expanded.Handler)
+        Child = Expanded.Handler;
+      if (!TraverseStmt(Child))
+        return false;
+      if (Original && Original == Node->getCond() &&
+          !traverseContinuations(Node->getCond(), Expanded.Continuations,
+                                 /*Nested=*/false))
+        return false;
+    }
+    return true;
+  }
+
+  bool TraverseForStmt(ForStmt *Node) {
+    if (!Node)
+      return Base::TraverseForStmt(Node);
+    const ExpandedCaseCondition Expanded =
+        getExpandedCaseCondition(Node->getCond());
+    if (Expanded.Continuations.empty())
+      return Base::TraverseForStmt(Node);
+
+    for (Stmt *Child : Node->children()) {
+      const Stmt *const Original = Child;
+      if (Child && Child == Node->getBody()) {
+        if (!Node->getInc() && Expanded.Increment &&
+            !TraverseStmt(Expanded.Increment))
+          return false;
+        if (Expanded.Handler)
+          Child = Expanded.Handler;
+      }
+      if (!TraverseStmt(Child))
+        return false;
+      if (Original && Original == Node->getCond() &&
+          !traverseContinuations(Node->getCond(), Expanded.Continuations,
+                                 /*Nested=*/false))
+        return false;
+    }
+    return true;
   }
 
 #undef CurrentBinaryOperator

@@ -7,8 +7,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "InfiniteLoopCheck.h"
+#include "../utils/ASTUtils.h"
 #include "../utils/Aliasing.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/Analysis/CallGraph.h"
@@ -48,18 +51,36 @@ static Matcher<Stmt> loopEndingStmt(Matcher<Stmt> Internal) {
       objcMessageExpr(Internal, callee(IsNoReturnDecl))));
 }
 
+/// Return the parts of the condition of `LoopStmt`: the condition, and what
+/// follows the `and` of an expanded case condition (C++29), which the loop does
+/// not hold as part of its condition. The parts are the operands of the `&&`
+/// that the plain form has.
+static SmallVector<const Stmt *, 4> getCondParts(const Expr *Cond) {
+  SmallVector<const Stmt *, 4> Parts;
+  if (!Cond)
+    return Parts;
+  Parts.push_back(Cond);
+  const ExpandedCaseCondition Expanded = getExpandedCaseCondition(Cond);
+  Parts.append(Expanded.Continuations.begin(), Expanded.Continuations.end());
+  return Parts;
+}
+
 /// Return whether `Var` was changed in `LoopStmt`.
 static bool isChanged(const Stmt *LoopStmt, const ValueDecl *Var,
                       ASTContext *Context) {
-  if (const auto *ForLoop = dyn_cast<ForStmt>(LoopStmt))
-    return (ForLoop->getInc() &&
-            ExprMutationAnalyzer(*ForLoop->getInc(), *Context)
-                .isMutated(Var)) ||
-           (ForLoop->getBody() &&
-            ExprMutationAnalyzer(*ForLoop->getBody(), *Context)
-                .isMutated(Var)) ||
-           (ForLoop->getCond() &&
-            ExprMutationAnalyzer(*ForLoop->getCond(), *Context).isMutated(Var));
+  if (const auto *ForLoop = dyn_cast<ForStmt>(LoopStmt)) {
+    // The increment and the body of a loop with an expanded case condition are
+    // in the instantiations of the condition, and so is the rest of it.
+    const Expr *Increment = utils::getIncrementOrExpandedIncrement(ForLoop);
+    const Stmt *Body = getBodyOrExpandedHandler(ForLoop);
+    return (Increment &&
+            ExprMutationAnalyzer(*Increment, *Context).isMutated(Var)) ||
+           (Body && ExprMutationAnalyzer(*Body, *Context).isMutated(Var)) ||
+           llvm::any_of(
+               getCondParts(ForLoop->getCond()), [&](const Stmt *Part) {
+                 return ExprMutationAnalyzer(*Part, *Context).isMutated(Var);
+               });
+  }
 
   return ExprMutationAnalyzer(*LoopStmt, *Context).isMutated(Var);
 }
@@ -197,7 +218,9 @@ static bool populateCallees(const Stmt *StmtNode,
       return false; // unresolved call
     Callees.insert(Callee->getCanonicalDecl());
   }
-  for (const Stmt *Child : StmtNode->children())
+  // The handler of an expanded case condition (C++29) is not a child of its
+  // statement.
+  for (const Stmt *Child : utils::getChildrenWithExpandedHandler(StmtNode))
     if (Child && !populateCallees(Child, Callees))
       return false;
   return true;
@@ -250,11 +273,11 @@ static bool hasStaticLocalVariable(const Stmt *Cond) {
 ///    }
 ///  \endcode
 ///  The example above is NOT an infinite loop.
-static bool hasRecursionOverStaticLoopCondVariables(const Expr *Cond,
-                                                    const Stmt *LoopStmt,
-                                                    const Decl *Func,
-                                                    const ASTContext *Ctx) {
-  if (!hasStaticLocalVariable(Cond))
+static bool
+hasRecursionOverStaticLoopCondVariables(ArrayRef<const Stmt *> CondParts,
+                                        const Stmt *LoopStmt, const Decl *Func,
+                                        const ASTContext *Ctx) {
+  if (!llvm::any_of(CondParts, hasStaticLocalVariable))
     return false;
 
   llvm::SmallPtrSet<const Decl *, 16> CalleesInLoop;
@@ -289,7 +312,9 @@ static bool hasRecursionOverStaticLoopCondVariables(const Expr *Cond,
 void InfiniteLoopCheck::registerMatchers(MatchFinder *Finder) {
   const auto LoopCondition = allOf(
       hasCondition(expr(forCallable(decl().bind("func"))).bind("condition")),
-      unless(hasBody(hasDescendant(
+      // The handler of an expanded case condition (C++29) is not the body of
+      // the loop.
+      unless(matchers::hasBodyOrExpandedHandler(hasDescendant(
           loopEndingStmt(forCallable(equalsBoundNode("func")))))));
 
   Finder->addMatcher(mapAnyOf(whileStmt, doStmt, forStmt)
@@ -303,7 +328,12 @@ void InfiniteLoopCheck::check(const MatchFinder::MatchResult &Result) {
   const auto *LoopStmt = Result.Nodes.getNodeAs<Stmt>("loop-stmt");
   const auto *Func = Result.Nodes.getNodeAs<Decl>("func");
 
-  if (isKnownToHaveValue(*Cond, *Result.Context, false))
+  // The rest of an expanded case condition (C++29) is a part of the condition
+  // as the operand of an '&&' is.
+  SmallVector<const Stmt *, 4> CondParts = getCondParts(Cond);
+  if (llvm::any_of(CondParts, [&](const Stmt *Part) {
+        return isKnownToHaveValue(*cast<Expr>(Part), *Result.Context, false);
+      }))
     return;
 
   bool ShouldHaveConditionVariables = true;
@@ -312,6 +342,7 @@ void InfiniteLoopCheck::check(const MatchFinder::MatchResult &Result) {
       if (const Expr *Init = LoopVarDecl->getInit()) {
         ShouldHaveConditionVariables = false;
         Cond = Init;
+        CondParts = getCondParts(Cond);
       }
     }
   }
@@ -319,13 +350,21 @@ void InfiniteLoopCheck::check(const MatchFinder::MatchResult &Result) {
   if (ExprMutationAnalyzer::isUnevaluated(LoopStmt, *Result.Context))
     return;
 
-  if (isAtLeastOneCondVarChanged(Func, LoopStmt, Cond, Result.Context))
+  if (llvm::any_of(CondParts, [&](const Stmt *Part) {
+        return isAtLeastOneCondVarChanged(Func, LoopStmt, Part, Result.Context);
+      }))
     return;
-  if (hasRecursionOverStaticLoopCondVariables(Cond, LoopStmt, Func,
+  if (hasRecursionOverStaticLoopCondVariables(CondParts, LoopStmt, Func,
                                               Result.Context))
     return;
 
-  const std::string CondVarNames = getCondVarNames(Cond);
+  std::string CondVarNames;
+  for (const Stmt *Part : CondParts) {
+    const std::string PartNames = getCondVarNames(Part);
+    if (!CondVarNames.empty() && !PartNames.empty())
+      CondVarNames += ", ";
+    CondVarNames += PartNames;
+  }
   if (ShouldHaveConditionVariables && CondVarNames.empty())
     return;
 

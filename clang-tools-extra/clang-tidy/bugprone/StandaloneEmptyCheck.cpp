@@ -11,6 +11,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
@@ -75,6 +76,20 @@ static const Expr *getCondition(const BoundNodes &Nodes,
     return Switch->getCond();
 
   return nullptr;
+}
+
+/// Whether \p Operand is the condition \p Cond of its parent statement, or the
+/// rest of the condition after a case condition that was expanded into
+/// instantiations (`w.empty()` in `if (case [0, int v] or [int v, 0] = p and
+/// w.empty())`): the rest belongs to the instantiations, and its parent is the
+/// statement rather than the `&&` that joins it to the case condition in the
+/// plain form.
+static bool isCondition(const Expr *Cond, const Stmt *Operand) {
+  if (Cond == nullptr)
+    return false;
+  return Cond == Operand ||
+         llvm::is_contained(getExpandedCaseCondition(Cond).Continuations,
+                            Operand);
 }
 
 /// Whether \p Parent, a statement that is not an expression, uses the value of
@@ -176,7 +191,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *MemberCall =
           Result.Nodes.getNodeAs<CXXMemberCallExpr>("empty")) {
     // Skip if it's a condition of the parent statement.
-    if (ParentCond == MemberCall->getExprStmt())
+    if (isCondition(ParentCond, MemberCall->getExprStmt()))
       return;
     // Skip if it's the last statement in the GNU extension
     // statement expression.
@@ -216,7 +231,7 @@ void StandaloneEmptyCheck::check(const MatchFinder::MatchResult &Result) {
 
   } else if (const auto *NonMemberCall =
                  Result.Nodes.getNodeAs<CallExpr>("empty")) {
-    if (ParentCond == NonMemberCall->getExprStmt())
+    if (isCondition(ParentCond, NonMemberCall->getExprStmt()))
       return;
     if (PParentStmtExpr && ParentCompStmt &&
         ParentCompStmt->body_back() == NonMemberCall->getExprStmt())

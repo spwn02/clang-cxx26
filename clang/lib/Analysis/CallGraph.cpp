@@ -14,6 +14,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/Stmt.h"
@@ -128,9 +129,45 @@ public:
   }
 
   void VisitChildren(Stmt *S) {
-    for (Stmt *SubStmt : S->children())
+    // The handler of an if, while or for statement whose case condition was
+    // expanded into instantiations (C++29), the rest of its condition after
+    // the 'and', and the increment of a for statement are in the instantiations
+    // of the condition: the statement holds an empty compound statement where
+    // the handler was written, and MatchTestExpr has no children. They are
+    // visited once, where the plain form has them, see
+    // getExpandedCaseCondition().
+    const Stmt *Placeholder = nullptr;
+    const Expr *Condition = nullptr;
+    const ForStmt *For = nullptr;
+    if (auto *If = dyn_cast<IfStmt>(S)) {
+      Placeholder = If->getThen();
+      Condition = If->getCond();
+    } else if (auto *While = dyn_cast<WhileStmt>(S)) {
+      Placeholder = While->getBody();
+      Condition = While->getCond();
+    } else if ((For = dyn_cast<ForStmt>(S))) {
+      Placeholder = For->getBody();
+      Condition = For->getCond();
+    }
+
+    ExpandedCaseCondition Expanded;
+    if (Condition)
+      Expanded = getExpandedCaseCondition(Condition);
+
+    for (Stmt *SubStmt : S->children()) {
+      const Stmt *Original = SubStmt;
+      if (SubStmt && SubStmt == Placeholder) {
+        if (For && !For->getInc() && Expanded.Increment)
+          this->Visit(Expanded.Increment);
+        if (Expanded.Handler)
+          SubStmt = Expanded.Handler;
+      }
       if (SubStmt)
         this->Visit(SubStmt);
+      if (Original && Original == Condition)
+        for (Stmt *Continuation : Expanded.Continuations)
+          this->Visit(Continuation);
+    }
   }
 };
 

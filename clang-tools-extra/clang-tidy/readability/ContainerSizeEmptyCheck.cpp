@@ -68,9 +68,12 @@ AST_MATCHER(Expr, usedInBooleanContext) {
                          forField(hasType(booleanType())))))),
                  hasParent(stmt(anyOf(
                      explicitCastExpr(hasDestinationType(booleanType())),
+                     // The rest of an expanded case condition (C++29) is not
+                     // part of the condition the statement holds.
                      mapAnyOf(ifStmt, doStmt, whileStmt, forStmt,
                               conditionalOperator)
-                         .with(hasCondition(expr(equalsBoundNode(ExprName)))),
+                         .with(matchers::hasConditionOrExpandedContinuation(
+                             expr(equalsBoundNode(ExprName)))),
                      parenListExpr(hasParent(varDecl(hasType(booleanType())))),
                      parenExpr(hasParent(
                          explicitCastExpr(hasDestinationType(booleanType())))),

@@ -66,6 +66,42 @@ AST_MATCHER_P(ForStmt, hasIncrementOrExpandedIncrement,
          InnerMatcher.matches(*Increment, Finder, Builder);
 }
 
+/// Matches the condition of an if, for, while, do or switch statement or of a
+/// conditional operator, or a part of the condition that an expanded case
+/// condition (C++29) owns: the rest of the condition after its \c and is in the
+/// instantiations of the case condition, and the statement holds the case
+/// condition alone (see getExpandedCaseCondition()). The parts are matched one
+/// by one, as the operands of the \c && of the plain form are; the matcher of
+/// the same name without the suffix sees the case condition alone.
+AST_POLYMORPHIC_MATCHER_P(
+    hasConditionOrExpandedContinuation,
+    AST_POLYMORPHIC_SUPPORTED_TYPES(IfStmt, ForStmt, WhileStmt, DoStmt,
+                                    SwitchStmt, AbstractConditionalOperator),
+    ast_matchers::internal::Matcher<Expr>, InnerMatcher) {
+  ast_matchers::internal::BoundNodesTreeBuilder Result;
+  bool Matched = false;
+  const auto TryMatch = [&](const Expr *Part) {
+    ast_matchers::internal::BoundNodesTreeBuilder PartBuilder(*Builder);
+    if (Part != nullptr && InnerMatcher.matches(*Part, Finder, &PartBuilder)) {
+      Matched = true;
+      Result.addMatch(PartBuilder);
+    }
+  };
+  const Expr *const Condition = Node.getCond();
+  TryMatch(Condition);
+  if constexpr (std::is_same_v<NodeType, IfStmt> ||
+                std::is_same_v<NodeType, ForStmt> ||
+                std::is_same_v<NodeType, WhileStmt>) {
+    if (Condition != nullptr)
+      for (const Stmt *Continuation :
+           getExpandedCaseCondition(Condition).Continuations)
+        TryMatch(dyn_cast_or_null<Expr>(Continuation));
+  }
+  if (Matched)
+    *Builder = std::move(Result);
+  return Matched;
+}
+
 AST_MATCHER(QualType, isExpensiveToCopy) {
   std::optional<bool> IsExpensive =
       utils::type_traits::isExpensiveToCopy(Node, Finder->getASTContext());

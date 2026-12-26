@@ -18,6 +18,7 @@
 #include "clang/Analysis/CFG.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/Error.h"
 #include <utility>
 
@@ -99,27 +100,42 @@ buildContainsExprConsumedInDifferentBlock(
     const CFG &Cfg, const internal::StmtToBlockMap &StmtToBlock) {
   llvm::DenseSet<const CFGBlock *> Result;
 
-  auto CheckChildExprs = [&Result, &StmtToBlock](const Stmt *S,
-                                                 const CFGBlock *Block) {
-    for (const Stmt *Child : S->children()) {
-      if (!isa_and_nonnull<Expr>(Child))
-        continue;
-      const CFGBlock *ChildBlock = StmtToBlock.lookup(*Child);
-      if (ChildBlock != Block)
-        Result.insert(ChildBlock);
-    }
-  };
+  auto CheckChildExprs =
+      [&Result,
+       &StmtToBlock](const Stmt *S, const CFGBlock *Block,
+                     const llvm::SmallPtrSetImpl<const Stmt *> &StmtsOfBlock) {
+        for (const Stmt *Child : S->children()) {
+          if (!isa_and_nonnull<Expr>(Child))
+            continue;
+          // The same statement can be an element of more than one block: the
+          // blocks of an expanded case condition (C++29, P2688) with an
+          // or-pattern repeat the elements of the pattern, the rest of the
+          // condition and the handler. The child that is an element of the
+          // block that consumes it is evaluated in that block, and is not
+          // consumed in a different block.
+          if (StmtsOfBlock.contains(Child))
+            continue;
+          const CFGBlock *ChildBlock = StmtToBlock.lookup(*Child);
+          if (ChildBlock != Block)
+            Result.insert(ChildBlock);
+        }
+      };
 
   for (const CFGBlock *Block : Cfg) {
     if (Block == nullptr)
       continue;
 
+    llvm::SmallPtrSet<const Stmt *, 16> StmtsOfBlock;
     for (const CFGElement &Element : *Block)
       if (auto S = Element.getAs<CFGStmt>())
-        CheckChildExprs(S->getStmt(), Block);
+        StmtsOfBlock.insert(S->getStmt());
+
+    for (const CFGElement &Element : *Block)
+      if (auto S = Element.getAs<CFGStmt>())
+        CheckChildExprs(S->getStmt(), Block, StmtsOfBlock);
 
     if (const Stmt *TerminatorCond = Block->getTerminatorCondition())
-      CheckChildExprs(TerminatorCond, Block);
+      CheckChildExprs(TerminatorCond, Block, StmtsOfBlock);
   }
 
   return Result;

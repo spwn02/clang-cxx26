@@ -8,9 +8,11 @@
 
 #include "SimplifyBooleanExprCheck.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/DiagnosticIDs.h"
 #include "clang/Lex/Lexer.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <optional>
@@ -30,6 +32,18 @@ static StringRef getText(const ASTContext &Context, SourceRange Range) {
 template <typename T>
 static StringRef getText(const ASTContext &Context, T &Node) {
   return getText(Context, Node.getSourceRange());
+}
+
+/// Whether \p S contains a case condition (C++29): it is a condition and not an
+/// expression, it cannot be returned, assigned or negated, and an if statement
+/// whose condition has one is not the same statement as the one that returns,
+/// assigns or tests the rest of its condition.
+static bool containsCaseCondition(const Stmt *S) {
+  if (!S)
+    return false;
+  if (isa<CaseConditionExpr>(S))
+    return true;
+  return llvm::any_of(S->children(), containsCaseCondition);
 }
 
 static constexpr char SimplifyOperatorDiagnostic[] =
@@ -358,6 +372,9 @@ public:
     // "if consteval" statements.
     if (If->hasInitStorage() || If->hasVarStorage() || If->isConsteval())
       return true;
+    // The condition is not an expression that the replacements can use.
+    if (containsCaseCondition(If->getCond()))
+      return true;
     /*
      * if (true) ThenStmt(); -> ThenStmt();
      * if (false) ThenStmt(); -> <Empty>;
@@ -469,7 +486,7 @@ public:
          */
         auto *If = cast<IfStmt>(*First);
         if (!If->hasInitStorage() && !If->hasVarStorage() &&
-            !If->isConsteval()) {
+            !If->isConsteval() && !containsCaseCondition(If->getCond())) {
           const ExprAndBool ThenReturnBool =
               checkSingleStatement(If->getThen(), parseReturnLiteralBool);
           if (ThenReturnBool &&
@@ -493,7 +510,8 @@ public:
                                     : cast<DefaultStmt>(*First)->getSubStmt();
         auto *SubIf = dyn_cast<IfStmt>(SubStmt);
         if (SubIf && !SubIf->getElse() && !SubIf->hasInitStorage() &&
-            !SubIf->hasVarStorage() && !SubIf->isConsteval()) {
+            !SubIf->hasVarStorage() && !SubIf->isConsteval() &&
+            !containsCaseCondition(SubIf->getCond())) {
           const ExprAndBool ThenReturnBool =
               checkSingleStatement(SubIf->getThen(), parseReturnLiteralBool);
           if (ThenReturnBool &&

@@ -8,6 +8,7 @@
 
 #include "AssignmentInIfConditionCheck.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -58,7 +59,14 @@ void AssignmentInIfConditionCheck::check(
         }
       };
 
-      ConditionVisitor(Check).TraverseStmt(If->getCond());
+      ConditionVisitor Visitor(Check);
+      Visitor.TraverseStmt(If->getCond());
+      // The rest of an expanded case condition (C++29), what follows its 'and',
+      // is not part of the condition the statement holds.
+      if (const Expr *Condition = If->getCond())
+        for (Stmt *Continuation :
+             getExpandedCaseCondition(Condition).Continuations)
+          Visitor.TraverseStmt(Continuation);
       return true;
     }
   };

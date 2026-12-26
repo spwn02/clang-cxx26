@@ -24,6 +24,7 @@
 #include "clang/Basic/LLVM.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <cassert>
 #include <iterator>
 #include <vector>
@@ -235,6 +236,19 @@ public:
     insertIfGlobal(*E->getDecl(), Referenced.Globals);
     insertIfLocal(*E->getDecl(), Referenced.Locals);
     insertIfFunction(*E->getDecl(), Referenced.Functions);
+
+    // An implicit `DecompositionDecl` that the code only refers to (the one a
+    // structured binding pattern of a case condition or a match expression
+    // declares: it is not in a `DeclStmt` of the function, so the traversal
+    // never reaches its bindings) is initialized when the CFG visits its
+    // declaration, and `TransferVisitor::ProcessVarDecl()` evaluates the member
+    // expression of each of its bindings, the fields that the pattern does not
+    // use (`_`) included. Collect the fields of these bindings as the traversal
+    // of an explicit `DecompositionDecl` does.
+    if (const auto *Decomposition = dyn_cast<DecompositionDecl>(E->getDecl());
+        Decomposition && Decomposition->isImplicit() &&
+        TraversedImplicitDecompositions.insert(Decomposition).second)
+      return TraverseDecl(const_cast<DecompositionDecl *>(Decomposition));
     return true;
   }
 
@@ -271,6 +285,10 @@ public:
 
 private:
   ReferencedDecls &Referenced;
+  // The implicit `DecompositionDecl`s that were traversed through a reference
+  // to them: their bindings refer to them in turn.
+  llvm::SmallPtrSet<const DecompositionDecl *, 4>
+      TraversedImplicitDecompositions;
 };
 
 ReferencedDecls getReferencedDecls(const FunctionDecl &FD) {

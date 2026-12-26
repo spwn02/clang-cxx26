@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "BoolPointerImplicitConversionCheck.h"
+#include "../utils/Matchers.h"
 
 using namespace clang::ast_matchers;
 
@@ -19,13 +20,17 @@ void BoolPointerImplicitConversionCheck::registerMatchers(MatchFinder *Finder) {
       traverse(
           TK_AsIs,
           ifStmt(
-              hasCondition(findAll(implicitCastExpr(
-                  unless(hasParent(unaryOperator(hasOperatorName("!")))),
-                  hasSourceExpression(expr(
-                      hasType(pointerType(pointee(booleanType()))),
-                      ignoringParenImpCasts(anyOf(declRefExpr().bind("expr"),
-                                                  memberExpr().bind("expr"))))),
-                  hasCastKind(CK_PointerToBoolean)))),
+              // The rest of an expanded case condition (C++29) is not part of
+              // the condition the statement holds.
+              matchers::hasConditionOrExpandedContinuation(
+                  findAll(implicitCastExpr(
+                      unless(hasParent(unaryOperator(hasOperatorName("!")))),
+                      hasSourceExpression(
+                          expr(hasType(pointerType(pointee(booleanType()))),
+                               ignoringParenImpCasts(
+                                   anyOf(declRefExpr().bind("expr"),
+                                         memberExpr().bind("expr"))))),
+                      hasCastKind(CK_PointerToBoolean)))),
               unless(isInTemplateInstantiation()))
               .bind("if")),
       this);

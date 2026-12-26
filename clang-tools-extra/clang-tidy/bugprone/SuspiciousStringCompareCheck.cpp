@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SuspiciousStringCompareCheck.h"
+#include "../utils/Matchers.h"
 #include "../utils/OptionsUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
@@ -108,7 +109,8 @@ void SuspiciousStringCompareCheck::registerMatchers(MatchFinder *Finder) {
     //     'if (strcmp())'  ->  'if (strcmp() != 0)'
     Finder->addMatcher(
         stmt(anyOf(mapAnyOf(ifStmt, whileStmt, doStmt, forStmt)
-                       .with(hasCondition(StringCompareCallExpr)),
+                       .with(matchers::hasConditionOrExpandedContinuation(
+                           StringCompareCallExpr)),
                    binaryOperator(hasAnyOperatorName("&&", "||"),
                                   hasEitherOperand(StringCompareCallExpr))))
             .bind("missing-comparison"),

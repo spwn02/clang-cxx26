@@ -97,11 +97,15 @@ void SizeofExpressionCheck::registerMatchers(MatchFinder *Finder) {
   // Some of the checks should not match in template code to avoid false
   // positives if sizeof is applied on template argument.
 
+  // The rest of an expanded case condition (C++29) is not part of the condition
+  // the loop holds.
   auto LoopCondExpr =
       [](const ast_matchers::internal::Matcher<Stmt> &InnerMatcher) {
-        return stmt(anyOf(forStmt(hasCondition(InnerMatcher)),
-                          whileStmt(hasCondition(InnerMatcher)),
-                          doStmt(hasCondition(InnerMatcher))));
+        return stmt(anyOf(
+            forStmt(matchers::hasConditionOrExpandedContinuation(InnerMatcher)),
+            whileStmt(
+                matchers::hasConditionOrExpandedContinuation(InnerMatcher)),
+            doStmt(hasCondition(InnerMatcher))));
       };
 
   const auto IntegerExpr = ignoringParenImpCasts(integerLiteral());
