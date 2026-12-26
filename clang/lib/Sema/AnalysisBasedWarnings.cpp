@@ -3000,6 +3000,44 @@ static bool hasCaseConditionToExpand(const Stmt *S) {
   return llvm::any_of(S->children(), hasCaseConditionToExpand);
 }
 
+/// Whether \p Function is the call operator of a lambda that the expansion of a
+/// case condition (or of a match) built for one of its candidates, from a
+/// lambda that was parsed in the handler and that IssueWarnings did not analyze
+/// as it was parsed (hasCaseConditionToExpand): this is the only analysis of
+/// the code of that candidate.
+///
+/// Such a lambda is a template instantiation of the one that was parsed, but it
+/// is not an instantiation of a template: the function that holds it does not
+/// depend on template arguments, and what the analysis of unreachable code
+/// leaves to a template (that another instantiation can change the control
+/// flow) does not apply. The control flow of each candidate is what the
+/// expansion made it, and the code that is unreachable in it is reported for
+/// that candidate, as it is for the statements of the handler.
+static bool isCandidateOfSkippedLambda(Sema &S, const FunctionDecl *Function) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  if (!Method || !Method->getParent()->isLambda() ||
+      !Method->isTemplateInstantiation())
+    return false;
+  // The expansion transforms the lambda: it is being built for the candidate
+  // (and by no instantiation of a template, whose context is in the stack too).
+  if (S.CodeSynthesisContexts.empty() ||
+      !llvm::all_of(S.CodeSynthesisContexts,
+                    [](const Sema::CodeSynthesisContext &Context) {
+                      return Context.Kind ==
+                                 Sema::CodeSynthesisContext::
+                                     PatternMatchingExpansion ||
+                             Context.Kind ==
+                                 Sema::CodeSynthesisContext::
+                                     LambdaExpressionSubstitution;
+                    }))
+    return false;
+  // The expansion starts from the lambda as it was parsed (the statements of it
+  // that were expanded where they are written go back to the form that the
+  // transformation starts from), which is the form IssueWarnings saw.
+  const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern();
+  return Pattern && hasCaseConditionToExpand(Pattern->getBody());
+}
+
 void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     sema::AnalysisBasedWarnings::Policy P, sema::FunctionScopeInfo *fscope,
     const Decl *D, QualType BlockType) {
@@ -3114,7 +3152,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     // is unreachable for all instantiations.
     bool isTemplateInstantiation = false;
     if (const FunctionDecl *Function = dyn_cast<FunctionDecl>(D))
-      isTemplateInstantiation = Function->isTemplateInstantiation();
+      isTemplateInstantiation = Function->isTemplateInstantiation() &&
+                                !isCandidateOfSkippedLambda(S, Function);
     if (!isTemplateInstantiation)
       CheckUnreachable(S, AC);
   }

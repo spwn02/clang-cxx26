@@ -35,7 +35,7 @@ int lambda_with_a_loop_in_the_handler(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [=]() {
       P q{1, 4};
-      for (int j = 0; case [1, int w] or [int w, 1] = q; ++j)
+      for (int j = 0; case [1, int w] or [int w, 1] = q; ++j) // expected-warning 4 {{loop will run at most once (loop increment never executed)}}
         return w + j + v;
       return 0;
     };
@@ -126,13 +126,17 @@ int lambda_with_unreachable_increment(P p) {
   return l() + p.a;
 }
 
-// The lambdas that the enclosing condition builds are instantiations: dead code
-// is not reported in them, as it is not in a template instantiation.
+// The lambdas that the enclosing condition builds are the code of its
+// candidates, and the only analysis of a lambda that holds a condition of its
+// own: dead code is reported in them as it is in the handler, once for every
+// candidate of the enclosing condition and of the condition in the lambda (the
+// two and the two of a lambda that is written for each, see
+// cxx29-case-condition-lambda-unreachable.cpp).
 int lambda_in_a_handler_with_unreachable_increment(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = []() {
       P q{1, 4};
-      for (int k = 0; case [1, int w] or [int w, 1] = q; ++k)
+      for (int k = 0; case [1, int w] or [int w, 1] = q; ++k) // expected-warning 4 {{loop will run at most once (loop increment never executed)}}
         return w;
       return 0;
     };

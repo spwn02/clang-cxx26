@@ -3240,9 +3240,9 @@ static bool forEachCaseConditionInstantiation(
     llvm::function_ref<void(const MatchTestInstantiation &)> Visit) {
   if (!Condition)
     return false;
-  Condition = Condition->IgnoreParens();
-  if (auto *Constant = dyn_cast<ConstantExpr>(Condition))
-    Condition = Constant->getSubExpr()->IgnoreParens();
+  // The condition is wrapped as the statement needs it (in a constant, in the
+  // cleanups of its temporaries): the chain is what is inside.
+  Condition = MatchTestExpr::getConditionSubExpr(Condition);
 
   if (auto *And = dyn_cast<BinaryOperator>(Condition);
       And && And->getOpcode() == BO_LAnd)
@@ -3273,9 +3273,20 @@ std::pair<CFGBlock *, CFGBlock *> CFGBuilder::VisitCaseConditionChain(
     CFGBlock *FalseBlock, const MatchTestSuccessBlocks &SuccessBlocks,
     bool SelectConstexprInstantiation) {
   Condition = Condition->IgnoreParens();
-  if (auto *Constant = dyn_cast<ConstantExpr>(Condition)) {
-    SelectConstexprInstantiation |= tryEvaluateBool(Constant).isTrue();
-    Condition = Constant->getSubExpr()->IgnoreParens();
+  // The condition is wrapped as the statement needs it (in a constant, in the
+  // cleanups of its temporaries): the chain is what is inside. A term of the
+  // chain that is not a case condition keeps its own cleanups.
+  while (true) {
+    if (auto *Constant = dyn_cast<ConstantExpr>(Condition)) {
+      SelectConstexprInstantiation |= tryEvaluateBool(Constant).isTrue();
+      Condition = Constant->getSubExpr()->IgnoreParens();
+    } else if (auto *Cleanups = dyn_cast<ExprWithCleanups>(Condition);
+               Cleanups &&
+               MatchTestExpr::containsCaseCondition(Cleanups->getSubExpr())) {
+      Condition = Cleanups->getSubExpr()->IgnoreParens();
+    } else {
+      break;
+    }
   }
 
   if (auto *And = dyn_cast<BinaryOperator>(Condition);
