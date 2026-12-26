@@ -18166,7 +18166,7 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       }
       NewCallOperator->setContracts(getSema().BuildContractSpecifierDecl(
           NewContracts, NewCallOperator, OldCSD->getLocation(),
-          ContractsInvalid));
+          ContractsInvalid || OldCSD->isInvalidDecl()));
       if (!NewCallOperator->isDependentContext())
         getSema().CheckFunctionContracts(NewCallOperator,
                                          /*IsDefinition=*/false,
@@ -18185,6 +18185,9 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
 
     getSema().popCodeSynthesisContext();
   }
+      // A specifier that did not parse (it may have no contract left, and it
+      // was diagnosed) is as invalid in the substitution as it was: the lambda
+      // is still made, as it is for a body that did not parse.
 
   // ActOnLambda* will pop the function scope for us.
   FuncScopeCleanup.disable();

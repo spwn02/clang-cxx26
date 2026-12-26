@@ -1079,12 +1079,18 @@ void ASTStmtWriter::VisitDeclRefExpr(DeclRefExpr *E) {
   CurrentPackingBits.addBit(E->isConstified());
   CurrentPackingBits.addBit(E->isInContractContext());
 
+  DeclarationName::NameKind nk = (E->getDecl()->getDeclName().getNameKind());
+  // The kind of the name is written when the name is not an identifier: the
+  // reader cannot ask the declaration, which may not be read yet (a lambda's
+  // call operator named in the contract specifier of the function that holds
+  // the lambda, which is read with the function, while the call operator is
+  // being read for the closure type that is declared in the function).
+  CurrentPackingBits.addBit(nk != DeclarationName::Identifier);
+
   if (E->hasTemplateKWAndArgsInfo()) {
     unsigned NumTemplateArgs = E->getNumTemplateArgs();
     Record.push_back(NumTemplateArgs);
   }
-
-  DeclarationName::NameKind nk = (E->getDecl()->getDeclName().getNameKind());
 
   // EXPR_DECL_REF's abbreviation packs HadMultipleCandidates,
   // RefersToEnclosingVariableOrCapture, and NonOdrUseReason into a fixed
@@ -1121,7 +1127,9 @@ void ASTStmtWriter::VisitDeclRefExpr(DeclRefExpr *E) {
 
   Record.AddDeclRef(E->getDecl());
   Record.AddSourceLocation(E->getLocation());
-  Record.AddDeclarationNameLoc(E->DNLoc, E->getDecl()->getDeclName());
+  if (nk != DeclarationName::Identifier)
+    Record.push_back(static_cast<unsigned>(nk));
+  Record.AddDeclarationNameLoc(E->DNLoc, nk);
   Code = serialization::EXPR_DECL_REF;
 }
 
@@ -1411,12 +1419,18 @@ void ASTStmtWriter::VisitMemberExpr(MemberExpr *E) {
   CurrentPackingBits.addBit(HasQualifier);
   CurrentPackingBits.addBit(HasFoundDecl);
   CurrentPackingBits.addBit(HasTemplateInfo);
+  // As for a DeclRefExpr, the kind of the name is written when the name is not
+  // an identifier, as the member may not be read yet.
+  DeclarationName::NameKind MemberNameKind =
+      E->getMemberDecl()->getDeclName().getNameKind();
+  CurrentPackingBits.addBit(MemberNameKind != DeclarationName::Identifier);
   Record.push_back(NumTemplateArgs);
 
   Record.AddStmt(E->getBase());
   Record.AddDeclRef(E->getMemberDecl());
-  Record.AddDeclarationNameLoc(E->MemberDNLoc,
-                               E->getMemberDecl()->getDeclName());
+  if (MemberNameKind != DeclarationName::Identifier)
+    Record.push_back(static_cast<unsigned>(MemberNameKind));
+  Record.AddDeclarationNameLoc(E->MemberDNLoc, MemberNameKind);
   Record.AddSourceLocation(E->getMemberLoc());
   CurrentPackingBits.addBit(E->isArrow());
   CurrentPackingBits.addBit(E->hadMultipleCandidates());

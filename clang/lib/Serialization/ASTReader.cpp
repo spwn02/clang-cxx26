@@ -10115,7 +10115,12 @@ ASTReader::getGlobalSelectorID(ModuleFile &M, unsigned LocalID) const {
 
 DeclarationNameLoc
 ASTRecordReader::readDeclarationNameLoc(DeclarationName Name) {
-  switch (Name.getNameKind()) {
+  return readDeclarationNameLocOfKind(Name.getNameKind());
+}
+
+DeclarationNameLoc ASTRecordReader::readDeclarationNameLocOfKind(
+    DeclarationName::NameKind Kind) {
+  switch (Kind) {
   case DeclarationName::CXXConstructorName:
   case DeclarationName::CXXDestructorName:
   case DeclarationName::CXXConversionFunctionName:

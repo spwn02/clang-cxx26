@@ -234,6 +234,11 @@ public:
   /// Read a declaration name, advancing Idx.
   // DeclarationName readDeclarationName(); (inherited)
   DeclarationNameLoc readDeclarationNameLoc(DeclarationName Name);
+  /// Read the location information of a name of the given kind, for a reader
+  /// that cannot ask the entity that is named (it can still be read: see
+  /// ASTStmtWriter::VisitDeclRefExpr).
+  DeclarationNameLoc
+  readDeclarationNameLocOfKind(DeclarationName::NameKind Kind);
   DeclarationNameInfo readDeclarationNameInfo();
 
   void readQualifierInfo(QualifierInfo &Info);

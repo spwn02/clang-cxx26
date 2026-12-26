@@ -278,6 +278,8 @@ public:
 
   void AddDeclarationNameLoc(const DeclarationNameLoc &DNLoc,
                              DeclarationName Name);
+  void AddDeclarationNameLoc(const DeclarationNameLoc &DNLoc,
+                             DeclarationName::NameKind Kind);
   void AddDeclarationNameInfo(const DeclarationNameInfo &NameInfo);
 
   void AddQualifierInfo(const QualifierInfo &Info);

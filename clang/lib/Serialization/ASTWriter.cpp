@@ -7126,7 +7126,12 @@ unsigned ASTWriter::getAnonymousDeclarationNumber(const NamedDecl *D) {
 
 void ASTRecordWriter::AddDeclarationNameLoc(const DeclarationNameLoc &DNLoc,
                                             DeclarationName Name) {
-  switch (Name.getNameKind()) {
+  AddDeclarationNameLoc(DNLoc, Name.getNameKind());
+}
+
+void ASTRecordWriter::AddDeclarationNameLoc(const DeclarationNameLoc &DNLoc,
+                                            DeclarationName::NameKind Kind) {
+  switch (Kind) {
   case DeclarationName::CXXConstructorName:
   case DeclarationName::CXXDestructorName:
   case DeclarationName::CXXConversionFunctionName:

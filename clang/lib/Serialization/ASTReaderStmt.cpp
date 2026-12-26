@@ -954,6 +954,7 @@ void ASTStmtReader::VisitDeclRefExpr(DeclRefExpr *E) {
       CurrentUnpackingBits->getNextBit();
   E->DeclRefExprBits.IsConstified = CurrentUnpackingBits->getNextBit();
   E->DeclRefExprBits.IsInContractContext = CurrentUnpackingBits->getNextBit();
+  bool HasNameKind = CurrentUnpackingBits->getNextBit();
   E->DeclRefExprBits.CapturedByCopyInLambdaWithExplicitObjectParameter = false;
   unsigned NumTemplateArgs = 0;
   if (E->hasTemplateKWAndArgsInfo())
@@ -973,7 +974,12 @@ void ASTStmtReader::VisitDeclRefExpr(DeclRefExpr *E) {
 
   E->D = readDeclAs<ValueDecl>();
   E->setLocation(readSourceLocation());
-  E->DNLoc = Record.readDeclarationNameLoc(E->getDecl()->getDeclName());
+  // The declaration may still be being read, and have no name yet: the kind of
+  // the name is in the record (see ASTStmtWriter::VisitDeclRefExpr).
+  DeclarationName::NameKind NameKind =
+      HasNameKind ? static_cast<DeclarationName::NameKind>(Record.readInt())
+                  : DeclarationName::Identifier;
+  E->DNLoc = Record.readDeclarationNameLocOfKind(NameKind);
 }
 
 void ASTStmtReader::VisitIntegerLiteral(IntegerLiteral *E) {
@@ -1410,11 +1416,15 @@ void ASTStmtReader::VisitMemberExpr(MemberExpr *E) {
   bool HasQualifier = CurrentUnpackingBits->getNextBit();
   bool HasFoundDecl = CurrentUnpackingBits->getNextBit();
   bool HasTemplateInfo = CurrentUnpackingBits->getNextBit();
+  bool HasNameKind = CurrentUnpackingBits->getNextBit();
   unsigned NumTemplateArgs = Record.readInt();
 
   E->Base = Record.readSubExpr();
   E->MemberDecl = Record.readDeclAs<ValueDecl>();
-  E->MemberDNLoc = Record.readDeclarationNameLoc(E->MemberDecl->getDeclName());
+  DeclarationName::NameKind NameKind =
+      HasNameKind ? static_cast<DeclarationName::NameKind>(Record.readInt())
+                  : DeclarationName::Identifier;
+  E->MemberDNLoc = Record.readDeclarationNameLocOfKind(NameKind);
   E->MemberLoc = Record.readSourceLocation();
   E->MemberExprBits.IsArrow = CurrentUnpackingBits->getNextBit();
   E->MemberExprBits.HasQualifier = HasQualifier;

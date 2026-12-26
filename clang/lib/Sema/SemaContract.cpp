@@ -1063,7 +1063,8 @@ Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
     Rebuilder.transformedLocalDecl(RND, NewRND);
   }
   SmallVector<ContractStmt *> NewContracts;
-  bool IsInvalid = false;
+  // A specifier that did not parse may have no contract left.
+  bool IsInvalid = First->getContracts()->isInvalidDecl();
   for (auto *CS : First->contracts()) {
     StmtResult NewStmt = Rebuilder.TransformContractStmt(CS);
     if (NewStmt.isInvalid())
