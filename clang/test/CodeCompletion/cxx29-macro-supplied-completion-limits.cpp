@@ -54,4 +54,4 @@ void test() {
 // DISPLAY-NOT: Z
 // COUNT-COUNT-128: remark: macro completion kind=0 label=hx_{{[0-9][0-9][0-9]}} insert=insert detail= documentation=
 // COUNT-NOT: remark: macro completion kind=0 label=hx_
-// COUNT: remark: macro completion kind=255 label= insert= detail= documentation=
+// COUNT: remark: macro completion kind=255 label= insert= detail= documentation= snippet=0

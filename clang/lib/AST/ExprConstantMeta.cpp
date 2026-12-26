@@ -1210,7 +1210,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 8, 9, macro_located_note },
   { Metafunction::MFRK_bool, 3, 4, macro_token_role },
   { Metafunction::MFRK_bool, 1, 1, is_completion },
-  { Metafunction::MFRK_bool, 10, 10, macro_complete },
+  { Metafunction::MFRK_bool, 11, 11, macro_complete },
   { Metafunction::MFRK_bool, 1, 1, macro_recover },
   { Metafunction::MFRK_bool, 0, 0, lambda_may_capture },
   { Metafunction::MFRK_bool, 3, 4, macro_refers_to },
@@ -3301,6 +3301,78 @@ static void diagnoseMacroCompletionLimit(DiagFn Diagnoser, SourceLocation Loc) {
      << 0u;
 }
 
+/// Whether Text is a snippet a macro may supply as a completion's insert text
+/// (clangd's snippetToPlainText reads the same grammar): text, where \$, \}
+/// and \\ are escapes and any other backslash is itself; tab stops $N and
+/// ${N}; placeholders ${N:snippet}; choices ${N|a,b|}, whose options also
+/// escape \, and \|. N is decimal digits; there are no variables. A '{' is
+/// text, and so is a '}' outside a placeholder.
+static bool isValidMacroSnippet(StringRef Text) {
+  auto IsDigit = [](char C) { return C >= '0' && C <= '9'; };
+  unsigned OpenPlaceholders = 0;
+  size_t I = 0;
+  while (I < Text.size()) {
+    char C = Text[I];
+    if (C == '\\') {
+      const bool Escape =
+          I + 1 < Text.size() && StringRef("$}\\").contains(Text[I + 1]);
+      I += Escape ? 2 : 1;
+      continue;
+    }
+    if (C == '}' && OpenPlaceholders) {
+      --OpenPlaceholders;
+      ++I;
+      continue;
+    }
+    if (C != '$') {
+      ++I;
+      continue;
+    }
+    ++I;
+    const bool Braced = I < Text.size() && Text[I] == '{';
+    if (Braced)
+      ++I;
+    const size_t Digits = I;
+    while (I < Text.size() && IsDigit(Text[I]))
+      ++I;
+    if (I == Digits)
+      return false;
+    if (!Braced)
+      continue;
+    if (I == Text.size())
+      return false;
+    if (Text[I] == '}') {
+      ++I;
+      continue;
+    }
+    if (Text[I] == ':') {
+      ++OpenPlaceholders;
+      ++I;
+      continue;
+    }
+    if (Text[I] != '|')
+      return false;
+    // The options of a choice, up to its closing "|}".
+    for (++I;;) {
+      if (I == Text.size())
+        return false;
+      if (Text[I] == '\\' && I + 1 < Text.size() &&
+          StringRef("$}\\,|").contains(Text[I + 1])) {
+        I += 2;
+        continue;
+      }
+      if (Text[I] == '|') {
+        if (I + 1 == Text.size() || Text[I + 1] != '}')
+          return false;
+        I += 2;
+        break;
+      }
+      ++I;
+    }
+  }
+  return OpenPlaceholders == 0;
+}
+
 static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
                            EvalFn Evaluator, DiagFn Diagnoser,
                            bool AllowInjection, QualType ResultTy,
@@ -3348,6 +3420,13 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
     diagnoseMacroCompletionLimit(Diagnoser, Tok->getLocation());
     return SetAndSucceed(Result, makeBool(C, false));
   }
+  APValue SnippetValue;
+  if (!Evaluator(SnippetValue, Args[10], true) || !SnippetValue.isInt())
+    return true;
+  const bool Snippet = SnippetValue.getInt().getBoolValue();
+  // An insert text marked as a snippet that is not one drops the candidate.
+  if (Snippet && !isValidMacroSnippet(Insert))
+    return SetAndSucceed(Result, makeBool(C, false));
   if (!ReadString(6, "macro completion detail argument is not a constant string",
                   Detail, 1024, DetailExceeded))
     return true;
@@ -3365,7 +3444,8 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
   PartialDiagnostic &PD =
       Diagnoser(Tok->getLocation(), diag::remark_macro_completion);
   PD << static_cast<unsigned>(Kind) << StringRef(Label) << StringRef(Insert)
-     << StringRef(Detail) << StringRef(Documentation) << 0u;
+     << StringRef(Detail) << StringRef(Documentation)
+     << static_cast<unsigned>(Snippet);
   if (Truncated)
     diagnoseMacroCompletionLimit(Diagnoser, Tok->getLocation());
   return SetAndSucceed(Result, makeBool(C, true));

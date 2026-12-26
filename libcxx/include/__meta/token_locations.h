@@ -125,18 +125,26 @@ consteval bool __lambda_may_capture() {
 // are macro-authored and bounded: 128 per expansion, 512 per request, 64 KiB
 // total text, 256-byte labels, 4096-byte insertions, 1024-byte details and
 // 4096-byte documentation.
+//
+// With __snippet, __insert_text is a snippet: text with tab stops $1 or ${1},
+// placeholders ${1:text} (which nest) and choices ${1|a,b|}, where \$, \} and
+// \\ (in a choice also \, and \|) escape a character; there are no variables.
+// clangd sends it as a snippet to an editor that supports snippets and as
+// plain text (a placeholder's text, a choice's first option) to the others. A
+// snippet that does not parse records nothing and returns false.
 consteval bool __complete(
     token __where,
     string_view __label,
     string_view __insert_text,
     __completion_kind __kind    = __completion_kind::text,
     string_view __detail        = {},
-    string_view __documentation = {}) {
+    string_view __documentation = {},
+    bool __snippet              = false) {
   return __metafunction(
       __detail::__metafn_macro_complete, __where, __label.size(),
       __label.data(), __insert_text.size(), __insert_text.data(), __kind,
       __detail.size(), __detail.data(), __documentation.size(),
-      __documentation.data());
+      __documentation.data(), __snippet);
 }
 
 // Records __expansion as the invocation's recovery expansion; a later call
