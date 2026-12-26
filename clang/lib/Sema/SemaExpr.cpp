@@ -22301,8 +22301,11 @@ bool Sema::tryCaptureVariable(
   // one, and when the do-expression is in a default member initializer the
   // odr-use is marked from the implicit default constructor, at which point
   // CurContext no longer matches and this would be reported as a reference to
-  // a local variable of an enclosing function.
-  if (isDoExprBodyContext(VarDC))
+  // a local variable of an enclosing function. A lambda in the body is another
+  // matter: there is a function scope between the use and the declaration,
+  // and it captures the variable as it does one of a function.
+  if (isDoExprBodyContext(VarDC) &&
+      (VarDC->Equals(CurContext) || !VarDC->Encloses(CurContext)))
     return true;
 
   // tryCaptureVariable is called every time a DeclRef is formed,
@@ -23957,6 +23960,12 @@ public:
   typedef UsedDeclVisitor<EvaluatedExprMarker> Inherited;
   bool SkipLocalVariables;
   ArrayRef<const Expr *> StopAt;
+  /// The variables that a match expression being visited declares (the
+  /// variable holding the subject, the variables of the patterns, of the
+  /// init-statement and of the guards). Like those of a do-expression body,
+  /// they belong to the expression, not to a scope that the caller is not
+  /// entering, so they are not skipped as local variables.
+  llvm::SmallPtrSet<const VarDecl *, 16> DeclaredByVisitedExpr;
 
   EvaluatedExprMarker(Sema &S, bool SkipLocalVariables,
                       ArrayRef<const Expr *> StopAt)
@@ -23972,6 +23981,111 @@ public:
     Inherited::Visit(E);
   }
 
+  void visitStmt(Stmt *S) {
+    if (!S)
+      return;
+    if (auto *E = dyn_cast<Expr>(S))
+      Visit(E);
+    else
+      Inherited::Visit(S);
+  }
+
+  // The semantics of a match expression are not in its children: the patterns
+  // and the guards of the cases, the handlers and the variables are what the
+  // expression evaluates (see visitMatchPatternEvaluation, which is also what
+  // the analyses of the expression walk). Without this nothing in a match is
+  // marked when the expression is a default argument or a default member
+  // initializer, which is parsed as not (yet) evaluated and marked where it is
+  // used, and the pattern variables that CodeGen reaches are not used.
+  void declareVariable(const Decl *D) {
+    if (const auto *VD = dyn_cast_or_null<VarDecl>(D))
+      DeclaredByVisitedExpr.insert(VD);
+  }
+
+  void declareVariables(const Stmt *S) {
+    if (const auto *DS = dyn_cast_or_null<DeclStmt>(S))
+      for (const Decl *D : DS->decls())
+        declareVariable(D);
+  }
+
+  void visitMatchSubject(const VarDecl *HoldingVar, Expr *Subject) {
+    declareVariable(HoldingVar);
+    if (HoldingVar && HoldingVar->getInit())
+      visitStmt(const_cast<Expr *>(HoldingVar->getInit()));
+    else
+      visitStmt(Subject);
+  }
+
+  void visitMatchPattern(const MatchPattern *Pattern,
+                         const MatchPatternInstantiation *Instantiation) {
+    // The binding of an or-pattern is what the code after the pattern names.
+    auto DeclareBindings = [&](const MatchPattern *P, auto &Recurse) -> void {
+      if (const auto *Or = dyn_cast<OrPattern>(P))
+        for (const VarDecl *Binding : Or->bindings())
+          declareVariable(Binding);
+      for (const MatchPattern *Child : P->children())
+        Recurse(Child, Recurse);
+    };
+    if (Pattern)
+      DeclareBindings(Pattern, DeclareBindings);
+    // The declarations come first: the references in an expression of the
+    // pattern, or in the handler, may be to a variable that it declares.
+    visitMatchPatternEvaluation(
+        Pattern, Instantiation, [&](const Decl *D) { declareVariable(D); },
+        [&](const Stmt *Statement) {
+          visitStmt(const_cast<Stmt *>(Statement));
+        });
+  }
+
+  void visitMatchGuard(const MatchGuard &Guard) {
+    declareVariables(Guard.Init);
+    visitStmt(Guard.Init);
+    declareVariable(Guard.ConditionVariable);
+    if (Guard.ConditionVariable && Guard.ConditionVariable->getInit())
+      visitStmt(Guard.ConditionVariable->getInit());
+    visitStmt(Guard.Condition);
+  }
+
+  void VisitMatchTestExpr(MatchTestExpr *E) {
+    visitMatchSubject(E->getHoldingVar(), E->getSubject());
+    visitMatchPattern(E->getPattern(), E->getPatternInstantiation());
+    visitMatchGuard(E->getGuard());
+    for (const MatchTestInstantiation &Instantiation : E->getInstantiations()) {
+      visitMatchPattern(Instantiation.Pattern,
+                        Instantiation.PatternInstantiation);
+      visitMatchGuard(Instantiation.Guard);
+      visitStmt(Instantiation.Condition);
+      visitStmt(Instantiation.Handler);
+      visitStmt(Instantiation.Increment);
+    }
+  }
+
+  void VisitMatchSelectExpr(MatchSelectExpr *E) {
+    declareVariables(E->getInitStmt());
+    visitStmt(E->getInitStmt());
+    visitMatchSubject(E->getHoldingVar(), E->getSubject());
+    for (Stmt *Statement : E->getPreamble()) {
+      declareVariables(Statement);
+      visitStmt(Statement);
+    }
+    // The semantic cases are what is evaluated; a case that was not checked
+    // into them (it is not when the expression is dependent) is the written
+    // one.
+    if (!E->getCaseInstantiations().empty()) {
+      for (const MatchCaseInstantiation &Case : E->getCaseInstantiations()) {
+        visitMatchPattern(Case.Pattern, Case.PatternInstantiation);
+        visitMatchGuard(Case.Guard);
+        visitStmt(Case.Handler);
+      }
+    } else {
+      for (const MatchCase &Case : E->getCases()) {
+        visitMatchPattern(Case.Pattern, Case.PatternInstantiation);
+        visitMatchGuard(Case.Guard);
+        visitStmt(Case.Handler);
+      }
+    }
+  }
+
   void VisitConstantExpr(ConstantExpr *E) {
     // Don't mark declarations within a ConstantExpression, as this expression
     // will be evaluated and folded to a value.
@@ -23983,10 +24097,13 @@ public:
     // local variables because they belong to a scope it is not entering, but
     // a do-expression body is part of the expression being visited, so
     // nothing else will ever mark its declarations used and CodeGen asserts
-    // when it reaches one that was not.
+    // when it reaches one that was not. The variables of a match expression
+    // are the same: the expression declares them.
     if (SkipLocalVariables) {
       if (VarDecl *VD = dyn_cast<VarDecl>(E->getDecl()))
-        if (VD->hasLocalStorage() && !isDoExprBodyContext(VD->getDeclContext()))
+        if (VD->hasLocalStorage() &&
+            !isDoExprBodyContext(VD->getDeclContext()) &&
+            !DeclaredByVisitedExpr.contains(VD))
           return;
     }
 

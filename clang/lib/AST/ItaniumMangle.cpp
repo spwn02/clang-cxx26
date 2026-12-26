@@ -701,6 +701,17 @@ ItaniumMangleContextImpl::getEffectiveDeclContext(const Decl *D) {
     return getEffectiveDeclContext(cast<Decl>(DC));
   }
 
+  // The function that holds the body of a do-expression, or of a match
+  // expression, that is not in a function is not a named entity either, and
+  // each of them has the same name: the closure type of a lambda in such a body
+  // belongs to what the body is in (the namespace, the class, the variable
+  // template), as that of a lambda in the initializer of a variable does, or
+  // two lambdas in two bodies would have the same name.
+  if (isDoExprBodyContext(DC))
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(D))
+      if (RD->isLambda())
+        return getEffectiveDeclContext(cast<Decl>(DC));
+
   if (const auto *VD = dyn_cast<VarDecl>(D))
     if (VD->isExternC())
       return getASTContext().getTranslationUnitDecl();

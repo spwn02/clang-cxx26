@@ -23,7 +23,9 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Initialization.h"
+#include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
 
@@ -375,8 +377,29 @@ Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
   // A function body, a lambda body, the body of a do-expression (the context
   // of its own, hidden or not) already holds the variables. So does the body
   // of a requires-expression, a block or an expansion statement that is in one.
-  if (S.CurContext->isFunctionOrMethod() ||
-      isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true)))
+  //
+  // A default argument is another matter: the variables that it declares would
+  // be variables of the function that it is parsed or instantiated in, and it
+  // is the caller that evaluates the default argument. A lambda in it would
+  // have to capture them. It is parsed in the function that a lambda is in,
+  // when it is the default argument of a parameter of the lambda: the scope of
+  // the lambda is the current function scope, before the parameter list and
+  // before the call operator that is not the context yet. It is instantiated in
+  // the function that it is the default argument of. The lambda scope of a
+  // generic lambda that is instantiated has no parameter list to be before
+  // either (see RebuildLambdaScopeInfo), but its body is a function body: the
+  // call operator is the context.
+  auto *LSI = dyn_cast_or_null<sema::LambdaScopeInfo>(S.getCurFunction());
+  bool InDefaultArgument =
+      LSI && !LSI->AfterParameterList &&
+      !(LSI->CallOperator && LSI->CallOperator->Encloses(S.CurContext));
+  if (auto *Param = dyn_cast_or_null<ParmVarDecl>(
+          S.currentEvaluationContext().ManglingContextDecl))
+    InDefaultArgument |= Param->hasUninstantiatedDefaultArg() &&
+                         S.CurContext == Param->getDeclContext();
+  if (!InDefaultArgument &&
+      (S.CurContext->isFunctionOrMethod() ||
+       isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true))))
     return;
   S.CurContext = buildHiddenBodyContext(S, MatchLoc);
 }
@@ -540,6 +563,13 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
                              unsigned TemplateDepth) {
   assert(!DoExprStack.empty() && "BuildDoExpr without ActOnStartDoExpr");
   DoExprStackEntry Entry = DoExprStack.pop_back_val();
+  // Where the body has a function context of its own (it is not in a function
+  // body) no function body is finished after it: its jumps are checked here,
+  // as those of the body of a block are.
+  if ((Entry.PushedSyntheticFunctionScope || Entry.SavedContext) &&
+      getCurFunction()->NeedsScopeChecking() && !PP.isCodeCompletionEnabled() &&
+      isa_and_nonnull<CompoundStmt>(Body))
+    DiagnoseInvalidJumps(Body);
   if (Entry.PushedSyntheticFunctionScope)
     PopFunctionScopeInfo();
   if (Entry.SavedContext)

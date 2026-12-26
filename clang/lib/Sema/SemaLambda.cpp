@@ -83,6 +83,15 @@ static bool isInExpansionStmt(DeclContext *DC) {
   return false;
 }
 
+/// Whether the lambda that is being parsed was made dependent in a context that
+/// is not (see ActOnLambdaExpressionAfterIntroducer: a lambda in the scope of
+/// a pack that a pattern declares): like a generic lambda it is capture-ready
+/// itself.
+static bool isDependentLambdaInNonDependentContext(Sema &S) {
+  const sema::LambdaScopeInfo *LSI = S.getCurLambda();
+  return LSI && LSI->Lambda && LSI->Lambda->isDependentLambda();
+}
+
 static inline UnsignedOrNone getStackIndexOfNearestEnclosingCaptureReadyLambda(
     ArrayRef<const clang::sema::FunctionScopeInfo *> FunctionScopes,
     ValueDecl *VarToCapture) {
@@ -146,7 +155,17 @@ static inline UnsignedOrNone getStackIndexOfNearestEnclosingCaptureReadyLambda(
     EnclosingDC = ignoreExpansionStmts(
             getLambdaAwareParentOfDeclContext(EnclosingDC));
 
-    assert(CurScopeIndex);
+    // The lambda is the outermost function scope when it is in the hidden
+    // function context of a match, which has no function scope of its own (a
+    // do-expression pushes one): the context that it is in is not a
+    // dependent one, and the lambda is capture-ready.
+    if (!CurScopeIndex) {
+      assert(isDoExprBodyContext(EnclosingDC) &&
+             "a lambda with no enclosing function scope is in a hidden "
+             "context");
+      return EnclosingDC->isDependentContext() ? NoLambdaIsCaptureReady
+                                               : UnsignedOrNone(CurScopeIndex);
+    }
     --CurScopeIndex;
   } while (!EnclosingDC->isTranslationUnit() &&
            EnclosingDC->isDependentContext() &&
@@ -208,9 +227,13 @@ UnsignedOrNone clang::getStackIndexOfNearestEnclosingCaptureCapableLambda(
     return NoLambdaIsCaptureCapable;
 
   const unsigned IndexOfCaptureReadyLambda = *OptionalStackIndex;
+  // The variable of a hidden function context (see isDoExprBodyContext) is in a
+  // context that is not dependent, where a lambda is, in a variable template.
   assert(((IndexOfCaptureReadyLambda != (FunctionScopes.size() - 1)) ||
-          S.getCurGenericLambda() ||
-          isInExpansionStmt(S.CurContext)) &&
+          S.getCurGenericLambda() || isInExpansionStmt(S.CurContext) ||
+          isDependentLambdaInNonDependentContext(S) ||
+          (VarToCapture &&
+           isDoExprBodyContext(VarToCapture->getDeclContext()))) &&
          "The capture ready lambda for a potential capture can only be the "
          "current lambda if it is a generic lambda or inside an expansion statement");
 
@@ -297,6 +320,14 @@ Sema::createLambdaClosureType(SourceRange IntroducerRange, TypeSourceInfo *Info,
 
 std::tuple<MangleNumberingContext *, Decl *>
 Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
+  // The function that holds the body of a do-expression, or of a match
+  // expression, that is not in a function has no name of its own, and each of
+  // them is another function: what is numbered in the body (the closure types
+  // of lambdas, the static variables) is numbered, as it is mangled, in what the
+  // body is in, or two bodies would number alike.
+  while (isDoExprBodyContext(DC))
+    DC = DC->getParent();
+
   // Compute the context for allocating mangling numbers in the current
   // expression, if the ABI requires them.
   Decl *ManglingContextDecl = ExprEvalContexts.back().ManglingContextDecl;
@@ -1131,6 +1162,22 @@ void Sema::CompleteLambdaCallOperator(
   buildLambdaScopeReturnType(*this, LSI, Method, HasExplicitResultType);
 }
 
+/// Whether a pack that the pattern of a match arm or of a case condition
+/// declares is in scope at \p S, in the function that it is in. In a function
+/// that is not a template that is the only way a pack is in scope (a
+/// declaration of a pack outside of a template is an error).
+static bool isInScopeOfUnexpandedPattern(Scope *S) {
+  for (; S; S = S->getParent()) {
+    for (Decl *D : S->decls())
+      if (auto *Value = dyn_cast<ValueDecl>(D);
+          Value && isa<VarDecl, BindingDecl>(Value) && Value->isParameterPack())
+        return true;
+    if (S->isFunctionScope())
+      break;
+  }
+  return false;
+}
+
 void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
                                                 Scope *CurrentScope) {
 
@@ -1177,6 +1224,16 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
         }))
       LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
   }
+
+  // A pack that a pattern declares in a function that is not a template (a
+  // match arm, a case condition) is not expanded until the arm is expanded: a
+  // lambda in the code that names it is built the way it is in a template, and
+  // is transformed with the code when the arm is expanded. A closure type that
+  // is not dependent could not have a pack as a capture.
+  if (LambdaDependencyKind == CXXRecordDecl::LDK_Unknown &&
+      !CurContext->isDependentContext() &&
+      isInScopeOfUnexpandedPattern(CurScope))
+    LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *Class = createLambdaClosureType(
       Intro.Range, /*Info=*/nullptr, LambdaDependencyKind, Intro.Default);

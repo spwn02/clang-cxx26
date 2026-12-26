@@ -3314,7 +3314,13 @@ ExprResult Parser::ParseDoExpression() {
   // the synthetic function context that makes those declarations local to the
   // do-expression.
   Actions.ActOnStartDoExpr(DoLoc, QualType());
-  ParseScope DoExprScope(this, Scope::DeclScope);
+  // A label is declared in the scope of the function it is in: where there is
+  // none (namespace scope, a default member initializer, a default argument),
+  // the body has one of its own, as the function context it has.
+  unsigned DoExprScopeFlags = Scope::DeclScope;
+  if (!getCurScope()->getFnParent())
+    DoExprScopeFlags |= Scope::FnScope;
+  ParseScope DoExprScope(this, DoExprScopeFlags);
 
   // Optional init-captures: `[ name = init, ... ]`. Each `name = init` becomes
   // a `decltype((init))` local declaration, registered in order so a later

@@ -1635,11 +1635,12 @@ private:
   };
   SmallVector<DoExprEmitInfo, 4> DoExprStack;
 
-  /// The variables entered into LocalDeclMap while emitting a do-expression,
-  /// one frame per do-expression currently being emitted (see EmitDoExpr).
+  /// The variables entered into LocalDeclMap while emitting a do-expression
+  /// or a default argument or initializer, one frame per such expression
+  /// currently being emitted (see EmitDoExpr, EmittedLocalsScope).
   ///
-  /// Unlike every other expression that can declare a variable, a
-  /// do-expression can appear in an expression tree that CodeGen emits more
+  /// Unlike every other expression that can declare a variable, these can
+  /// appear in an expression tree that CodeGen emits more
   /// than once in the same function: a default member initializer, or a
   /// default argument, is one AST shared by every use. The second emission
   /// needs its own storage, so the first emission's entries have to be taken
@@ -1882,6 +1883,29 @@ public:
     Address OldCXXDefaultInitExprThis;
   };
 
+  /// The scope of the emission of an expression that declares variables and
+  /// that is emitted more than once in a function: the variables it enters
+  /// into LocalDeclMap are taken back out when it ends, so that the next
+  /// emission of the same AST gets its own storage (see DoExprEmittedLocals).
+  /// A default member initializer or a default argument is one such
+  /// expression: it is one AST shared by every use.
+  class EmittedLocalsScope {
+  public:
+    explicit EmittedLocalsScope(CodeGenFunction &CGF) : CGF(CGF) {
+      CGF.DoExprEmittedLocals.emplace_back();
+    }
+    ~EmittedLocalsScope() {
+      for (const VarDecl *VD : CGF.DoExprEmittedLocals.back())
+        CGF.LocalDeclMap.erase(VD);
+      CGF.DoExprEmittedLocals.pop_back();
+    }
+    EmittedLocalsScope(const EmittedLocalsScope &) = delete;
+    EmittedLocalsScope &operator=(const EmittedLocalsScope &) = delete;
+
+  private:
+    CodeGenFunction &CGF;
+  };
+
   /// The scope of a CXXDefaultInitExpr. Within this scope, the value of 'this'
   /// is overridden to be the object under construction.
   class CXXDefaultInitExprScope {
@@ -1889,7 +1913,7 @@ public:
     CXXDefaultInitExprScope(CodeGenFunction &CGF, const CXXDefaultInitExpr *E)
         : CGF(CGF), OldCXXThisValue(CGF.CXXThisValue),
           OldCXXThisAlignment(CGF.CXXThisAlignment),
-          SourceLocScope(E, CGF.CurSourceLocExprScope) {
+          SourceLocScope(E, CGF.CurSourceLocExprScope), Locals(CGF) {
       CGF.CXXThisValue = CGF.CXXDefaultInitExprThis.getBasePointer();
       CGF.CXXThisAlignment = CGF.CXXDefaultInitExprThis.getAlignment();
     }
@@ -1903,11 +1927,15 @@ public:
     llvm::Value *OldCXXThisValue;
     CharUnits OldCXXThisAlignment;
     SourceLocExprScopeGuard SourceLocScope;
+    EmittedLocalsScope Locals;
   };
 
   struct CXXDefaultArgExprScope : SourceLocExprScopeGuard {
     CXXDefaultArgExprScope(CodeGenFunction &CGF, const CXXDefaultArgExpr *E)
-        : SourceLocExprScopeGuard(E, CGF.CurSourceLocExprScope) {}
+        : SourceLocExprScopeGuard(E, CGF.CurSourceLocExprScope), Locals(CGF) {}
+
+  private:
+    EmittedLocalsScope Locals;
   };
 
   /// The scope of an ArrayInitLoopExpr. Within this scope, the value of the
