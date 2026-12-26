@@ -3774,7 +3774,11 @@ ExprResult Parser::ParseRequiresExpression() {
           SourceLocation TypenameKWLoc = ConsumeToken();
 
           CXXScopeSpec SS;
-          if (Tok.is(tok::l_splice)) {
+          // A splice, or a type that is already annotated (one interpolated
+          // into the tokens of a macro) followed by '::', begins the scope.
+          if (Tok.is(tok::l_splice) ||
+              (Tok.is(tok::annot_typename) &&
+               NextToken().is(tok::coloncolon))) {
             if (ParseOptionalCXXScopeSpecifier(SS, nullptr, false,
                                                false, nullptr, true)) {
               TPA.Commit();
@@ -3801,6 +3805,7 @@ ExprResult Parser::ParseRequiresExpression() {
             IdentifierInfo *II = nullptr;
             TemplateIdAnnotation *TemplateId = nullptr;
             SpliceSpecifier *Splice = nullptr;
+            TypeSourceInfo *InterpolatedType = nullptr;
             if (Tok.is(tok::identifier)) {
               II = Tok.getIdentifierInfo();
               ConsumeToken();
@@ -3815,9 +3820,27 @@ ExprResult Parser::ParseRequiresExpression() {
                 break;
               ConsumeAnnotationToken();
 
-              QualType QT = cast<LocInfoType>(TR.get().get())->getType();
-              auto *RST = cast<ReflectionSpliceType>(QT);
-              Splice = RST->getSplice();
+              // The annotation is a splice-type-specifier written in the
+              // requirement (`typename [:r:]`), or a type that is already
+              // known, such as a type interpolated into the tokens of a macro
+              // (`typename \(type_of(v))`), which has no splice to build again.
+              TypeSourceInfo *TSI = nullptr;
+              QualType QT = Actions.GetTypeFromParser(TR.get(), &TSI);
+              if (QT.isNull())
+                break;
+              if (auto *RST = dyn_cast<ReflectionSpliceType>(QT))
+                Splice = RST->getSplice();
+              else
+                InterpolatedType =
+                    TSI ? TSI
+                        : Actions.getASTContext().getTrivialTypeSourceInfo(
+                              QT, NameLoc);
+            }
+
+            if (InterpolatedType) {
+              Requirements.push_back(
+                  Actions.BuildTypeRequirement(InterpolatedType));
+              break;
             }
 
             if (auto *Req = Actions.ActOnTypeRequirement(TypenameKWLoc, SS,
