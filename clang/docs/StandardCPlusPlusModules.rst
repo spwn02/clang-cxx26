@@ -700,6 +700,19 @@ report an issue for this case.
 Experimental Non-Cascading Changes
 ----------------------------------
 
+.. note::
+
+  This fork records the signature of each imported named module in the BMI of its
+  importer, and refuses to read a BMI built against another version of a module
+  it imports (``module file '...' is out of date and needs to be rebuilt: signature
+  mismatch``). Reading such a BMI with the declaration IDs of the new version
+  named other declarations and crashed the compiler and clangd. As a consequence
+  the optimization described below is not available here: the BMI of a module
+  changes when a module it imports changes, and a build system must rebuild a
+  module whenever **any** (transitive) dependency was rebuilt with different
+  contents, instead of reusing a cached BMI of the importer. The text below
+  describes the upstream behaviour.
+
 This section is primarily for build system vendors. For end compiler users,
 if you don't want to read it all, this is helpful to reduce recompilations.
 We encourage build system vendors and end users to try this out and bring feedback.
