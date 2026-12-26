@@ -7866,6 +7866,14 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   //    whose type is not instantiation dependent, do nothing to the decl
   //  - otherwise find its instantiated decl.
   if (isa<ParmVarDecl>(D) && !ParentDependsOnArgs) {
+    // A function that is rebuilt although nothing in it depends on the
+    // template arguments (a lambda in the handler of a case condition that is
+    // expanded for each of its candidates) is given new parameters, and its
+    // body refers to those.
+    if (CurrentInstantiationScope)
+      if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
+        if (auto *Rebuilt = Found->dyn_cast<Decl *>())
+          return cast<NamedDecl>(Rebuilt);
     QualType Ty = cast<ParmVarDecl>(D)->getType();
     if (!Ty->isInstantiationDependentType())
       return D;
@@ -7971,7 +7979,8 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
     Decl *Inst = SubstDecl(D, CurContext, TemplateArgs);
     assert(Inst && "Failed to instantiate label??");
 
-    CurrentInstantiationScope->InstantiatedLocal(D, Inst);
+    CurrentInstantiationScope->InstantiatedLabel(cast<LabelDecl>(D),
+                                                 cast<LabelDecl>(Inst));
     return cast<LabelDecl>(Inst);
   }
 

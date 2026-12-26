@@ -541,6 +541,14 @@ enum class TemplateSubstitutionKind : char {
     getInstantiationOfIfExists(const Decl *D);
 
     void InstantiatedLocal(const Decl *D, Decl *Inst);
+    /// Record the instantiation of a label. A label belongs to the function
+    /// that declares it, and not to the block it is written in: it is recorded
+    /// in the scope of that function (that of the lambda, for a label of a
+    /// lambda), which outlives the scopes of the blocks in it. A candidate of a
+    /// case condition that is expanded has a scope of its own, and a label
+    /// outside of the condition that its handler jumps to is the same label for
+    /// every candidate.
+    void InstantiatedLabel(const LabelDecl *D, LabelDecl *Inst);
     /// Replace the instantiation associated with a local declaration. Pattern
     /// alternatives use this after selecting which sibling binding supplies
     /// the common source-level name.

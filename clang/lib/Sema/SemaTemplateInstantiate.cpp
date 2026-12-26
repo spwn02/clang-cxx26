@@ -1668,6 +1668,68 @@ namespace {
       SemaRef.InstantiateAttrs(TemplateArgs, Old, New);
     }
 
+    /// Declare again the labels written in \p S, for a copy of it. A label
+    /// belongs to the copy that is made of the statement it is in: copies that
+    /// share it would jump into each other, and a function whose context does
+    /// not depend on the template arguments leaves its labels alone otherwise
+    /// (the handler of a case condition is a copy for each candidate, and so is
+    /// the body of a lambda in it). The labels of lambdas in \p S are the
+    /// business of the transformation of the lambda.
+    void declareLabelCopies(
+        Stmt *S, SmallVectorImpl<std::pair<LabelDecl *, LabelDecl *>> &Copies) {
+      if (!S || isa<LambdaExpr>(S) || !SemaRef.CurrentInstantiationScope)
+        return;
+      if (auto *Label = dyn_cast<LabelStmt>(S)) {
+        LabelDecl *Old = Label->getDecl();
+        // A local label is declared by a statement of its own.
+        if (!Old->isGnuLocal())
+          if (auto *New = cast_or_null<LabelDecl>(
+                  SemaRef.SubstDecl(Old, SemaRef.CurContext, TemplateArgs))) {
+            SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(Old, New);
+            Copies.emplace_back(Old, New);
+          }
+      }
+      // A statement that the transformation expands (a nested case condition
+      // with candidates, a match) declares the labels of its own handlers, for
+      // each of its candidates.
+      Stmt *ExpandedHandler = nullptr;
+      if (isa<MatchSelectExpr>(S))
+        return;
+      if (auto *If = dyn_cast<IfStmt>(S)) {
+        if (MatchTestExpr::findCaseConditionRequiringInstantiation(
+                If->getCond()))
+          ExpandedHandler = If->getThen();
+      } else if (auto *While = dyn_cast<WhileStmt>(S)) {
+        if (MatchTestExpr::findCaseConditionRequiringInstantiation(
+                While->getCond()))
+          ExpandedHandler = While->getBody();
+      } else if (auto *For = dyn_cast<ForStmt>(S)) {
+        if (MatchTestExpr::findCaseConditionRequiringInstantiation(
+                For->getCond()))
+          ExpandedHandler = For->getBody();
+      }
+      for (Stmt *Child : S->children())
+        if (Child != ExpandedHandler)
+          declareLabelCopies(Child, Copies);
+    }
+
+    /// The copy of a handler has labels of its own (see declareLabelCopies). A
+    /// jump from outside of the handler to a label in it names the label that
+    /// was written; where the statement keeps no handler but its copies, that
+    /// label designates the statement of the last copy, and the jump is
+    /// diagnosed as entering the statement of a case condition.
+    StmtResult TransformCaseHandler(Stmt *Handler, StmtDiscardKind SDK,
+                                    bool SourceKept) {
+      SmallVector<std::pair<LabelDecl *, LabelDecl *>, 2> Copies;
+      declareLabelCopies(Handler, Copies);
+      StmtResult Result = inherited::TransformCaseHandler(Handler, SDK);
+      if (!SourceKept)
+        for (auto [Old, New] : Copies)
+          if (New->getStmt() && !Old->getDeclContext()->isDependentContext())
+            Old->setStmt(New->getStmt());
+      return Result;
+    }
+
     void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> NewDecls) {
       if (Old->isParameterPack() &&
           (NewDecls.size() != 1 || !NewDecls.front()->isParameterPack())) {
@@ -2018,6 +2080,12 @@ namespace {
       // FIXME: This temporary fix can be removed after fully implementing
       // p0588r1.
       llvm::SaveAndRestore _(EvaluateConstraints, true);
+      // A lambda that is rebuilt although nothing in it depends on the
+      // template arguments (one in the handler of a case condition) has labels
+      // of its own, as each of its copies does.
+      SmallVector<std::pair<LabelDecl *, LabelDecl *>, 2> Copies;
+      if (!E->getCallOperator()->isDependentContext())
+        declareLabelCopies(Body, Copies);
       return inherited::TransformLambdaBody(E, Body);
     }
 
@@ -3720,7 +3788,12 @@ bool Sema::SubstDefaultArgument(
   EnterExpressionEvaluationContext EvalContext(
       *this, ExpressionEvaluationContext::PotentiallyEvaluated, Param);
   NonSFINAEContext _(*this);
-  InstantiatingTemplate Inst(*this, Loc, Param, TemplateArgs.getInnermost());
+  // The lambda in the handler of a case condition that is expanded is
+  // substituted with no template arguments at all.
+  InstantiatingTemplate Inst(*this, Loc, Param,
+                             TemplateArgs.getNumLevels()
+                                 ? TemplateArgs.getInnermost()
+                                 : ArrayRef<TemplateArgument>());
   if (Inst.isInvalid())
     return true;
 
@@ -5380,6 +5453,15 @@ void LocalInstantiationScope::InstantiatedLocal(const Decl *D, Decl *Inst) {
   } else {
     assert(cast<Decl *>(Stored) == Inst && "Already instantiated this local");
   }
+}
+
+void LocalInstantiationScope::InstantiatedLabel(const LabelDecl *D,
+                                                LabelDecl *Inst) {
+  LocalInstantiationScope *Scope = this;
+  while (Scope->CombineWithOuterScope && Scope->Outer &&
+         !Scope->InstantiatingLambdaOrBlock)
+    Scope = Scope->Outer;
+  Scope->InstantiatedLocal(D, Inst);
 }
 
 void LocalInstantiationScope::ReInstantiatedLocal(const Decl *D, Decl *Inst) {

@@ -457,6 +457,11 @@ public:
     Discarded,
     NotDiscarded,
     StmtExprResult,
+    /// The expression is not a full-expression yet: the caller converts it
+    /// (the handler of an arm of a match, to the result type of the match) and
+    /// finishes it, so that the temporaries it holds live until the conversion
+    /// has been made.
+    ConvertedByCaller,
   };
 
   /// Transform the given statement.
@@ -1015,6 +1020,20 @@ public:
   /// the values to select the candidates and the handler.
   bool caseConditionsStayUnattached() const {
     return getSema().CurContext->isDependentContext();
+  }
+
+  /// Transform the handler of a case condition, or the handler of an arm of a
+  /// match, once for a candidate: the expansion transforms the same handler
+  /// once for each of its candidates. A transformation that declares things
+  /// for the copy of a handler (the labels in it, which belong to the copy)
+  /// does it here. \p SourceKept tells that the statement keeps the handler
+  /// that was written (an arm of a match keeps the source of its arms next to
+  /// their instantiations), and not only the copies.
+  StmtResult
+  TransformCaseHandler(Stmt *Handler,
+                       StmtDiscardKind SDK = StmtDiscardKind::Discarded,
+                       bool SourceKept = false) {
+    return getDerived().TransformStmt(Handler, SDK);
   }
 
 #define GEN_CLANG_CLAUSE_CLASS
@@ -5005,6 +5024,8 @@ StmtResult TreeTransform<Derived>::TransformStmt(Stmt *S, StmtDiscardKind SDK) {
     {
       ExprResult E = getDerived().TransformExpr(cast<Expr>(S));
 
+      if (SDK == StmtDiscardKind::ConvertedByCaller)
+        return E.isInvalid() ? StmtError() : StmtResult(E.get());
       if (SDK == StmtDiscardKind::StmtExprResult)
         E = getSema().ActOnStmtExprResult(E);
       return getSema().ActOnExprStmt(E, SDK == StmtDiscardKind::Discarded);
@@ -18164,6 +18185,9 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
         else
           NewContracts.push_back(cast<ContractStmt>(NewStmt.get()));
       }
+      // A specifier that did not parse (it may have no contract left, and it
+      // was diagnosed) is as invalid in the substitution as it was: the lambda
+      // is still made, as it is for a body that did not parse.
       NewCallOperator->setContracts(getSema().BuildContractSpecifierDecl(
           NewContracts, NewCallOperator, OldCSD->getLocation(),
           ContractsInvalid || OldCSD->isInvalidDecl()));
@@ -18185,9 +18209,6 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
 
     getSema().popCodeSynthesisContext();
   }
-      // A specifier that did not parse (it may have no contract left, and it
-      // was diagnosed) is as invalid in the substitution as it was: the lambda
-      // is still made, as it is for a body that did not parse.
 
   // ActOnLambda* will pop the function scope for us.
   FuncScopeCleanup.disable();
@@ -20273,7 +20294,8 @@ auto TreeTransform<Derived>::TransformCaseConditionChain(
         return {nullptr, nullptr, nullptr, false};
     }
 
-    StmtResult TransformedHandler = getDerived().TransformStmt(Handler);
+    StmtResult TransformedHandler = getDerived().TransformCaseHandler(
+        Handler, StmtDiscardKind::Discarded, /*SourceKept=*/false);
     if (TransformedHandler.isInvalid())
       return {nullptr, nullptr, nullptr, true};
     ExprResult TransformedIncrement = getDerived().TransformExpr(Increment);
@@ -20672,7 +20694,16 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // substitution stage (a generic lambda in the instantiated template, say)
   // starts from the declarations and template depths of this stage.
   TypeLoc OrigResultType = E->getOrigResultType();
-  if (E->getType()->isDependentType()) {
+  // A placeholder with a constraint that names a template parameter
+  // (`-> Same<T> auto`) was deduced in the template with the constraint
+  // unchecked: the type that was deduced is not a type of this substitution,
+  // whose constraint is another one. The placeholder is substituted into and
+  // deduced again from the handlers below, which checks the constraint.
+  bool RededucesPlaceholder =
+      !E->getType()->isDependentType() &&
+      OrigResultType.getType()->isInstantiationDependentType() &&
+      OrigResultType.getType()->getContainedAutoType();
+  if (E->getType()->isDependentType() || RededucesPlaceholder) {
     // The result type was dependent in the template. Take it as written, and
     // substitute into it when it names a template parameter (`-> T`): the
     // handlers below are converted to this type, and a rebuilt node must not
@@ -20929,8 +20960,18 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (SelectsConstexprArm && KeepUnattached && !ConstexprConditionValue)
       SelectionUndecided = true;
 
-    StmtResult Handler =
-        getDerived().TransformStmt(Case.Handler, StmtDiscardKind::NotDiscarded);
+    // The handler of an arm that is converted to the result type below is
+    // transformed as the expression it is, as the parser has it before
+    // ActOnMatchExprHandler: the conversion is made inside the full-expression
+    // of the handler, and the temporaries of the handler are destroyed after
+    // it (the member of a temporary that is read for the result).
+    StmtResult Handler = getDerived().TransformCaseHandler(
+        Case.Handler,
+        !E->isStatement() && !DeferHandlerChecking && !SelectionUndecided &&
+                !Case.isNonReturning()
+            ? StmtDiscardKind::ConvertedByCaller
+            : StmtDiscardKind::NotDiscarded,
+        /*SourceKept=*/true);
     if (Handler.isInvalid())
       return TransformCaseResult::Error;
 
