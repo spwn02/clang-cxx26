@@ -9,6 +9,7 @@
 #include "Compiler.h"
 #include "Config.h"
 #include "support/Logger.h"
+#include "clang/AST/Metafunction.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Driver/CreateInvocationFromArgs.h"
 #include "clang/Frontend/CompilerInvocation.h"
@@ -21,6 +22,11 @@ namespace clangd {
 
 void IgnoreDiagnostics::log(DiagnosticsEngine::Level DiagLevel,
                             const clang::Diagnostic &Info) {
+  // Expression-macro records are a private transport that clangd asks every
+  // compiler invocation for; a hover record alone can carry 256 KiB of text.
+  // Formatting them here would be work for nothing.
+  if (isExpressionMacroRecordDiag(Info.getID()))
+    return;
   // FIXME: format lazily, in case vlog is off.
   llvm::SmallString<64> Message;
   Info.FormatDiagnostic(Message);

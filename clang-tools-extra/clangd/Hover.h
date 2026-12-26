@@ -119,6 +119,9 @@ struct HoverInfo {
   // from a #include'd file that are used in the main file, sorted in
   // alphabetical order.
   std::vector<std::string> UsedSymbolNames;
+  // The hover texts expression macros recorded for the token (K9), shown
+  // after everything else. A hover with only these has an empty Name.
+  std::vector<std::string> MacroTexts; // innermost first
 
   /// Produce a user-readable information based on the specified markup kind.
   std::string present(MarkupKind Kind) const;
@@ -127,6 +130,7 @@ private:
   void usedSymbolNamesToMarkup(markup::Document &Output) const;
   void providerToMarkupParagraph(markup::Document &Output) const;
   void definitionScopeToMarkup(markup::Document &Output) const;
+  void macroTextsToMarkup(markup::Document &Output) const;
   void calleeArgInfoToMarkupParagraph(markup::Paragraph &P) const;
   void valueToMarkupParagraph(markup::Paragraph &P) const;
   void offsetToMarkupParagraph(markup::Paragraph &P) const;

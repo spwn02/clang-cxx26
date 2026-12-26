@@ -56,6 +56,9 @@ public:
     /// templated declaration; for an implicit instantiation, its pattern.
     const NamedDecl *Entity;
     bool RenameThrough;
+    /// The declaration the records name (hover shows it: a specialization as
+    /// itself, as at a C++ use of it); Entity when they name different ones.
+    const NamedDecl *Recorded;
   };
   /// What the reference records say at a location.
   struct ReferenceLookup {
@@ -92,8 +95,9 @@ public:
   llvm::SmallVector<Reference, 4> refsTo(const NamedDecl *D) const;
   /// Every agreeing reference, by extent.
   std::vector<Reference> references() const;
-  /// Hover texts covering Loc, innermost extent first; an extent whose
-  /// expansions recorded different texts contributes nothing.
+  /// Hover texts covering Loc, innermost extent first (extents of one length
+  /// in the order they were recorded); an extent whose expansions recorded
+  /// different texts contributes nothing.
   std::vector<std::string> hoverTexts(SourceLocation Loc,
                                       const SourceManager &SM) const;
   llvm::ArrayRef<Invocation> invocations() const { return Invocations; }
@@ -121,17 +125,21 @@ private:
   /// The reference records of one extent. Entity is the first expansion's
   /// entity; Disagree is set when another expansion names a different
   /// canonical entity. RenameThrough holds only when every record says so.
+  /// Recorded is the declaration the records name, or Entity when they name
+  /// different ones.
   struct ReferenceGroup {
     Extent Range;
     const NamedDecl *Entity = nullptr;
+    const NamedDecl *Recorded = nullptr;
     bool RenameThrough = true;
     bool Disagree = false;
   };
   /// The hover records of one extent: each expansion's texts, in arrival
-  /// order, by expansion id.
+  /// order, by expansion id. Arrival is when its first record arrived.
   struct HoverGroup {
     Extent Range;
     std::vector<std::pair<uint64_t, std::vector<std::string>>> Texts;
+    std::pair<uint64_t, uint64_t> Arrival; // expansion id, sequence
   };
 
   std::vector<Invocation> Invocations;    // by extent

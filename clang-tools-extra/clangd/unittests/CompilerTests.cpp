@@ -8,6 +8,10 @@
 
 #include "Compiler.h"
 #include "TestTU.h"
+#include "support/Logger.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Frontend/DependencyOutputOptions.h"
 #include "clang/Frontend/FrontendOptions.h"
 #include "clang/Lex/PreprocessorOptions.h"
@@ -18,6 +22,7 @@ namespace clang {
 namespace clangd {
 namespace {
 
+using testing::ElementsAre;
 using testing::IsEmpty;
 
 TEST(BuildCompilerInvocation, DropsPCH) {
@@ -112,6 +117,34 @@ TEST(BuildCompilerInvocation, EmptyArgs) {
 
   // No crash.
   EXPECT_EQ(buildCompilerInvocation(Inputs, Diags), nullptr);
+}
+
+TEST(IgnoreDiagnostics, MacroRecordRemarksNotLogged) {
+  // clangd asks every compiler invocation for the expression-macro records,
+  // and a hover record can carry 256 KiB of text: a consumer that ignores
+  // diagnostics neither formats nor logs them.
+  class CaptureLogger : public Logger {
+  public:
+    std::vector<std::string> Messages;
+    void log(Level, const char *,
+             const llvm::formatv_object_base &Message) override {
+      Messages.push_back(Message.str());
+    }
+  } Log;
+  LoggingSession Session(Log);
+  IgnoreDiagnostics Ignore;
+  DiagnosticOptions Opts;
+  DiagnosticsEngine Engine(DiagnosticIDs::create(), Opts, &Ignore,
+                           /*ShouldOwnClient=*/false);
+  ASSERT_FALSE(Engine.setSeverityForGroup(diag::Flavor::Remark, "macro-record",
+                                          diag::Severity::Remark));
+  ASSERT_FALSE(Engine.setSeverityForGroup(diag::Flavor::Remark, "macro-role",
+                                          diag::Severity::Remark));
+  Engine.Report(diag::remark_macro_hover) << std::string("hover text") << 1u;
+  Engine.Report(diag::remark_macro_invocation) << 0u << 1u << 0u;
+  Engine.Report(diag::remark_macro_role) << 0u << 0u << 1u;
+  Engine.Report(diag::err_macro_located_error) << "other";
+  EXPECT_THAT(Log.Messages, ElementsAre("Ignored diagnostic. other"));
 }
 } // namespace
 } // namespace clangd

@@ -142,7 +142,24 @@ TEST(MacroRecords, PreambleRecordsLost) {
 #include "inc.h"
 int m = $m[[ok!(w)]];
 int r = $ri[[ref!($r[[target]])]];
+int n = $ni[[hint!($n[[q]])]];
 int w = undeclared_name; // error-ok
+// This comment makes the main file longer than the offset of the header's
+// hover, so that a header hover keyed by its own offsets would land here.
+)cpp");
+  // The header's hover comes first, so that its offsets are inside the main
+  // file.
+  Annotations Header(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro hint(token_sequence ts) { (void)mx::__hover(ts[0], "from the header"); return @@{ 1 }; }
+int hh = hint!($hh[[z]]);
+namespace lib { int target = 1; }
+__macro ok(token_sequence ts) { return @@{ 1 }; }
+__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
+int h = ok!(z);
+int hr = ref!(target);
 )cpp");
   // A header's records never reach the table. In the preamble they are never
   // re-evaluated; after a declaration the header is parsed with the main
@@ -152,16 +169,7 @@ int w = undeclared_name; // error-ok
     TestTU TU = TestTU::withCode(Prefix.str() +
                                  withReflectionOperator(Test.code()));
     useRealLibcxx(TU);
-    TU.AdditionalFiles["inc.h"] = withReflectionOperator(R"cpp(
-#include <__meta/token_locations.h>
-namespace mx = std::meta::__x;
-using std::meta::token_sequence;
-namespace lib { int target = 1; }
-__macro ok(token_sequence ts) { return @@{ 1 }; }
-__macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
-int h = ok!(z);
-int hr = ref!(target);
-)cpp");
+    TU.AdditionalFiles["inc.h"] = withReflectionOperator(Header.code());
     ParsedAST AST = TU.build();
     auto Shifted = [&](llvm::StringRef Name) {
       auto [Begin, End] = offsets(Test, Name);
@@ -170,13 +178,25 @@ int hr = ref!(target);
     };
     llvm::ArrayRef<MacroRecordTable::Invocation> Invocations =
         AST.getMacroRecordTable().invocations();
-    ASSERT_EQ(Invocations.size(), 2u);
+    ASSERT_EQ(Invocations.size(), 3u);
     EXPECT_EQ(offsets(Invocations[0].Range), Shifted("m"));
     EXPECT_EQ(offsets(Invocations[1].Range), Shifted("ri"));
+    EXPECT_EQ(offsets(Invocations[2].Range), Shifted("ni"));
     // The header's reference to lib::target is lost as well.
     auto Refs = AST.getMacroRecordTable().refsTo(&findDecl(AST, "lib::target"));
     ASSERT_EQ(Refs.size(), 1u);
     EXPECT_EQ(offsets(Refs[0].Range), Shifted("r"));
+    // So is the header's hover: the main file has a text only where its own
+    // invocation of the header's macro recorded one.
+    const SourceManager &SM = AST.getSourceManager();
+    auto [HeaderBegin, HeaderEnd] = offsets(Header, "hh");
+    ASSERT_LT(HeaderEnd, SM.getBufferData(SM.getMainFileID()).size());
+    auto TextsAt = [&](unsigned Offset) {
+      return AST.getMacroRecordTable().hoverTexts(
+          SM.getComposedLoc(SM.getMainFileID(), Offset), SM);
+    };
+    EXPECT_THAT(TextsAt(Shifted("n").first), ElementsAre("from the header"));
+    EXPECT_THAT(TextsAt(HeaderBegin), IsEmpty());
     EXPECT_THAT(AST.getDiagnostics(),
                 Not(Contains(Field(&Diag::Message, StartsWith("macro ")))));
     EXPECT_THAT(AST.getDiagnostics(),
@@ -184,6 +204,45 @@ int hr = ref!(target);
                     &Diag::Message,
                     "use of undeclared identifier 'undeclared_name'")));
   }
+}
+
+TEST(MacroRecords, HoverTexts) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Texts of one extent keep their order; nested extents give the innermost
+  // first; extents of one length are taken in the order they were recorded.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro nest(token_sequence ts) {
+  (void)mx::__hover(ts[0], ts[1], "pair");
+  (void)mx::__hover(ts[0], "first");
+  (void)mx::__hover(ts[0], "second");
+  return @@{ 0 };
+}
+__macro overlap(token_sequence ts) {
+  (void)mx::__hover(ts[1], ts[2], "recorded first");
+  (void)mx::__hover(ts[0], ts[1], "recorded second");
+  return @@{ 0 };
+}
+int a = $head^nest!(x$x^1 y$y^1);
+int b = overlap!(p q$q^1 r);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  auto TextsAt = [&](llvm::StringRef Point) {
+    auto Loc = sourceLocationInMainFile(SM, Test.point(Point));
+    EXPECT_TRUE(static_cast<bool>(Loc)) << Point;
+    return Loc ? Table.hoverTexts(*Loc, SM) : std::vector<std::string>();
+  };
+  EXPECT_THAT(TextsAt("x"), ElementsAre("first", "second", "pair"));
+  EXPECT_THAT(TextsAt("y"), ElementsAre("pair"));
+  EXPECT_THAT(TextsAt("head"), IsEmpty());
+  EXPECT_THAT(TextsAt("q"), ElementsAre("recorded first", "recorded second"));
 }
 
 TEST(MacroRecords, InnermostReference) {

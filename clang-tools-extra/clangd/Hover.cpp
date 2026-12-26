@@ -1257,11 +1257,10 @@ void maybeAddUsedSymbols(ParsedAST &AST, HoverInfo &HI, const Inclusion &Inc) {
                            HI.UsedSymbolNames.end());
 }
 
-} // namespace
-
-std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
-                                  const format::FormatStyle &Style,
-                                  const SymbolIndex *Index) {
+/// The hover without the texts expression macros recorded for the token.
+std::optional<HoverInfo> getHoverWithoutMacroTexts(
+    ParsedAST &AST, Position Pos, const format::FormatStyle &Style,
+    const SymbolIndex *Index) {
   static constexpr trace::Metric HoverCountMetric(
       "hover", trace::Metric::Counter, "case");
   PrintingPolicy PP =
@@ -1295,7 +1294,7 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
     return std::nullopt;
   if (Record.Ref) {
     HoverCountMetric.record(1, "macro-reference");
-    HoverInfo HI = getHoverContents(Record.Ref->Entity, PP, Index, TB);
+    HoverInfo HI = getHoverContents(Record.Ref->Recorded, PP, Index, TB);
     HI.SymRange = extentRange(Record.Ref->Range, SM);
     return HI;
   }
@@ -1421,6 +1420,39 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
   return HI;
 }
 
+} // namespace
+
+std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
+                                  const format::FormatStyle &Style,
+                                  const SymbolIndex *Index) {
+  std::optional<HoverInfo> HI =
+      getHoverWithoutMacroTexts(AST, Pos, Style, Index);
+  // The texts expression macros recorded for the token (K9), innermost first,
+  // follow whatever the hover shows: a recorded entity, a quote token's
+  // declaration, the normal hover. Where it shows nothing (a raw argument of
+  // a failed invocation, records that disagree on the entity), the texts are
+  // the hover.
+  const SourceManager &SM = AST.getSourceManager();
+  auto CurLoc = sourceLocationInMainFile(SM, Pos);
+  if (!CurLoc) {
+    llvm::consumeError(CurLoc.takeError());
+    return HI;
+  }
+  std::vector<std::string> Texts =
+      AST.getMacroRecordTable().hoverTexts(*CurLoc, SM);
+  if (Texts.empty())
+    return HI;
+  if (!HI) {
+    HI.emplace();
+    auto Touching = syntax::spelledTokensTouching(*CurLoc, AST.getTokens());
+    if (!Touching.empty())
+      HI->SymRange = halfOpenToRange(
+          SM, Touching.back().range(SM).toCharRange(SM));
+  }
+  HI->MacroTexts = std::move(Texts);
+  return HI;
+}
+
 // Sizes (and padding) are shown in bytes if possible, otherwise in bits.
 static std::string formatSize(uint64_t SizeInBits) {
   uint64_t Value = SizeInBits % 8 == 0 ? SizeInBits / 8 : SizeInBits;
@@ -1508,6 +1540,16 @@ void HoverInfo::definitionScopeToMarkup(markup::Document &Output) const {
   Output.addCodeBlock(Buffer, DefinitionLanguage);
 }
 
+// After the rest of the hover, each text after a ruler; a text's lines are
+// paragraphs.
+void HoverInfo::macroTextsToMarkup(markup::Document &Output) const {
+  for (const std::string &Text : MacroTexts) {
+    Output.addRuler();
+    for (llvm::StringRef Line : llvm::split(Text, '\n'))
+      Output.addParagraph().appendText(Line);
+  }
+}
+
 void HoverInfo::valueToMarkupParagraph(markup::Paragraph &P) const {
   P.appendText("Value = ");
   P.appendCode(*Value);
@@ -1529,6 +1571,14 @@ void HoverInfo::sizeToMarkupParagraph(markup::Paragraph &P) const {
 markup::Document HoverInfo::presentDoxygen() const {
 
   markup::Document Output;
+  // Name is empty only when MacroTexts is not: a hover with only the texts
+  // has no header.
+  assert((!Name.empty() || !MacroTexts.empty()) &&
+         "hover triggered on a nameless symbol");
+  if (Name.empty() && !MacroTexts.empty()) {
+    macroTextsToMarkup(Output);
+    return Output;
+  }
   // Header contains a text of the form:
   // variable `var`
   //
@@ -1545,7 +1595,6 @@ markup::Document HoverInfo::presentDoxygen() const {
   if (Kind != index::SymbolKind::Unknown &&
       Kind != index::SymbolKind::IncludeDirective)
     Header.appendText(index::getSymbolKindString(Kind)).appendSpace();
-  assert(!Name.empty() && "hover triggered on a nameless symbol");
 
   if (Kind == index::SymbolKind::IncludeDirective) {
     Header.appendCode(Name);
@@ -1675,11 +1724,20 @@ markup::Document HoverInfo::presentDoxygen() const {
     usedSymbolNamesToMarkup(Output);
   }
 
+  macroTextsToMarkup(Output);
   return Output;
 }
 
 markup::Document HoverInfo::presentDefault() const {
   markup::Document Output;
+  // Name is empty only when MacroTexts is not: a hover with only the texts
+  // has no header.
+  assert((!Name.empty() || !MacroTexts.empty()) &&
+         "hover triggered on a nameless symbol");
+  if (Name.empty() && !MacroTexts.empty()) {
+    macroTextsToMarkup(Output);
+    return Output;
+  }
   // Header contains a text of the form:
   // variable `var`
   //
@@ -1696,7 +1754,6 @@ markup::Document HoverInfo::presentDefault() const {
   if (Kind != index::SymbolKind::Unknown &&
       Kind != index::SymbolKind::IncludeDirective)
     Header.appendText(index::getSymbolKindString(Kind)).appendSpace();
-  assert(!Name.empty() && "hover triggered on a nameless symbol");
   Header.appendCode(Name);
 
   if (!Provider.empty()) {
@@ -1757,6 +1814,7 @@ markup::Document HoverInfo::presentDefault() const {
     usedSymbolNamesToMarkup(Output);
   }
 
+  macroTextsToMarkup(Output);
   return Output;
 }
 

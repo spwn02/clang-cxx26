@@ -144,16 +144,22 @@ MacroRecordTable::build(const SourceManager &SM,
     G.Range = {Key.first, Key.second};
     for (const MacroRecordRemark *R : Records) {
       const NamedDecl *Entity = normalizedEntity(R->Entity);
-      if (!G.Entity)
+      if (!G.Entity) {
         G.Entity = Entity;
-      else if (G.Entity->getCanonicalDecl() != Entity->getCanonicalDecl())
+        G.Recorded = R->Entity;
+      } else if (G.Entity->getCanonicalDecl() != Entity->getCanonicalDecl()) {
         G.Disagree = true;
+      } else if (G.Recorded->getCanonicalDecl() !=
+                 R->Entity->getCanonicalDecl()) {
+        G.Recorded = G.Entity;
+      }
       G.RenameThrough &= R->RenameThrough;
     }
   }
   for (const auto &[Key, Records] : Hovers) {
     HoverGroup &G = Table.Hovers.emplace_back();
     G.Range = {Key.first, Key.second};
+    G.Arrival = {Records.front()->Expansion, Records.front()->Sequence};
     for (const MacroRecordRemark *R : Records) {
       auto It = llvm::find_if(
           G.Texts, [&](const auto &E) { return E.first == R->Expansion; });
@@ -189,7 +195,8 @@ MacroRecordTable::referenceAt(SourceLocation Loc,
     if (G->Disagree)
       Result.Disagree = true;
     else
-      Result.Ref = Reference{G->Range, G->Entity, G->RenameThrough};
+      Result.Ref =
+          Reference{G->Range, G->Entity, G->RenameThrough, G->Recorded};
     Result.Range = G->Range;
   }
   return Result;
@@ -221,7 +228,7 @@ MacroRecordTable::refsTo(const NamedDecl *D) const {
   const Decl *Canonical = normalizedEntity(D)->getCanonicalDecl();
   for (const ReferenceGroup &G : References)
     if (!G.Disagree && G.Entity->getCanonicalDecl() == Canonical)
-      Result.push_back({G.Range, G.Entity, G.RenameThrough});
+      Result.push_back({G.Range, G.Entity, G.RenameThrough, G.Recorded});
   return Result;
 }
 
@@ -229,7 +236,7 @@ std::vector<MacroRecordTable::Reference> MacroRecordTable::references() const {
   std::vector<Reference> Result;
   for (const ReferenceGroup &G : References)
     if (!G.Disagree)
-      Result.push_back({G.Range, G.Entity, G.RenameThrough});
+      Result.push_back({G.Range, G.Entity, G.RenameThrough, G.Recorded});
   return Result;
 }
 
@@ -244,8 +251,9 @@ MacroRecordTable::hoverTexts(SourceLocation Loc,
   for (const HoverGroup &G : Hovers)
     if (covers(G.Range, *Offset))
       Covering.push_back(&G);
-  llvm::stable_sort(Covering, [](const HoverGroup *A, const HoverGroup *B) {
-    return A->Range.End - A->Range.Begin < B->Range.End - B->Range.Begin;
+  llvm::sort(Covering, [](const HoverGroup *A, const HoverGroup *B) {
+    return std::make_pair(A->Range.End - A->Range.Begin, A->Arrival) <
+           std::make_pair(B->Range.End - B->Range.Begin, B->Arrival);
   });
   for (const HoverGroup *G : Covering) {
     const std::vector<std::string> &First = G->Texts.front().second;

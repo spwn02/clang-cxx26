@@ -24,6 +24,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include <functional>
 #include <optional>
@@ -1867,6 +1868,219 @@ int j = pick<2>(); // error-ok
   EXPECT_TRUE(findDocumentHighlights(AST, Code.point("tok")).empty());
   EXPECT_TRUE(
       findReferences(AST, Code.point("tok"), 0, nullptr).References.empty());
+}
+
+TEST(Hover, MacroReferenceSpecialization) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A record naming a specialization shows it, as a C++ use of it does; the
+  // table compares and navigates by the pattern. Two expansions that agree
+  // on the pattern but name different specializations show the pattern.
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { template <class T> struct box {}; }
+lib::bo$use^x<int> use;
+__macro refbox(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::box<int>); return @@{ 0 }; }
+int a = refbox!(bo$rec^x);
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2)
+    (void)mx::__refers_to(ts[0], @@lib::box<long>);
+  else
+    (void)mx::__refers_to(ts[0], @@lib::box<int>);
+  return @@{ 1 };
+}
+template <int N> int pick() { return dep!(N, bo$dep^x); }
+int i = pick<1>();
+int j = pick<2>();
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Use = getHover(AST, Code.point("use"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Use);
+  EXPECT_EQ(Use->Name, "box<int>");
+  auto Rec = getHover(AST, Code.point("rec"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Rec);
+  EXPECT_EQ(Rec->Name, Use->Name);
+  EXPECT_EQ(Rec->Kind, Use->Kind);
+  auto Dep = getHover(AST, Code.point("dep"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Dep);
+  EXPECT_EQ(Dep->Name, "box");
+}
+
+// K9: the hover texts a macro records for a token follow the normal hover,
+// innermost extent first.
+constexpr llvm::StringLiteral MacroTextsHeader = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+)cpp";
+
+TEST(Hover, MacroTextsAfterExpression) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+__macro hov(token_sequence ts) {
+  (void)mx::__hover(ts[0], ts[1], "outer\nsecond line");
+  (void)mx::__hover(ts[1], "inner √ x² − 1");
+  return @@{ 6 * 7 };
+}
+int h = hov!(alpha be^ta);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "expression");
+  // This tree prints an integer value with its hexadecimal form.
+  EXPECT_EQ(HI->Value, "42 (0x2a)");
+  EXPECT_EQ(HI->MacroTexts, (std::vector<std::string>{
+                                "inner √ x² − 1", "outer\nsecond line"}));
+  std::string Plain = HI->present(MarkupKind::PlainText);
+  EXPECT_THAT(Plain, testing::HasSubstr("Value = 42"));
+  EXPECT_THAT(Plain,
+              testing::EndsWith("\n\ninner √ x² − 1\n\nouter\n\nsecond line"))
+      << Plain;
+  // The editor's rendering (Markdown, Doxygen comments): a ruler, then the
+  // texts, separated by a ruler.
+  std::string Markdown = HI->present(MarkupKind::Markdown);
+  EXPECT_THAT(Markdown, testing::EndsWith(
+                            "\n\n---\ninner √ x² − 1\n\n---\nouter\n\nsecond line"))
+      << Markdown;
+}
+
+TEST(Hover, MacroTextsInFailedInvocation) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A located error, the body returned, no recovery (status 1): the raw
+  // arguments resolve to nothing, so the texts alone are the hover.
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+__macro hov_bad(token_sequence ts) {
+  (void)mx::__hover(ts[0], ts[1], "outer\nsecond line");
+  (void)mx::__hover(ts[1], "inner √ x² − 1");
+  (void)mx::__error(ts[0], "bad");
+  return @@{ 0 };
+}
+int h = hov_bad!(alpha be^ta); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_TRUE(HI->Name.empty()) << HI->Name;
+  EXPECT_EQ(HI->MacroTexts, (std::vector<std::string>{
+                                "inner √ x² − 1", "outer\nsecond line"}));
+  EXPECT_EQ(HI->present(MarkupKind::PlainText),
+            "inner √ x² − 1\n\nouter\n\nsecond line");
+  // No header in the editor's rendering either.
+  EXPECT_EQ(HI->present(MarkupKind::Markdown),
+            "inner √ x² − 1\n\n---\nouter\n\nsecond line");
+}
+
+TEST(Hover, MacroTextsAfterEntity) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+namespace lib { int target = 1; }
+__macro refhov(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::target);
+  (void)mx::__hover(ts[0], "inner");
+  return @@{ 0 };
+}
+int a = refhov!(tar^get);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "target");
+  std::string Plain = HI->present(MarkupKind::PlainText);
+  EXPECT_THAT(Plain, testing::EndsWith("\n\ninner")) << Plain;
+}
+
+TEST(Hover, MacroTextsKeepDeclHover) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+__macro hv(token_sequence ts) {
+  (void)mx::__hover(ts[0], ts[ts.size() - 1], "whole");
+  return @@{ \(ts) };
+}
+int f(int x) { return hv!(^x + 1); }
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "x");
+  EXPECT_EQ(HI->MacroTexts.size(), 1u);
+}
+
+TEST(Hover, MacroTextsDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two instantiations of one invocation record different texts for tok,
+  // and the same text for same.
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2) {
+    (void)mx::__hover(ts[0], "two");
+    (void)mx::__error(ts[0], "two refused");
+  } else {
+    (void)mx::__hover(ts[0], "one");
+  }
+  (void)mx::__hover(ts[1], "same");
+  return @@{ 1 };
+}
+template <int N> int pick() { return dep!(N, t$tok^ok sa$same^me); }
+int i = pick<1>();
+int j = pick<2>(); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point("tok"), format::getLLVMStyle(), nullptr);
+  EXPECT_TRUE(!HI || HI->MacroTexts.empty());
+  HI = getHover(AST, Code.point("same"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->MacroTexts, std::vector<std::string>{"same"});
+}
+
+TEST(Hover, MacroTextsAtDisagreeingReference) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The reference records disagree, so no entity is shown; the hover texts
+  // agree, so they are the hover.
+  Annotations Code(MacroTextsHeader.str() + R"cpp(
+namespace lib { int target = 1; struct widget {}; }
+__macro dep(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  if (is_constant_expression(n) && extract<int>(constant_of(n)) == 2)
+    (void)mx::__refers_to(ts[0], @@lib::widget);
+  else
+    (void)mx::__refers_to(ts[0], @@lib::target);
+  (void)mx::__hover(ts[0], "agreed");
+  return @@{ 1 };
+}
+template <int N> int pick() { return dep!(N, t^ok); }
+int i = pick<1>();
+int j = pick<2>();
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_TRUE(HI->Name.empty()) << HI->Name;
+  EXPECT_EQ(HI->MacroTexts, std::vector<std::string>{"agreed"});
 }
 
 TEST(Hover, DoExpressions) {
