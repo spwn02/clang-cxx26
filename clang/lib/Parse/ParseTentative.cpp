@@ -132,6 +132,18 @@ bool Parser::isCXXSimpleDeclaration(bool AllowForRangeDecl) {
   // isCXXDeclarationSpecifier will return TPResult::Ambiguous only in such
   // a case.
 
+  // A match expression, as the init-statement of a for statement for one, is
+  // not a declaration, although its first token is an identifier that names no
+  // type. A `match` without the parentheses of its subject keeps the
+  // diagnostics of the declaration it may be.
+  bool MissingSubjectParens = false;
+  if (isPrefixMatchTestExpression() ||
+      (isPrefixMatchSelection(/*StatementContext=*/true,
+                              /*MissingCasePatternLoc=*/nullptr,
+                              &MissingSubjectParens) &&
+       !MissingSubjectParens))
+    return false;
+
   bool InvalidAsDeclaration = false;
   TPResult TPR = isCXXDeclarationSpecifier(
       ImplicitTypenameContext::No, TPResult::False, &InvalidAsDeclaration);
@@ -474,7 +486,14 @@ Parser::isCXXConditionDeclarationOrInitStatement(bool CanBeInitStatement,
 
   if (CanBeInitStatement && Tok.is(tok::kw_using))
     return ConditionOrInitStatement::InitStmtDecl;
-  if (isPrefixMatchTestExpression())
+  // A match expression begins with an identifier that is not declared as a
+  // type, so the declaration probe below would take it for a decl-specifier.
+  bool MissingSubjectParens = false;
+  if (isPrefixMatchTestExpression() ||
+      (isPrefixMatchSelection(/*StatementContext=*/true,
+                              /*MissingCasePatternLoc=*/nullptr,
+                              &MissingSubjectParens) &&
+       !MissingSubjectParens))
     return ConditionOrInitStatement::Expression;
   if (State.update(isCXXDeclarationSpecifier(ImplicitTypenameContext::No)))
     return State.result();
