@@ -20502,8 +20502,12 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     }
 
     // The candidates are the business of the later transformation: the
-    // deferred alternatives are not enumerated here.
-    if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
+    // deferred alternatives are not enumerated here. A constexpr condition
+    // takes the handler of the first candidate that selects one: the
+    // alternatives of an or-pattern are tried in order, and a later one that
+    // matches too selects nothing.
+    if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached ||
+        (SelectConstexprHandler && SelectedHandler && *SelectedHandler))
       break;
   }
 
@@ -20695,6 +20699,33 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   bool KeepUnattached = LHS.get()->isTypeDependent() ||
                         getDerived().caseConditionsStayUnattached();
   ProjectionCache.DeferAlternativeChoices = KeepUnattached;
+  // A constexpr match selects its arm here when it can: a match that is
+  // transformed once, and a kept one whose arms are chosen by their patterns
+  // alone (a subject of known type, no guard, no alternative to choose and no
+  // pack in a pattern). The arms that are not selected are kept as written,
+  // their handlers are not instantiated, and only the arm that is selected
+  // takes part in the deduction of the result type.
+  bool SelectsConstexprArm =
+      E->isConstexpr() &&
+      (!KeepUnattached ||
+       (!LHS.get()->isInstantiationDependent() &&
+        llvm::none_of(CasesToTransform, [](const MatchCase &Case) {
+          return Case.Guard.hasGuard() || Case.IfLoc.isValid() ||
+                 Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern) ||
+                 patternDeclaresPack(Case.Pattern);
+        })));
+  // The other kept constexpr match is in the form the parser gives it: the
+  // arms are selected by the later transformation, so the handlers stay as
+  // written, only the arms it selects take part in the deduction of the result
+  // type, and a deduced result type stays dependent until then.
+  bool DeferHandlerChecking = E->isConstexpr() && !SelectsConstexprArm;
+  if (DeferHandlerChecking && OrigResultType.getType()->getContainedAutoType())
+    RetTy = getSema().Context.DependentTy;
+  // Whether a kept constexpr match met an arm that it cannot decide yet (a
+  // pattern that still depends on a parameter of a lambda): the handlers from
+  // that arm on are not checked, and a deduced result type stays dependent,
+  // as for a match that defers the checking of all its handlers.
+  bool SelectionUndecided = false;
   enum class TransformCaseResult { Success, NotUseful, NoMatch, Error };
   // Whether the last TransformCase call skipped a substitution-dependent case
   // because its pattern did not apply, and why (-Wmatch-case-never-selected).
@@ -20739,6 +20770,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
           LHS.get(), TransformedPattern, PatternState, &ProjectionCache);
     };
     if (AllowsSubstitutionFailure) {
+      // The uses of a variable that the subject left pending are the match's
+      // (a constant that needs a capture, say): the first declaration of the
+      // pattern finishes them, and an error there is not the pattern's.
+      getSema().CleanupVarDeclMarking();
       // Keep the substitution failure: it says why the case was skipped.
       // (Access checking only matters to SFINAE before C++11.)
       sema::TemplateDeductionInfo Info(Case.Pattern->getBeginLoc());
@@ -20775,9 +20810,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     Sema::MatchPatternSemanticAnalysis Semantic =
         getSema().AnalyzeMatchPatternSemantics(TransformedPattern,
                                                PatternState);
+    // The arms of a subject whose type is not known yet cover nothing: whether
+    // the pattern of an arm applies to the type is for the substitution that
+    // has it (a pattern of another arity does not), and the arms after it are
+    // not redundant before then.
     bool ContributesCoverage =
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
-        !Case.Guard.hasGuard() && Case.IfLoc.isInvalid();
+        !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
+        !LHS.get()->isTypeDependent();
     Sema::MatchPatternUsefulness Usefulness = getSema().UpdateMatchUsefulness(
         UsefulnessContext, TransformedPattern, PatternInstantiation, CaseIndex,
         ContributesCoverage);
@@ -20788,11 +20828,28 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (Usefulness == Sema::MatchPatternUsefulness::NotUseful)
       return TransformCaseResult::NotUseful;
 
+    // The arm of a kept match that is not selected stays as written, with its
+    // pattern: the later transformation has the same arm to select, and the
+    // arms that are not there would not be known to it.
+    auto KeepSkippedArm = [&] {
+      if (KeepUnattached)
+        Transformed = {TransformedPattern,
+                       Case.IfLoc,
+                       Case.Guard,
+                       Case.Handler,
+                       CaseIndex,
+                       PatternInstantiation,
+                       Case.Attributes,
+                       Case.NotReturnLoc};
+    };
+
     // The patterns in later arms still participate in exhaustiveness and
     // usefulness analysis, but their guards and handlers are discarded once a
     // preceding constexpr arm has been selected.
-    if (DiscardedByConstexpr)
+    if (DiscardedByConstexpr) {
+      KeepSkippedArm();
       return TransformCaseResult::Success;
+    }
 
     StmtResult GuardInit;
     if (Case.Guard.Init) {
@@ -20802,9 +20859,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     }
     if (Case.Guard.hasGuard())
       getSema().CheckGuardedMatchPattern(TransformedPattern);
-    // Nothing is selected before the values are known: the arms of a match
-    // that is kept for a later transformation are all kept.
-    bool SelectsConstexprArm = E->isConstexpr() && !KeepUnattached;
     Sema::ConditionResult Guard = getDerived().TransformCondition(
         Case.IfLoc, Case.Guard.ConditionVariable, Case.Guard.Condition,
         SelectsConstexprArm ? Sema::ConditionKind::ConstexprIf
@@ -20836,9 +20890,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
           ConstexprConditionValue = !!*Value;
       }
 
-      if (ConstexprConditionValue && !*ConstexprConditionValue)
+      if (ConstexprConditionValue && !*ConstexprConditionValue) {
+        KeepSkippedArm();
         return TransformCaseResult::Success;
+      }
     }
+
+    if (SelectsConstexprArm && KeepUnattached && !ConstexprConditionValue)
+      SelectionUndecided = true;
 
     StmtResult Handler =
         getDerived().TransformStmt(Case.Handler, StmtDiscardKind::NotDiscarded);
@@ -20846,7 +20905,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Error;
 
     Stmt *HS = Handler.get();
-    if (!E->isStatement()) {
+    if (!E->isStatement() && !DeferHandlerChecking && !SelectionUndecided) {
       if (Case.isNonReturning()) {
         Handler = getSema().ActOnExprStmt(cast<Expr>(HS),
                                           /*DiscardedValue=*/true);
@@ -20933,9 +20992,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         ProjectionCache.Entries.resize(SavedProjectionCount);
       else if (Result == TransformCaseResult::Success) {
         SawViableCandidate = true;
-        if (!DiscardedByConstexpr &&
-            (!E->isConstexpr() || !ConstexprConditionValue ||
-             *ConstexprConditionValue))
+        if (KeepUnattached ||
+            (!DiscardedByConstexpr &&
+             (!E->isConstexpr() || !ConstexprConditionValue ||
+              *ConstexprConditionValue)))
           Instantiations.push_back(ExpandedCase);
         ConstexprSelectionComplete |=
             E->isConstexpr() && ConstexprConditionValue &&
@@ -20962,6 +21022,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     }
   }
 
+  if (SelectionUndecided && OrigResultType.getType()->getContainedAutoType())
+    RetTy = getSema().Context.DependentTy;
   return getSema().ActOnMatchSelectExpr(
       Init.get(), HoldingVar, LHS.get(), E->getMatchLoc(), E->isConstexpr(),
       E->isStatement(), OrigResultType, RetTy, Preamble, SourceCases,

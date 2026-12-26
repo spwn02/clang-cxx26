@@ -1756,6 +1756,13 @@ ActionResult<MatchPattern *> Sema::ActOnParenPattern(SourceRange Parens,
 ActionResult<MatchPattern *>
 Sema::ActOnDeclarationPattern(VarDecl *Declaration, SourceRange WrittenRange,
                               VarDecl *PackSourceDeclaration) {
+  // A pack that the pattern declares in the body of a lambda is the lambda's
+  // own, like a parameter pack of it: a reference to it that is not expanded
+  // inside the lambda is diagnosed there (see
+  // DiagnoseUnexpandedParameterPacks), not left to an expansion outside it.
+  if (Declaration->isParameterPack())
+    if (auto *CSI = getEnclosingLambdaOrBlock())
+      CSI->LocalPacks.push_back(Declaration);
   return new (Context)
       DeclarationPattern(Declaration, WrittenRange, PackSourceDeclaration);
 }

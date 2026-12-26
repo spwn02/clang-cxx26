@@ -5152,6 +5152,40 @@ bool Parser::ParseMatchBody(Expr *Subject, TypeLoc OrigResultType,
   return InvalidBody;
 }
 
+/// Diagnose the references that \p Handler has to the packs \p Pattern declares
+/// and does not expand.
+static bool DiagnoseUnexpandedPatternPacks(Sema &Actions, MatchPattern *Pattern,
+                                           Expr *Handler) {
+  if (!Handler->containsUnexpandedParameterPack())
+    return false;
+  llvm::SmallPtrSet<const NamedDecl *, 4> Packs;
+  auto Collect = [&](MatchPattern *P, auto &Collect) -> void {
+    if (auto *Declaration = dyn_cast<DeclarationPattern>(P)) {
+      VarDecl *Variable = Declaration->getDeclaration();
+      if (Variable->isParameterPack())
+        Packs.insert(Variable);
+      if (auto *Decomposition = dyn_cast<DecompositionDecl>(Variable))
+        for (BindingDecl *Binding : Decomposition->bindings())
+          if (Binding->isParameterPack())
+            Packs.insert(Binding);
+      return;
+    }
+    for (MatchPattern *Child : P->children())
+      Collect(Child, Collect);
+  };
+  Collect(Pattern, Collect);
+  if (Packs.empty())
+    return false;
+  SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+  Actions.collectUnexpandedParameterPacks(Handler, Unexpanded);
+  llvm::erase_if(Unexpanded, [&](const UnexpandedParameterPack &Pack) {
+    NamedDecl *ND = Pack.first.dyn_cast<NamedDecl *>();
+    return !ND || !Packs.contains(ND);
+  });
+  return Actions.DiagnoseUnexpandedParameterPacks(
+      Handler->getBeginLoc(), Sema::UPPC_Expression, Unexpanded);
+}
+
 bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
                             QualType &RetTy, MatchCase &Case,
                             Sema::MatchProjectionCache &ProjectionCache,
@@ -5216,6 +5250,17 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
   SourceLocation NotReturnLoc;
   StmtResult Handler = ParseMatchHandler(OrigResultType, RetTy, IsStatement,
                                          NotReturnLoc, DeferHandlerChecking);
+  // A handler can name a pack of an enclosing template that an expansion
+  // outside the match expands, but a pack that the pattern of its own arm
+  // declares has no expansion outside the arm. A handler that is not checked
+  // here (a dependent one, or one that is checked when its arm is selected) is
+  // diagnosed now: the substitution expands the pack, and nothing is left to
+  // diagnose.
+  if (Pattern.isUsable() && Handler.isUsable() && !IsStatement)
+    if (auto *HandlerExpr = dyn_cast<Expr>(Handler.get());
+        HandlerExpr &&
+        DiagnoseUnexpandedPatternPacks(Actions, Pattern.get(), HandlerExpr))
+      Handler = StmtError();
   bool InvalidConstantPattern =
       Pattern.isUsable() &&
       Actions.CheckConstantExpressionPatterns(Pattern.get());
