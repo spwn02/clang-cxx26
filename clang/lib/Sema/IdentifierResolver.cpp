@@ -14,6 +14,7 @@
 #include "clang/Sema/IdentifierResolver.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
@@ -107,7 +108,11 @@ bool IdentifierResolver::isDeclInScope(Decl *D, DeclContext *Ctx, Scope *S,
   // conflict with other Decls.
   if (LangOpt.HLSL && isa<HLSLBufferDecl>(D))
     return false;
-  if (Ctx->isFunctionOrMethod() || (S && S->isFunctionPrototypeScope())) {
+  // The body of an expansion statement is declared in the context of the
+  // statement, which has the blocks of a function: a declaration of its
+  // outermost block is not a redeclaration of one in a block nested in it.
+  if (Ctx->isFunctionOrMethod() || isa<ExpansionStmtDecl>(Ctx) ||
+      (S && S->isFunctionPrototypeScope())) {
     // Ignore the scopes associated within transparent declaration contexts.
     while (S->getEntity() &&
            (S->getEntity()->isTransparentContext() ||
