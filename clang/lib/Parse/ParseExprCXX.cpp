@@ -1751,7 +1751,12 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   if (!Stmt.isInvalid() && !TrailingReturnType.isInvalid() &&
       !D.isInvalidType()) {
 
+    // The body is analyzed as it was written when the lambda is complete: the
+    // statements of it that were expanded for the constant expressions that
+    // follow (expandDeferredCaseStatement) are expanded again after.
+    setEagerCaseExpansions(Stmt.get(), /*Expanded=*/false);
     ExprResult Lambda = Actions.ActOnLambdaExpr(LambdaBeginLoc, Stmt.get());
+    setEagerCaseExpansions(Stmt.get(), /*Expanded=*/true);
 
     if (!Lambda.isUsable())
       return Lambda;
@@ -5233,7 +5238,7 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
   // of all of them are parsed as part of a handler that is transformed; the
   // match is expanded if one of them had to leave its expansion to it.
   CaseExpansionHandlerRAII ExpandedHandler(
-      *this, !Actions.CurContext->isDependentContext());
+      *this, !Actions.CurContext->isDependentContext(), /*IsMatchArm=*/true);
   SourceLocation IfLoc;
   StmtResult GuardInit;
   Sema::ConditionResult Guard = ParseMatchGuard(IfLoc, GuardInit);

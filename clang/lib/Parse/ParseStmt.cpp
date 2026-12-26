@@ -1642,19 +1642,141 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
   if (!MatchToExpand)
     return CaseConditionPreparation::Ready;
 
+  // The statements of the handler that were expanded where they are written
+  // (expandDeferredCaseStatement) go back to the form that this expansion, and
+  // the enclosing one, transform: a transformation starts from the pattern and
+  // the handler as they were written.
+  restoreEagerCaseExpansions(Handler);
+  restoreEagerCaseExpansions(Increment);
+
   // The statement is part of a handler that an enclosing expansion transforms
   // once per candidate (isParsingCaseExpansionHandler). Leave the condition
   // and the handler as a template has them, and the transformation expands the
   // statement for each of those candidates, with the handler of the candidate.
   if (isParsingCaseExpansionHandler()) {
     ++DeferredCaseExpansions;
-    return CaseConditionPreparation::Ready;
+    PendingDeferredCaseStatement = DeferredCaseStatementParts{
+        Condition, Handler, Increment, MatchToExpand->getMatchLoc(), Kind};
+    return CaseConditionPreparation::Deferred;
   }
 
   if (Actions.ExpandMatchCondition(Condition, MatchToExpand->getMatchLoc(),
                                    Handler, Increment, Kind))
     return CaseConditionPreparation::Invalid;
   return CaseConditionPreparation::Expanded;
+}
+
+void Parser::expandDeferredCaseStatement(Stmt *S) {
+  std::optional<DeferredCaseStatementParts> Parts =
+      std::move(PendingDeferredCaseStatement);
+  PendingDeferredCaseStatement.reset();
+  // A statement in an arm of a match, and one that expands as a constexpr
+  // condition, are left to the transformation.
+  if (!Parts || !S || MatchArmHandlers ||
+      Parts->Kind != Sema::ConditionKind::Boolean ||
+      Parts->Condition.isInvalid() || Parts->Condition.get().first)
+    return;
+
+  Sema::ConditionResult Condition = Parts->Condition;
+  Stmt *Handler = Parts->Handler;
+  Expr *Increment = Parts->Increment;
+  EagerCaseExpansion Source{Condition.get().second, Handler, Increment};
+
+  // The diagnostics of an expansion are those of the expansions that the
+  // transformation of the enclosing statement makes, with the types of each
+  // candidate.
+  bool Failed;
+  {
+    DiagnosticsEngine &Diags = PP.getDiagnostics();
+    bool PreviouslySuppressed = Diags.getSuppressAllDiagnostics();
+    Diags.setSuppressAllDiagnostics(true);
+    llvm::scope_exit RestoreDiagnostics(
+        [&] { Diags.setSuppressAllDiagnostics(PreviouslySuppressed); });
+    Sema::TentativeAnalysisScope Trap(Actions);
+    Failed = Actions.ExpandMatchCondition(Condition, Parts->Loc, Handler,
+                                          Increment, Parts->Kind);
+  }
+  if (Failed || Condition.isInvalid() || Condition.get().first ||
+      !Condition.get().second)
+    return;
+  // The expansion owns the handler: the statement keeps an empty compound
+  // statement where it was written.
+  if (!Handler)
+    Handler = new (Actions.Context)
+        CompoundStmt(Source.Body->getBeginLoc(), Source.Body->getEndLoc());
+
+  if (auto *If = dyn_cast<IfStmt>(S)) {
+    if (If->getCond() != Source.Condition || If->getThen() != Source.Body)
+      return;
+    If->setCond(Condition.get().second);
+    If->setThen(Handler);
+  } else if (auto *While = dyn_cast<WhileStmt>(S)) {
+    if (While->getCond() != Source.Condition || While->getBody() != Source.Body)
+      return;
+    While->setCond(Condition.get().second);
+    While->setBody(Handler);
+  } else if (auto *For = dyn_cast<ForStmt>(S)) {
+    if (For->getCond() != Source.Condition || For->getBody() != Source.Body ||
+        For->getInc() != Source.Increment)
+      return;
+    For->setCond(Condition.get().second);
+    For->setBody(Handler);
+    For->setInc(Increment ? Actions.MakeFullDiscardedValueExpr(Increment).get()
+                          : nullptr);
+  } else {
+    return;
+  }
+  Source.ExpandedCondition = Condition.get().second;
+  Source.ExpandedBody = Handler;
+  Source.ExpandedIncrement = isa<ForStmt>(S) ? cast<ForStmt>(S)->getInc()
+                                             : nullptr;
+  EagerCaseExpansions[S] = Source;
+}
+
+static void setCaseStatementParts(Stmt *S, Expr *Condition, Stmt *Body,
+                                  Expr *Increment) {
+  if (auto *If = dyn_cast<IfStmt>(S)) {
+    If->setCond(Condition);
+    If->setThen(Body);
+  } else if (auto *While = dyn_cast<WhileStmt>(S)) {
+    While->setCond(Condition);
+    While->setBody(Body);
+  } else if (auto *For = dyn_cast<ForStmt>(S)) {
+    For->setCond(Condition);
+    For->setBody(Body);
+    For->setInc(Increment);
+  }
+}
+
+void Parser::setEagerCaseExpansions(Stmt *S, bool Expanded) {
+  if (!S || EagerCaseExpansions.empty())
+    return;
+  auto Found = EagerCaseExpansions.find(S);
+  if (Found == EagerCaseExpansions.end()) {
+    for (Stmt *Child : S->children())
+      setEagerCaseExpansions(Child, Expanded);
+    return;
+  }
+  const EagerCaseExpansion &Parts = Found->second;
+  if (Expanded)
+    setCaseStatementParts(S, Parts.ExpandedCondition, Parts.ExpandedBody,
+                          Parts.ExpandedIncrement);
+  else
+    setCaseStatementParts(S, Parts.Condition, Parts.Body, Parts.Increment);
+}
+
+void Parser::restoreEagerCaseExpansions(Stmt *S) {
+  if (!S || EagerCaseExpansions.empty())
+    return;
+  auto Found = EagerCaseExpansions.find(S);
+  if (Found == EagerCaseExpansions.end()) {
+    for (Stmt *Child : S->children())
+      restoreEagerCaseExpansions(Child);
+    return;
+  }
+  EagerCaseExpansion Source = Found->second;
+  EagerCaseExpansions.erase(Found);
+  setCaseStatementParts(S, Source.Condition, Source.Body, Source.Increment);
 }
 
 StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
@@ -1920,8 +2042,12 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
     ElseStmt = new (Actions.Context) CompoundStmt(ElseStmt.get()->getBeginLoc(),
                                                   ElseStmt.get()->getEndLoc());
 
-  return Actions.ActOnIfStmt(IfLoc, Kind, LParen, InitStmt.get(), Cond, RParen,
-                             Then, ElseLoc, ElseStmt.get());
+  StmtResult IfResult =
+      Actions.ActOnIfStmt(IfLoc, Kind, LParen, InitStmt.get(), Cond, RParen,
+                          Then, ElseLoc, ElseStmt.get());
+  if (Preparation == CaseConditionPreparation::Deferred)
+    expandDeferredCaseStatement(IfResult.get());
+  return IfResult;
 }
 
 StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
@@ -2094,16 +2220,20 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
 
   Stmt *TransformedBody = Body.get();
   Expr *Increment = nullptr;
-  if (PrepareCaseCondition(Cond, WhileLoc, TransformedBody, Increment) ==
-      CaseConditionPreparation::Invalid)
+  CaseConditionPreparation WhilePreparation =
+      PrepareCaseCondition(Cond, WhileLoc, TransformedBody, Increment);
+  if (WhilePreparation == CaseConditionPreparation::Invalid)
     return StmtError();
   assert(!Increment && "while condition acquired an increment");
   if (!TransformedBody)
     TransformedBody = new (Actions.Context)
         CompoundStmt(Body.get()->getBeginLoc(), Body.get()->getEndLoc());
 
-  return Actions.ActOnWhileStmt(WhileLoc, LParen, Cond, RParen,
-                                TransformedBody);
+  StmtResult WhileResult = Actions.ActOnWhileStmt(WhileLoc, LParen, Cond,
+                                                  RParen, TransformedBody);
+  if (WhilePreparation == CaseConditionPreparation::Deferred)
+    expandDeferredCaseStatement(WhileResult.get());
+  return WhileResult;
 }
 
 StmtResult Parser::ParseDoStatement(LabelDecl *PrecedingLabel) {
@@ -2717,9 +2847,12 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   if (Preparation == CaseConditionPreparation::Expanded)
     ThirdPart = Actions.MakeFullDiscardedValueExpr(Increment);
 
-  return Actions.ActOnForStmt(ForLoc, T.getOpenLocation(), FirstPart.get(),
-                              SecondPart, ThirdPart, T.getCloseLocation(),
-                              TransformedBody);
+  StmtResult ForResult = Actions.ActOnForStmt(
+      ForLoc, T.getOpenLocation(), FirstPart.get(), SecondPart, ThirdPart,
+      T.getCloseLocation(), TransformedBody);
+  if (Preparation == CaseConditionPreparation::Deferred)
+    expandDeferredCaseStatement(ForResult.get());
+  return ForResult;
 }
 
 StmtResult Parser::ParseGotoStatement() {

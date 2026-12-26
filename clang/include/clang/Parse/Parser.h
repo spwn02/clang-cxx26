@@ -24,6 +24,7 @@
 #include "clang/Sema/SemaCodeCompletion.h"
 #include "clang/Sema/SemaObjC.h"
 #include "clang/Sema/SemaOpenMP.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLForwardCompat.h"
 #include "llvm/ADT/SmallVector.h"
@@ -4626,7 +4627,11 @@ private:
                                                 InjectedDeclSet *InjectedDecls,
                                                 ForRangeInfo *FRI = nullptr);
   ExprResult BuildCaseForRangeCondition(const ForRangeInfo &FRI);
-  enum class CaseConditionPreparation { Ready, Expanded, Invalid };
+  /// What PrepareCaseCondition did with a case condition: nothing was needed
+  /// (Ready), it expanded the condition (Expanded), it left the expansion to
+  /// the enclosing statement that transforms this one (Deferred), or the
+  /// condition cannot be expanded (Invalid).
+  enum class CaseConditionPreparation { Ready, Expanded, Invalid, Deferred };
   CaseConditionPreparation
   PrepareCaseCondition(Sema::ConditionResult &Condition, SourceLocation Loc,
                        Stmt *&Handler, Expr *&Increment,
@@ -4649,6 +4654,57 @@ private:
   /// that parsed its arms with such expansions pending has to be transformed.
   unsigned DeferredCaseExpansions = 0;
 
+  /// The parts of a statement whose expansion PrepareCaseCondition left to an
+  /// enclosing expansion, for expandDeferredCaseStatement.
+  struct DeferredCaseStatementParts {
+    Sema::ConditionResult Condition;
+    Stmt *Handler;
+    Expr *Increment;
+    SourceLocation Loc;
+    Sema::ConditionKind Kind;
+  };
+  std::optional<DeferredCaseStatementParts> PendingDeferredCaseStatement;
+
+  /// A statement in the handler of an enclosing expansion, expanded where it
+  /// is written, and the condition, body and increment it had before: the
+  /// enclosing expansion transforms the statement from those.
+  struct EagerCaseExpansion {
+    Expr *Condition;
+    Stmt *Body;
+    Expr *Increment;
+    /// The condition, body and increment of the expanded statement.
+    Expr *ExpandedCondition = nullptr;
+    Stmt *ExpandedBody = nullptr;
+    Expr *ExpandedIncrement = nullptr;
+  };
+  llvm::DenseMap<const Stmt *, EagerCaseExpansion> EagerCaseExpansions;
+
+  /// How many handlers of the arms of a match are being parsed. The expansion
+  /// of a match is not made from statements restored to their source.
+  unsigned MatchArmHandlers = 0;
+
+  /// Expands the case condition of the statement \p S that
+  /// PrepareCaseCondition deferred, so that the code of the handler it is in
+  /// can be evaluated while that handler is parsed: the constant expressions
+  /// (a static_assert, the initializer of a constexpr variable, an array bound)
+  /// that call a lambda with such a statement in it. The expansion of the
+  /// enclosing statement transforms the statement as it was written (see
+  /// restoreEagerCaseExpansions); a statement that cannot be expanded here is
+  /// left deferred.
+  void expandDeferredCaseStatement(Stmt *S);
+
+  /// Returns the statements in \p S that expandDeferredCaseStatement expanded
+  /// to what they were before, for good: the enclosing expansion transforms
+  /// them.
+  void restoreEagerCaseExpansions(Stmt *S);
+
+  /// Puts the statements in \p S that expandDeferredCaseStatement expanded
+  /// back to what they were before (\p Expanded false), or expanded again. The
+  /// analysis of a lambda that is parsed in a handler sees the lambda as it
+  /// is written, the way it is when it is a pattern of the transformation of
+  /// the handler.
+  void setEagerCaseExpansions(Stmt *S, bool Expanded);
+
   /// Whether the code being parsed is part of a handler (or the guard) that an
   /// enclosing case condition or match expands later. A lambda in the handler
   /// is transformed with it; a local class is not.
@@ -4663,15 +4719,23 @@ private:
   class CaseExpansionHandlerRAII {
     Parser &P;
     bool Active;
+    bool IsMatchArm;
 
   public:
-    CaseExpansionHandlerRAII(Parser &P, bool Active) : P(P), Active(Active) {
-      if (Active)
+    CaseExpansionHandlerRAII(Parser &P, bool Active, bool IsMatchArm = false)
+        : P(P), Active(Active), IsMatchArm(IsMatchArm) {
+      if (Active) {
         P.CaseExpansionHandlerContexts.push_back(P.Actions.CurContext);
+        if (IsMatchArm)
+          ++P.MatchArmHandlers;
+      }
     }
     ~CaseExpansionHandlerRAII() {
-      if (Active)
+      if (Active) {
         P.CaseExpansionHandlerContexts.pop_back();
+        if (IsMatchArm)
+          --P.MatchArmHandlers;
+      }
     }
     CaseExpansionHandlerRAII(const CaseExpansionHandlerRAII &) = delete;
     CaseExpansionHandlerRAII &
