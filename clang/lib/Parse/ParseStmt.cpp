@@ -1584,10 +1584,16 @@ struct MisleadingIndentationChecker {
 bool Parser::isParsingCaseExpansionHandler() const {
   for (DeclContext *Root : CaseExpansionHandlerContexts) {
     // A lambda in the handler is transformed with the handler, the way its body
-    // is when the handler is instantiated; any other context is not.
+    // is when the handler is instantiated, and so is the body of a block and
+    // the region of a captured statement (an OpenMP construct): they hold
+    // statements of the handler. Any other context is not (a local class).
     for (DeclContext *DC = Actions.CurContext; DC;) {
       if (DC == Root)
         return true;
+      if (isa<BlockDecl, CapturedDecl>(DC)) {
+        DC = DC->getParent();
+        continue;
+      }
       auto *Method = dyn_cast<CXXMethodDecl>(DC);
       if (!Method || !Method->getParent()->isLambda())
         break;

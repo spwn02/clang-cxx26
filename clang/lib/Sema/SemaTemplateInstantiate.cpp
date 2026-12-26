@@ -1730,6 +1730,26 @@ namespace {
       return Result;
     }
 
+    /// The expansion of case conditions and matches in the code of a function
+    /// that does not depend on template arguments (Sema::ExpandMatchCondition,
+    /// Sema::ExpandDeferredMatchSelectExpr) transforms code that was parsed in
+    /// that function: a match in it that was expanded already has the arms that
+    /// were written, and is expanded again from them. The transformation of a
+    /// lambda in that code is part of the expansion (it is a context of its own,
+    /// the only one that the transformation itself pushes).
+    bool transformsExpandedMatchFromWrittenArms() const {
+      return TemplateArgs.getNumLevels() == 0 &&
+             llvm::all_of(SemaRef.CodeSynthesisContexts,
+                          [](const Sema::CodeSynthesisContext &Ctx) {
+                            return Ctx.Kind ==
+                                       Sema::CodeSynthesisContext::
+                                           PatternMatchingExpansion ||
+                                   Ctx.Kind ==
+                                       Sema::CodeSynthesisContext::
+                                           LambdaExpressionSubstitution;
+                          });
+    }
+
     void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> NewDecls) {
       if (Old->isParameterPack() &&
           (NewDecls.size() != 1 || !NewDecls.front()->isParameterPack())) {
@@ -2315,6 +2335,20 @@ bool TemplateInstantiator::maybeInstantiateFunctionParameterToScope(
 }
 
 Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
+  // A local class or enumeration of a function that does not depend on the
+  // template arguments (the handler of a case condition that is expanded for
+  // each of its candidates is such a function) is not substituted: nothing in
+  // it depends on the candidate, and the names that the transformed code uses
+  // for its members and enumerators are those of the declaration that was
+  // parsed. An instantiation would be a second type next to the first one.
+  if (auto *Tag = dyn_cast<TagDecl>(D);
+      Tag && Tag->getDeclContext()->isFunctionOrMethod() &&
+      !Tag->getDeclContext()->isDependentContext()) {
+    auto *Record = dyn_cast<CXXRecordDecl>(Tag);
+    if (!Record || !Record->isLambda())
+      return D;
+  }
+
   Decl *Inst = getSema().SubstDecl(D, getSema().CurContext, TemplateArgs);
   if (!Inst)
     return nullptr;

@@ -1022,6 +1022,19 @@ public:
     return getSema().CurContext->isDependentContext();
   }
 
+  /// Whether a match that was expanded already is transformed from the arms
+  /// as they were written, and not from its instantiations. The instantiations
+  /// of an arm are the candidates of its pattern, each of which holds the whole
+  /// pattern with the alternatives that it selected: transforming them selects
+  /// the alternatives again, for each of them, and the arms are redundant. An
+  /// expansion of the code of a function that does not depend on template
+  /// arguments (the handler of a case condition, which is expanded again for
+  /// each candidate of that condition) has the written arms and starts from
+  /// them, like the statements of such a handler. The arms of a match that a
+  /// template instantiation made are those of the template, and the
+  /// transformation of its result starts from the instantiations.
+  bool transformsExpandedMatchFromWrittenArms() const { return false; }
+
   /// Transform the handler of a case condition, or the handler of an arm of a
   /// match, once for a candidate: the expansion transforms the same handler
   /// once for each of its candidates. A transformation that declares things
@@ -20251,8 +20264,10 @@ template <typename Derived>
 auto TreeTransform<Derived>::TransformCaseConditionChain(
     Expr *Condition, Stmt *Handler, Expr *Increment,
     bool SelectConstexprHandler) -> CaseConditionTransformResult {
-  if (auto *Constant = dyn_cast<ConstantExpr>(Condition->IgnoreParens()))
-    Condition = Constant->getSubExpr();
+  // The condition of a statement is wrapped as the statement needs it: in the
+  // cleanups of the temporaries of a term that is not a case condition (a
+  // `match (...)` of its own), in a constant. The chain is what is inside.
+  Condition = MatchTestExpr::getConditionSubExpr(Condition);
 
   SmallVector<CaseConditionElement, 4> Elements;
   // The parser nests the operands of `&&` to the left; a condition that was
@@ -20408,6 +20423,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   SmallVector<MatchTestInstantiation, 4> Instantiations;
   Sema::MatchAlternativeSelectionPlan SelectionPlan;
   bool HasViableCandidate = false;
+  // Why the first candidate that did not apply to the subject did not.
+  std::optional<PartialDiagnosticAt> NoViableReason;
 
   bool PatternHasAlternativeChoice =
       Sema::MatchAlternativeSelectionPlan::isRequired(E->getPattern());
@@ -20454,11 +20471,18 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
 
     bool NoMatch = false;
     if (PatternHasAlternativeChoice) {
-      Sema::SFINAETrap Trap(getSema(), /*WithAccessChecking=*/true);
+      sema::TemplateDeductionInfo Info(E->getPattern()->getBeginLoc());
+      Sema::SFINAETrap Trap(getSema(), Info);
       if (TransformAndCheckPattern()) {
         if (!ProjectionCache.CandidateIsNotViable &&
             !Trap.hasErrorOccurred())
           return ExprError();
+        if (!NoViableReason && Info.hasSFINAEDiagnostic()) {
+          PartialDiagnosticAt Reason{SourceLocation(),
+                                     PartialDiagnostic::NullDiagnostic()};
+          Info.takeSFINAEDiagnostic(Reason);
+          NoViableReason.emplace(std::move(Reason));
+        }
         NoMatch = true;
       }
     } else if (TransformAndCheckPattern()) {
@@ -20564,7 +20588,13 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   }
 
   if (!HasViableCandidate || Instantiations.empty()) {
-    if (SelectionPlan.SawAlternativeChoice)
+    // The pattern applies to no candidate: that is an error, as it is where the
+    // type of the subject is known when the pattern is checked. A candidate that
+    // fails before any alternative is chosen (a braced alternative with no state
+    // for the type) left its reason with the trap.
+    if (!SelectionPlan.SawAlternativeChoice && NoViableReason)
+      getSema().Diag(NoViableReason->first, NoViableReason->second);
+    else
       getSema().Diag(E->getPattern()->getBeginLoc(),
                      diag::err_braced_alternative_no_viable_state)
           << LHS.get()->getType();
@@ -20739,7 +20769,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   SmallVector<MatchCase, 32> SourceCases(E->getCases());
   SmallVector<MatchCase, 32> CasesToTransform;
   SmallVector<unsigned, 32> SourceCaseIndices;
-  if (E->getCaseInstantiations().empty()) {
+  if (E->getCaseInstantiations().empty() ||
+      getDerived().transformsExpandedMatchFromWrittenArms()) {
     CasesToTransform.append(E->getCases().begin(), E->getCases().end());
     for (unsigned I = 0; I != E->getNumCases(); ++I)
       SourceCaseIndices.push_back(I);

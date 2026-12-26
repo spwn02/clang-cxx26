@@ -128,6 +128,7 @@ namespace {
     void PrintRawDecl(Decl *D);
     void PrintRawDeclStmt(const DeclStmt *S);
     void PrintRawIfStmt(IfStmt *If);
+    void PrintRangeLoopVariable(VarDecl *LoopVar, Stmt *&Body);
     void PrintCaseConditionContinuations(const ExpandedCaseCondition &Expanded);
     void PrintRawCXXCatchStmt(CXXCatchStmt *Catch);
     void PrintCallArgs(CallExpr *E);
@@ -478,17 +479,39 @@ void StmtPrinter::VisitObjCForCollectionStmt(ObjCForCollectionStmt *Node) {
   PrintControlledStmt(Node->getBody());
 }
 
+// A range-for or expansion statement whose heading is a pattern (`for (case P :
+// r)`) declares a hidden variable for the element and holds an if statement
+// with the case condition as its body: that is what is printed as the heading
+// that was written, and the handler of the pattern is the body.
+void StmtPrinter::PrintRangeLoopVariable(VarDecl *LoopVar, Stmt *&Body) {
+  if (auto *Filter = dyn_cast_or_null<IfStmt>(Body);
+      Filter && Filter->getCond() && Filter->getLParenLoc().isInvalid() &&
+      LoopVar->isImplicit() &&
+      LoopVar->getName().starts_with("__match_element")) {
+    if (auto *Condition = dyn_cast_or_null<CaseConditionExpr>(
+            MatchTestExpr::getConditionSubExpr(Filter->getCond()))) {
+      OS << "case ";
+      PrintMatchPattern(Condition->getPattern());
+      Stmt *Handler = getExpandedCaseCondition(Filter->getCond()).Handler;
+      Body = Handler ? Handler : Filter->getThen();
+      return;
+    }
+  }
+  PrintingPolicy SubPolicy(Policy);
+  SubPolicy.SuppressInitializers = true;
+  LoopVar->print(OS, SubPolicy, IndentLevel);
+}
+
 void StmtPrinter::VisitCXXForRangeStmt(CXXForRangeStmt *Node) {
   Indent() << "for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 5);
-  PrintingPolicy SubPolicy(Policy);
-  SubPolicy.SuppressInitializers = true;
-  Node->getLoopVariable()->print(OS, SubPolicy, IndentLevel);
+  Stmt *Body = Node->getBody();
+  PrintRangeLoopVariable(Node->getLoopVariable(), Body);
   OS << " : ";
   PrintExpr(Node->getRangeInit());
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Body);
 }
 
 void StmtPrinter::VisitMSDependentExistsStmt(MSDependentExistsStmt *Node) {
@@ -3111,14 +3134,13 @@ void StmtPrinter::VisitCXXIndeterminateExpansionStmt(
   Indent() << "template for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 14);
-  PrintingPolicy SubPolicy(Policy);
-  SubPolicy.SuppressInitializers = true;
-  Node->getExpansionVariable()->print(OS, SubPolicy, IndentLevel);
+  Stmt *Body = Node->getBody();
+  PrintRangeLoopVariable(Node->getExpansionVariable(), Body);
   OS << " : ";
   PrintExpr(cast<CXXIndeterminateExpansionSelectExpr>(
                 ignoreExpansionCleanups(Node->getExpansionVariable()->getInit()))->getRangeExpr());
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Body);
 }
 
 void StmtPrinter::VisitCXXDestructurableExpansionStmt(
@@ -3126,15 +3148,14 @@ void StmtPrinter::VisitCXXDestructurableExpansionStmt(
   Indent() << "template for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 14);
-  PrintingPolicy SubPolicy(Policy);
-  SubPolicy.SuppressInitializers = true;
-  Node->getExpansionVariable()->print(OS, SubPolicy, IndentLevel);
+  Stmt *Body = Node->getBody();
+  PrintRangeLoopVariable(Node->getExpansionVariable(), Body);
   OS << " : ";
   PrintExpr(cast<CXXDestructurableExpansionSelectExpr>(
                 ignoreExpansionCleanups(Node->getExpansionVariable()->getInit()))
                 ->getDecompositionDecl()->getInit());
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Body);
 }
 
 void StmtPrinter::VisitCXXIterableExpansionStmt(
@@ -3142,15 +3163,14 @@ void StmtPrinter::VisitCXXIterableExpansionStmt(
   Indent() << "template for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 14);
-  PrintingPolicy SubPolicy(Policy);
-  SubPolicy.SuppressInitializers = true;
-  Node->getExpansionVariable()->print(OS, SubPolicy, IndentLevel);
+  Stmt *Body = Node->getBody();
+  PrintRangeLoopVariable(Node->getExpansionVariable(), Body);
   OS << " : ";
   PrintExpr(cast<CXXIterableExpansionSelectExpr>(
                 ignoreExpansionCleanups(Node->getExpansionVariable()->getInit()))
                 ->getRangeVar()->getInit());
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Body);
 }
 
 void StmtPrinter::VisitCXXInitListExpansionStmt(
@@ -3158,14 +3178,13 @@ void StmtPrinter::VisitCXXInitListExpansionStmt(
   Indent() << "template for (";
   if (Node->getInit())
     PrintInitStmt(Node->getInit(), 14);
-  PrintingPolicy SubPolicy(Policy);
-  SubPolicy.SuppressInitializers = true;
-  Node->getExpansionVariable()->print(OS, SubPolicy, IndentLevel);
+  Stmt *Body = Node->getBody();
+  PrintRangeLoopVariable(Node->getExpansionVariable(), Body);
   OS << " : ";
   PrintExpr(cast<CXXExpansionInitListSelectExpr>(
                 ignoreExpansionCleanups(Node->getExpansionVariable()->getInit()))->getRangeExpr());
   OS << ")";
-  PrintControlledStmt(Node->getBody());
+  PrintControlledStmt(Body);
 }
 
 void StmtPrinter::VisitCXXExpansionInitListExpr(

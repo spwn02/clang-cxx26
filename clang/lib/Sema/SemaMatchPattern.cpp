@@ -1822,9 +1822,22 @@ Sema::ActOnOrPattern(ArrayRef<MatchPattern *> Alternatives,
   collectPatternBindingInterface(Alternatives.front(), ExpectedBindings);
   SmallVector<QualType, 4> InterfaceTypes;
   InterfaceTypes.reserve(ExpectedBindings.size());
+  // A binding declared with a placeholder (`auto v`) has the type that the
+  // alternative the subject selects deduces for it; the interface has none
+  // that is known before then, and the code that follows the pattern is
+  // checked with a dependent one, like the one of bindings of different types.
+  auto HasUndeducedType = [](const ValueDecl *Binding) {
+    QualType Type = Binding->getType();
+    if (Type.isNull())
+      return false;
+    const DeducedType *DT = Type->getContainedDeducedType();
+    return DT && !DT->isDeduced();
+  };
   for (ValueDecl *Binding : ExpectedBindings)
-    InterfaceTypes.push_back(Binding->isParameterPack() ? QualType()
-                                                        : Binding->getType());
+    InterfaceTypes.push_back(
+        Binding->isParameterPack() || HasUndeducedType(Binding)
+            ? QualType()
+            : Binding->getType());
   for (MatchPattern *Alternative : Alternatives.drop_front()) {
     SmallVector<ValueDecl *, 4> ActualBindings;
     collectPatternBindingInterface(Alternative, ActualBindings);
