@@ -1454,6 +1454,27 @@ int k = both!($both[[tar$tokp^get]]);
   }
 }
 
+TEST(RenameTest, MacroReferenceOtherEntityBeatsAnchor) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The bodies splice the tokens as lib::target (anchors), but their records
+  // name lib::widget: the macro owns what a token means, so renaming
+  // lib::target does not edit them, whatever the records' rename flags.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { int [[tar^get]] = 1; struct widget {}; }
+__macro other(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget, true); return @@{ ((void)lib::\(ts[0]), 0) }; }
+__macro other_plain(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); return @@{ ((void)lib::\(ts[0]), 0) }; }
+int c = other!(target);
+int d = other_plain!(target);
+int u = lib::[[target]];
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
 TEST(RenameTest, MacroInvocationLocatedErrorRefusesUnrecordedToken) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";
@@ -1586,6 +1607,100 @@ int f() { return !([[count]]); }
   auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
   ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
   EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
+TEST(RenameTest, MacroInvocationLocalSymbolScope) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A function-local symbol is named only inside its function: an unproven
+  // token of an invocation in another function does not refuse renaming it,
+  // one inside its function does, and so does one in a directive outside it
+  // (a #define can be expanded inside the function).
+  std::string Prelude = std::string(MacroRecordPrelude) + R"cpp(
+namespace lib { struct widget {}; }
+__macro half(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::widget); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+)cpp";
+  {
+    Annotations Code(Prelude + R"cpp(
+int g() { return half!(a x); } // error-ok
+int f() { int [[^x]] = 1; return [[x]]; }
+)cpp");
+    TestTU TU = macroRecordTU(Code);
+    ParsedAST AST = TU.build();
+    auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+  }
+  {
+    Annotations Code(Prelude + R"cpp(
+int g() { return half!(a x); } // error-ok
+int f() { int ^x = 1; int h = half!(a $tok[[x]]); return x + h; }
+)cpp");
+    TestTU TU = macroRecordTU(Code);
+    ParsedAST AST = TU.build();
+    auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                           "the invocation reported an error and the token "
+                           "has no record"));
+  }
+  {
+    Annotations Code(Prelude + R"cpp(
+#define USE half!(a $tok[[x]])
+int f() { int ^x = 1; return x; }
+)cpp");
+    TestTU TU = macroRecordTU(Code);
+    ParsedAST AST = TU.build();
+    auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                           "the invocation did not expand"));
+  }
+}
+
+TEST(RenameTest, MacroInvocationInInactiveCodeIsSkipped) {
+  // Inactive code means nothing to the rename: an invocation in it does not
+  // refuse (in the preamble or after it), while one in active code (here an
+  // unused #define, which has no record) still does.
+  Annotations Inactive(R"cpp(#if 0
+int y = ignore!(target);
+#endif
+int [[tar^get]] = 1;
+#if 0
+int z = ignore!(target);
+#endif
+int u = [[target]];
+)cpp");
+  Annotations Active(R"cpp(
+int tar^get = 1;
+#if 0
+int z = ignore!(target);
+#endif
+#define CALL ignore!($tok[[target]])
+)cpp");
+  {
+    TestTU TU = TestTU::withCode(Inactive.code());
+    TU.ExtraArgs.push_back("-std=c++29");
+    ParsedAST AST = TU.build();
+    auto Result =
+        rename({Inactive.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_THAT(Result->LocalChanges,
+                UnorderedElementsAreArray(Inactive.ranges()));
+  }
+  {
+    TestTU TU = TestTU::withCode(Active.code());
+    TU.ExtraArgs.push_back("-std=c++29");
+    ParsedAST AST = TU.build();
+    auto Result =
+        rename({Active.point(), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Active.range("tok"),
+                           "the invocation did not expand"));
+  }
 }
 
 TEST(RenameTest, PatternMatching) {

@@ -18,6 +18,7 @@
 #include "support/Logger.h"
 #include "support/Trace.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTTypeTraits.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
@@ -511,7 +512,9 @@ llvm::Error macroRenameError(llvm::StringRef FilePath,
 // Cross-file rename does not build ASTs for the other affected files, so
 // nothing proves what an old-name identifier inside one of their macro
 // invocations means: the first such token that is not one of the file's
-// edits (Proven, its adjusted index ranges).
+// edits (Proven, its adjusted index ranges). The text is scanned without a
+// preprocessor, a conservative limit: an invocation in an inactive region of
+// the file refuses too, unlike in the main file.
 std::optional<QuoteTokenOccurrence>
 findMacroInvocationTokenInText(llvm::StringRef Code, llvm::StringRef Name,
                                llvm::ArrayRef<Range> Proven,
@@ -778,13 +781,59 @@ renameThroughRefusal(ParsedAST &AST, const MacroRecordTable::Extent &E,
   return std::nullopt;
 }
 
+// The stretch of the main file in which a function-local symbol can be
+// named: the definition of the outermost function around it, declarator
+// included (a parameter can be named in the parameter list or a trailing
+// return type). None when the symbol is not declared in a function (a member
+// of a local class can be named through a deduced return type), or when that
+// function is not written as one stretch of the main file (a lambda outside
+// any function, or a definition from a macro expansion).
+std::optional<std::pair<unsigned, unsigned>>
+localSymbolScope(const NamedDecl &ND, const SourceManager &SM) {
+  if (!ND.getDeclContext()->isFunctionOrMethod())
+    return std::nullopt;
+  const DeclContext *Outermost = nullptr;
+  for (const DeclContext *DC = ND.getParentFunctionOrMethod(); DC;
+       DC = Decl::castFromDeclContext(DC)->getParentFunctionOrMethod())
+    Outermost = DC;
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Outermost);
+  if (!Function || isLambdaCallOperator(Function))
+    return std::nullopt;
+  SourceRange R = Function->getSourceRange();
+  if (R.isInvalid() || R.getBegin().isMacroID() || R.getEnd().isMacroID() ||
+      SM.getFileID(R.getBegin()) != SM.getMainFileID() ||
+      SM.getFileID(R.getEnd()) != SM.getMainFileID())
+    return std::nullopt;
+  unsigned Begin = SM.getFileOffset(R.getBegin());
+  unsigned End = SM.getFileOffset(R.getEnd());
+  if (End < Begin)
+    return std::nullopt;
+  return std::make_pair(Begin, End);
+}
+
+// Whether Offset is on the (logical) line of a preprocessor directive.
+bool onDirectiveLine(llvm::StringRef Code, unsigned Offset) {
+  auto LineStart = [&](size_t At) {
+    size_t Newline = Code.rfind('\n', At);
+    return Newline == llvm::StringRef::npos ? 0 : Newline + 1;
+  };
+  size_t Start = LineStart(Offset);
+  // A line continues the one before it when that one ends in a backslash.
+  while (Start != 0 && Code.substr(0, Start - 1).rtrim('\r').ends_with("\\"))
+    Start = LineStart(Start - 1);
+  return Code.substr(Start).ltrim(" \t\f\v").starts_with("#");
+}
+
 // The rename rule for identifiers in macro invocations of the main file: a
 // token spelled like the renamed symbol that nothing proves to be another
 // symbol's, or to be left alone by the macro, refuses the rename. Proven:
 // the location of any decl's declaration or reference in the AST (edited
 // when the decl is the renamed one), a quote token whose expansions resolve
 // it to one symbol, an agreeing reference record, or an invocation that
-// expanded and kept its records.
+// expanded and kept its records. Not considered: a token in an inactive
+// preprocessor region (the rest of the rename ignores inactive code too),
+// and, for a function-local symbol, a token outside its function, unless it
+// is in a directive (a #define can be expanded inside the function).
 llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
                                        const NamedDecl &RenameDecl,
                                        llvm::StringRef MainFilePath) {
@@ -793,8 +842,23 @@ llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
     return llvm::Error::success();
   const SourceManager &SM = AST.getSourceManager();
   const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
+  llvm::StringRef Code = SM.getBufferData(SM.getMainFileID());
+  const std::vector<Range> &Skipped = AST.getMacros().SkippedRanges;
+  std::optional<std::pair<unsigned, unsigned>> Scope =
+      localSymbolScope(RenameDecl, SM);
+  auto Ignored = [&](unsigned Offset) {
+    if (Scope && (Offset < Scope->first || Offset > Scope->second) &&
+        !onDirectiveLine(Code, Offset))
+      return true;
+    if (Skipped.empty())
+      return false;
+    Position P = offsetToPosition(Code, Offset);
+    return llvm::any_of(Skipped, [&](const Range &R) { return R.contains(P); });
+  };
   std::optional<llvm::DenseSet<unsigned>> Referenced;
   auto Proven = [&](unsigned Offset) {
+    if (Ignored(Offset))
+      return true;
     SourceLocation Loc = SM.getComposedLoc(SM.getMainFileID(), Offset);
     if (const QuoteTokenTable::Resolution *R = QuoteTokens.lookup(Loc, SM);
         R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
@@ -807,6 +871,10 @@ llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
       AST.getMacroRecordTable().unprovenOccurrences(
           Identifier->getName(),
           AST.getTokens().spelledTokens(SM.getMainFileID()), SM, Proven);
+  // Disagreeing records refuse before Proven is asked.
+  llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
+    return Ignored(U.Offset);
+  });
   if (Unproven.empty())
     return llvm::Error::success();
   return macroRenameError(
@@ -820,9 +888,10 @@ llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
 // reference to the renamed symbol with rename_through is edited, when it is
 // one token spelled like the symbol, and refuses the rename otherwise. An
 // occurrence (AST or quote) under an agreeing record is edited only when
-// that record is such a reference: a record without rename_through says the
-// macro does not rename the symbol there ("K3 beats an anchor"). An
-// occurrence under disagreeing records refuses the rename.
+// that record is such a reference: the macro owns what the token means, so a
+// record without rename_through, or one naming another entity whatever its
+// rename flag, leaves the token alone ("K3 beats an anchor"). An occurrence
+// under disagreeing records refuses the rename.
 llvm::Error applyMacroReferences(ParsedAST &AST, const NamedDecl &RenameDecl,
                                  llvm::StringRef MainFilePath,
                                  std::vector<SourceLocation> &Locs) {
