@@ -20637,6 +20637,17 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   LocalInstantiationScope MatchScope(getSema(),
                                      /*CombineWithOuterScope=*/true);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
+  // The subject, the patterns and the handlers hold full-expressions (the
+  // hidden subject, a binding, a handler): the odr-uses that they finish are
+  // theirs, and those of the expression that the match is an operand of are
+  // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
+  // and not odr-used, in a lambda without a capture).
+  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
+  if (!getSema().ExprEvalContexts.back().isUnevaluated() &&
+      !getSema().ExprEvalContexts.back().isConstantEvaluated())
+    MatchEvaluation.emplace(getSema(),
+                            getSema().ExprEvalContexts.back().Context,
+                            Sema::ReuseLambdaContextDecl);
   StmtResult Init = getDerived().TransformStmt(E->getInitStmt());
   if (Init.isInvalid())
     return ExprError();
@@ -20667,17 +20678,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
-  // The subject, the patterns and the handlers hold full-expressions (the
-  // hidden subject, a binding, a handler): the odr-uses that they finish are
-  // theirs, and those of the expression that the match is an operand of are
-  // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
-  // and not odr-used, in a lambda without a capture).
-  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
-  if (!getSema().ExprEvalContexts.back().isUnevaluated() &&
-      !getSema().ExprEvalContexts.back().isConstantEvaluated())
-    MatchEvaluation.emplace(getSema(),
-                            getSema().ExprEvalContexts.back().Context,
-                            Sema::ReuseLambdaContextDecl);
   }
   if (LHS.isInvalid())
     return ExprError();
@@ -20803,6 +20803,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // because its pattern did not apply, and why (-Wmatch-case-never-selected).
   struct {
     bool Dependent = false;
+    // Whether the substitution settled the case: a kept match is transformed
+    // again, and a case whose pattern or subject still depends on what that
+    // transformation substitutes (a parameter of a generic lambda) is not
+    // settled by this one.
+    bool Settled = true;
     bool NotApplicable = false;
     std::optional<PartialDiagnosticAt> Reason;
   } CaseApplicability;
@@ -20821,6 +20826,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                           ExprDependence::Instantiation);
     SourceCases[CaseIndex].MaybeUseful |= IsSubstitutionDependent;
     CaseApplicability.Dependent = IsSubstitutionDependent;
+    CaseApplicability.Settled = true;
     CaseApplicability.NotApplicable = false;
     CaseApplicability.Reason.reset();
     bool AllowsSubstitutionFailure =
@@ -20834,17 +20840,20 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                                            KeepUnattached);
       ActionResult<MatchPattern *> Pattern = getDerived().TransformPattern(
           Case.Pattern, LHS.get() != E->getSubject());
-    // Whether the substitution settled the case: a kept match is transformed
-    // again, and a case whose pattern or subject still depends on what that
-    // transformation substitutes (a parameter of a generic lambda) is not
-    // settled by this one.
-    bool Settled = true;
       if (Pattern.isInvalid())
         return true;
       TransformedPattern = Pattern.get();
       ProjectionCache.CandidateUsefulness.RootPattern = TransformedPattern;
       return getSema().CheckCompleteMatchPattern(
           LHS.get(), TransformedPattern, PatternState, &ProjectionCache);
+    };
+    auto NoteSettled = [&] {
+      CaseApplicability.Settled =
+          !KeepUnattached ||
+          (!LHS.get()->isInstantiationDependent() &&
+           (!TransformedPattern ||
+            !(TransformedPattern->getDependence() &
+              ExprDependence::Instantiation)));
     };
     if (AllowsSubstitutionFailure) {
       // The uses of a variable that the subject left pending are the match's
@@ -20857,11 +20866,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       Sema::SFINAETrap Trap(getSema(), Info);
       if (TransformAndCheckPattern()) {
         if (ProjectionCache.CandidateUsefulness.IsNotUseful)
-    CaseApplicability.Settled = true;
           return TransformCaseResult::NotUseful;
         if (!ProjectionCache.CandidateIsNotViable && !Trap.hasErrorOccurred())
           return TransformCaseResult::Error;
         CaseApplicability.NotApplicable = true;
+        NoteSettled();
         if (Info.hasSFINAEDiagnostic()) {
           PartialDiagnosticAt Reason{SourceLocation(),
                                      PartialDiagnostic::NullDiagnostic()};
@@ -20874,18 +20883,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Error;
     }
 
+    NoteSettled();
     if (getSema().CheckConstantExpressionPatterns(TransformedPattern))
       return TransformCaseResult::Error;
 
     getDerived().RemapSelectedOrPatternBindings(
-    auto NoteSettled = [&] {
-      CaseApplicability.Settled =
-          !KeepUnattached ||
-          (!LHS.get()->isInstantiationDependent() &&
-           (!TransformedPattern ||
-            !(TransformedPattern->getDependence() &
-              ExprDependence::Instantiation)));
-    };
         Case.Pattern, TransformedPattern, PatternState, KeepUnattached);
     if (KeepUnattached)
       getDerived().KeepSourcePatternPacks(Case.Pattern, TransformedPattern);
@@ -20901,7 +20903,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // has it (a pattern of another arity does not), and the arms after it are
     // not redundant before then.
     bool ContributesCoverage =
-        NoteSettled();
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
         !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
         !LHS.get()->isTypeDependent();
@@ -20914,7 +20915,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
 
     if (Usefulness == Sema::MatchPatternUsefulness::NotUseful)
       return TransformCaseResult::NotUseful;
-    NoteSettled();
 
     // The arm of a kept match that is not selected stays as written, with its
     // pattern: the later transformation has the same arm to select, and the

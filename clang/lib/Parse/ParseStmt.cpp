@@ -1649,15 +1649,15 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
   // the handler as they were written.
   restoreEagerCaseExpansions(Handler);
   restoreEagerCaseExpansions(Increment);
+  restoreEagerCaseExpansions(ConditionExpr);
+  if (VarDecl *ConditionVar = Condition.get().first)
+    restoreEagerCaseExpansions(ConditionVar->getInit());
 
   // The statement is part of a handler that an enclosing expansion transforms
   // once per candidate (isParsingCaseExpansionHandler). Leave the condition
   // and the handler as a template has them, and the transformation expands the
   // statement for each of those candidates, with the handler of the candidate.
   if (isParsingCaseExpansionHandler()) {
-  restoreEagerCaseExpansions(ConditionExpr);
-  if (VarDecl *ConditionVar = Condition.get().first)
-    restoreEagerCaseExpansions(ConditionVar->getInit());
     ++DeferredCaseExpansions;
     PendingDeferredCaseStatement = DeferredCaseStatementParts{
         Condition, Handler, Increment, MatchToExpand->getMatchLoc(), Kind};
@@ -1670,12 +1670,6 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
   return CaseConditionPreparation::Expanded;
 }
 
-void Parser::expandDeferredCaseStatement(Stmt *S) {
-  std::optional<DeferredCaseStatementParts> Parts =
-      std::move(PendingDeferredCaseStatement);
-  PendingDeferredCaseStatement.reset();
-  // A statement in an arm of a match, and one that expands as a constexpr
-  // condition, are left to the transformation.
 namespace {
 /// Calls a function on every statement of a tree before the parts of that
 /// statement are visited, the statements that children() does not reach
@@ -1705,6 +1699,12 @@ static void collectLabelStatements(
   }).TraverseStmt(S);
 }
 
+void Parser::expandDeferredCaseStatement(Stmt *S) {
+  std::optional<DeferredCaseStatementParts> Parts =
+      std::move(PendingDeferredCaseStatement);
+  PendingDeferredCaseStatement.reset();
+  // A statement in an arm of a match, and one that expands as a constexpr
+  // condition, are left to the transformation.
   if (!Parts || !S || MatchArmHandlers ||
       Parts->Kind != Sema::ConditionKind::Boolean ||
       Parts->Condition.isInvalid() || Parts->Condition.get().first)
@@ -1719,30 +1719,30 @@ static void collectLabelStatements(
   // transformation of the enclosing statement makes, with the types of each
   // candidate.
   bool Failed;
-  {
-    DiagnosticsEngine &Diags = PP.getDiagnostics();
-    bool PreviouslySuppressed = Diags.getSuppressAllDiagnostics();
-    Diags.setSuppressAllDiagnostics(true);
-    llvm::scope_exit RestoreDiagnostics(
-        [&] { Diags.setSuppressAllDiagnostics(PreviouslySuppressed); });
   // The expansion points the labels of the handler it transforms to the labels
   // of the copies, and the handler it was made from stays in the tree (see
   // EagerCaseExpansion): the labels are put back, for a jump to them to be
   // analyzed in the form that was written.
   SmallVector<std::pair<LabelDecl *, LabelStmt *>, 4> Labels;
   collectLabelStatements(Source.Body, Labels);
+  {
+    DiagnosticsEngine &Diags = PP.getDiagnostics();
+    bool PreviouslySuppressed = Diags.getSuppressAllDiagnostics();
+    Diags.setSuppressAllDiagnostics(true);
+    llvm::scope_exit RestoreDiagnostics(
+        [&] { Diags.setSuppressAllDiagnostics(PreviouslySuppressed); });
     Sema::TentativeAnalysisScope Trap(Actions);
     Failed = Actions.ExpandMatchCondition(Condition, Parts->Loc, Handler,
                                           Increment, Parts->Kind);
   }
+  for (auto [Label, Statement] : Labels)
+    Label->setStmt(Statement);
   if (Failed || Condition.isInvalid() || Condition.get().first ||
       !Condition.get().second)
     return;
   // The expansion owns the handler: the statement keeps an empty compound
   // statement where it was written.
   if (!Handler)
-  for (auto [Label, Statement] : Labels)
-    Label->setStmt(Statement);
     Handler = new (Actions.Context)
         CompoundStmt(Source.Body->getBeginLoc(), Source.Body->getEndLoc());
 
