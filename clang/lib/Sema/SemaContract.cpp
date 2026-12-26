@@ -1250,6 +1250,21 @@ bool Sema::isUsageAcrossContract(const ValueDecl *VD) {
     return true;
   }
 
+  // The hidden function context of a match expression (see
+  // Sema::MatchBodyContextRAII) is entered inside the contract assertion where
+  // the predicate holds a match. A variable of the context is declared inside
+  // the assertion: using it does not cross the boundary of the assertion. The
+  // result name is declared by the specifier, and a use in the context does:
+  // the walk below only knows the variables. It pairs each function context,
+  // from the current one outwards, with a function scope, and there is none for
+  // that context where the predicate of a function declarator is parsed (a
+  // do-expression pushes one there).
+  if (isDoExprBodyContext(VD->getDeclContext()) &&
+      !VD->getDeclContext()->Encloses(getCurrentContractEntry()->ContextAtPush))
+    return false;
+  if (isa<ResultNameDecl>(VD) && isDoExprBodyContext(CurContext))
+    return true;
+
   assert(VD);
   return getInterveningContractEntry(*this, VD) != nullptr;
 }
