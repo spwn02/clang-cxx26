@@ -12,6 +12,8 @@
 //===----------------------------------------------------------------------===//
 #include "clang/Lex/Token.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/ContractPredicateEquivalence.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
@@ -31,11 +33,15 @@ namespace {
     llvm::FoldingSetNodeID &ID;
     bool Canonical;
     bool ProfileLambdaExpr;
+    /// Profile the declarations that the statement makes by their order, and a
+    /// lambda-expression by what it holds (see hasSameContractPredicate).
+    bool Structural;
 
   public:
     StmtProfiler(llvm::FoldingSetNodeID &ID, bool Canonical,
-                 bool ProfileLambdaExpr)
-        : ID(ID), Canonical(Canonical), ProfileLambdaExpr(ProfileLambdaExpr) {}
+                 bool ProfileLambdaExpr, bool Structural = false)
+        : ID(ID), Canonical(Canonical), ProfileLambdaExpr(ProfileLambdaExpr),
+          Structural(Structural) {}
 
     virtual ~StmtProfiler() {}
 
@@ -90,12 +96,16 @@ namespace {
 
   class StmtProfilerWithPointers : public StmtProfiler {
     const ASTContext &Context;
+    /// The index of each local that the profiled statement declares, in the
+    /// order it was met (structural profile).
+    llvm::DenseMap<const Decl *, unsigned> DeclaredLocals;
 
   public:
     StmtProfilerWithPointers(llvm::FoldingSetNodeID &ID,
                              const ASTContext &Context, bool Canonical,
-                             bool ProfileLambdaExpr)
-        : StmtProfiler(ID, Canonical, ProfileLambdaExpr), Context(Context) {}
+                             bool ProfileLambdaExpr, bool Structural = false)
+        : StmtProfiler(ID, Canonical, ProfileLambdaExpr, Structural),
+          Context(Context) {}
 
   private:
     void HandleStmtClass(Stmt::StmtClass SC) override {
@@ -104,6 +114,34 @@ namespace {
 
     void VisitDecl(const Decl *D) override {
       ID.AddInteger(D ? D->getKind() : 0);
+
+      if (Structural && D) {
+        // An automatic variable (a binding included) is declared by the
+        // statement or by an enclosing function; the second is a variable that
+        // the two statements name as the same one.
+        const auto *Var = dyn_cast<VarDecl>(D);
+        if (const auto *Binding = dyn_cast<BindingDecl>(D))
+          Var = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+        if (Var && !isa<ParmVarDecl>(Var) && Var->hasLocalStorage()) {
+          auto [Pos, IsNew] = DeclaredLocals.try_emplace(
+              D->getCanonicalDecl(), DeclaredLocals.size());
+          ID.AddInteger(Pos->second);
+          if (IsNew)
+            VisitType(cast<ValueDecl>(D)->getType());
+          return;
+        }
+        // A lambda that the statement declares, and what a call of it names:
+        // its closure type and the members of that.
+        const CXXRecordDecl *Closure = dyn_cast<CXXRecordDecl>(D);
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
+          Closure = Method->getParent();
+        if (Closure && Closure->isLambda()) {
+          ID.AddInteger(declaredLocalIndex(Closure));
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
+            ID.AddPointer(Method->getDeclName().getAsOpaquePtr());
+          return;
+        }
+      }
 
       if (Canonical && D) {
         if (const NonTypeTemplateParmDecl *NTTP =
@@ -174,7 +212,25 @@ namespace {
       if (Canonical && !T.isNull())
         T = Context.getCanonicalType(T);
 
+      if (Structural && !T.isNull()) {
+        // The closure type of a lambda that the statement declares.
+        QualType Object = T.getNonReferenceType();
+        if (const CXXRecordDecl *Closure = Object->getAsCXXRecordDecl();
+            Closure && Closure->isLambda()) {
+          ID.AddInteger(declaredLocalIndex(Closure));
+          ID.AddInteger(Object.getLocalFastQualifiers());
+          ID.AddInteger(T->isLValueReferenceType() + 2 * T->isRValueReferenceType());
+          return;
+        }
+      }
+
       ID.AddPointer(T.getAsOpaquePtr());
+    }
+
+    unsigned declaredLocalIndex(const Decl *D) {
+      return DeclaredLocals
+          .try_emplace(D->getCanonicalDecl(), DeclaredLocals.size())
+          .first->second;
     }
 
     void VisitName(DeclarationName Name, bool /*TreatAsDecl*/) override {
@@ -287,6 +343,8 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
     VisitMatchPattern(static_cast<const ParenPattern *>(P)->getSubPattern());
     return;
   case MatchPattern::DeclarationPatternClass:
+    if (Structural)
+      VisitDecl(static_cast<const DeclarationPattern *>(P)->getDeclaration());
     VisitType(static_cast<const DeclarationPattern *>(P)
                   ->getDeclaration()
                   ->getType());
@@ -2237,6 +2295,41 @@ StmtProfiler::VisitCXXTemporaryObjectExpr(const CXXTemporaryObjectExpr *S) {
 
 void
 StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
+  if (Structural) {
+    // The same lambda-expression: its captures, its signature, and the code of
+    // its body and of what its captures are initialized with.
+    VisitStmtNoChildren(S);
+    ID.AddInteger(llvm::to_underlying(S->getCaptureDefault()));
+    ID.AddBoolean(S->isMutable());
+    ID.AddBoolean(S->hasExplicitParameters());
+    ID.AddBoolean(S->hasExplicitResultType());
+    const CXXRecordDecl *Lambda = S->getLambdaClass();
+    for (const auto &Capture : Lambda->captures()) {
+      ID.AddInteger(Capture.getCaptureKind());
+      ID.AddBoolean(Capture.isImplicit());
+      if (Capture.capturesVariable())
+        VisitDecl(Capture.getCapturedVar());
+    }
+    ODRHash Hasher;
+    for (auto *SubDecl : Lambda->decls()) {
+      FunctionDecl *Call = nullptr;
+      if (auto *FTD = dyn_cast<FunctionTemplateDecl>(SubDecl))
+        Call = FTD->getTemplatedDecl();
+      else if (auto *FD = dyn_cast<FunctionDecl>(SubDecl))
+        Call = FD;
+      if (Call)
+        Hasher.AddFunctionDecl(Call, /*SkipBody=*/true);
+    }
+    ID.AddInteger(Hasher.CalculateHash());
+    for (const Stmt *Child : S->children()) {
+      if (Child)
+        Visit(Child);
+      else
+        ID.AddInteger(0);
+    }
+    return;
+  }
+
   if (!ProfileLambdaExpr) {
     // Do not recursively visit the children of this expression. Profiling the
     // body would result in unnecessary work, and is not safe to do during
@@ -3255,6 +3348,22 @@ void Stmt::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context,
                    bool Canonical, bool ProfileLambdaExpr) const {
   StmtProfilerWithPointers Profiler(ID, Context, Canonical, ProfileLambdaExpr);
   Profiler.Visit(this);
+}
+
+bool clang::hasSameContractPredicate(const ASTContext &Context, const Expr *X,
+                                      const Expr *Y) {
+  if (X == Y)
+    return true;
+  if (!X || !Y)
+    return false;
+  llvm::FoldingSetNodeID IDX, IDY;
+  StmtProfilerWithPointers(IDX, Context, /*Canonical=*/true,
+                           /*ProfileLambdaExpr=*/false, /*Structural=*/true)
+      .Visit(X);
+  StmtProfilerWithPointers(IDY, Context, /*Canonical=*/true,
+                           /*ProfileLambdaExpr=*/false, /*Structural=*/true)
+      .Visit(Y);
+  return IDX == IDY;
 }
 
 void Stmt::ProcessODRHash(llvm::FoldingSetNodeID &ID,

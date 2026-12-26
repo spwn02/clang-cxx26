@@ -7967,8 +7967,13 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
     // }
 #if 1
     if (auto *DRE = dyn_cast<DeclRefExpr>(VarExpr))
-      if (DRE->isInContractContext())
+      if (DRE->isInContractContext()) {
+        // A contract does not capture, but it uses what the lambda captures
+        // already (the capture is not unused).
+        if (CurrentLSI->isCaptured(Var))
+          CurrentLSI->getCapture(Var).markUsed(/*IsODRUse=*/true);
         return;
+      }
 #endif
 
     VarDecl *UnderlyingVar = Var->getPotentiallyDecomposedVarDecl();

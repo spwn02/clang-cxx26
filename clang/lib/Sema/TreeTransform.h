@@ -1819,11 +1819,6 @@ public:
                                        RParenLoc);
   }
 
-  DeclResult RebuildContractSpecifierDecl(ArrayRef<ContractStmt *> Stmts,
-                                          bool IsInvalid) {
-    return getSema().ActOnFinishContractSpecifierSequence(Stmts, IsInvalid);
-  }
-
   /// Build a new Objective-C \@try statement.
   ///
   /// By default, performs semantic analysis to build the new statement.
@@ -20446,6 +20441,11 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
       getDerived().transformedLocalDecl(HV, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
+    // A subject that named a pack was not held (Sema::ActOnMatchSubject): hold
+    // the one that this expansion makes.
+    if (!LHS.isInvalid() && E->getSubject()->containsUnexpandedParameterPack())
+      LHS = getSema().ActOnMatchSubject(LHS.get(), HoldingVar,
+                                        IsSubjectFullExpression);
   }
   if (LHS.isInvalid())
     return ExprError();
@@ -20749,6 +20749,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
+    // A subject that named a pack was not held (Sema::ActOnMatchSubject): hold
+    // the one that this expansion makes.
+    if (!LHS.isInvalid() && E->getSubject()->containsUnexpandedParameterPack())
+      LHS = getSema().ActOnMatchSubject(LHS.get(), HoldingVar);
   }
   if (LHS.isInvalid())
     return ExprError();

@@ -14389,7 +14389,13 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit,
       return;
     }
 
-    if (DiagnoseUnexpandedParameterPack(Init, UPPC_Initializer)) {
+    // The variable of a pattern is initialized from the subject of the match,
+    // and a pack that the subject names is carried by the match expression, as
+    // a lambda carries what its body names (`match (qs) { ... } && ...`
+    // expands the whole match for each element): the subject is part of the
+    // match expression, which is diagnosed where it is not expanded.
+    if (!VDecl->isPatternVariable() &&
+        DiagnoseUnexpandedParameterPack(Init, UPPC_Initializer)) {
       VDecl->setInvalidDecl();
       return;
     }
@@ -14543,9 +14549,12 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit,
   //
   // we should destroy the first Temp before constructing the second.
   if (IsFullExpression) {
-    ExprResult Result =
-        ActOnFinishFullExpr(Init, VDecl->getLocation(),
-                            /*DiscardedValue*/ false, VDecl->isConstexpr());
+    // (A pattern variable leaves the packs of its subject to the match
+    // expression, see above.)
+    ExprResult Result = ActOnFinishFullExpr(
+        Init, VDecl->getLocation(),
+        /*DiscardedValue*/ false, VDecl->isConstexpr(),
+        /*IsTemplateArgument=*/VDecl->isPatternVariable());
     if (!Result.isUsable()) {
       VDecl->setInvalidDecl();
       return;

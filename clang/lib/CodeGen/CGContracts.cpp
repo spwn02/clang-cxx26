@@ -90,8 +90,8 @@ struct CurrentContractInfo {
 };
 
 // A contract enforce block is a block used to create and call the violation
-// handler for contracts set to 'enforce'. Such contracts never return after
-// reporting a violation.
+// handler for contracts set to 'enforce'. Such contracts never continue after
+// reporting a violation: the program is terminated if the handler returns.
 //
 // It is used to create a single
 // block that can be used to handle all contract violations in a function.
@@ -113,7 +113,6 @@ struct SharedEnforceBlock {
                                         CreateConstantInt(CGF, PredicateFailed),
                                         This.IncomingPHI,
                                         /*IsNoReturn=*/true);
-    CGF.Builder.CreateUnreachable();
     CGF.Builder.ClearInsertionPoint();
     CGF.Builder.restoreIP(SavedIP);
 
@@ -190,16 +189,19 @@ CurrentContractInfo *CodeGenFunction::CurContract() {
 }
 
 struct CurrentContractRAII {
+  // A contract assertion in the predicate of another one (a contract_assert
+  // statement in a do-expression) is emitted while the outer one is: the outer
+  // one is current again when it is done.
   CurrentContractRAII(CodeGenFunction &CGF, CurrentContractInfo CurContract)
-      : CGF(CGF) {
-    assert(!CGF.ContractData->CurContract);
+      : CGF(CGF), Outer(std::move(CGF.ContractData->CurContract)) {
     CGF.ContractData->CurContract.emplace(std::move(CurContract));
   }
   ~CurrentContractRAII() {
     assert(CGF.ContractData->CurContract);
-    CGF.ContractData->CurContract.reset();
+    CGF.ContractData->CurContract = std::move(Outer);
   }
   CodeGenFunction &CGF;
+  std::optional<CurrentContractInfo> Outer;
 };
 
 CGContractData *CGContractDataDeleter::Create() { return new CGContractData(); }
@@ -268,17 +270,22 @@ void CodeGenFunction::EmitHandleContractViolationCall(
   llvm::FunctionType *VFTy = CGM.getTypes().GetFunctionType(VFuncInfo);
   llvm::FunctionCallee VFunc = CGM.CreateRuntimeFunction(VFTy, TargetFuncName);
 
-  if (IsNoReturn) {
-    llvm::Value *Args[3] = {EvalSemantic, DetectionMode, ViolationInfoGV};
-    EmitNoreturnRuntimeCallOrInvoke(VFunc, Args);
-    Builder.ClearInsertionPoint();
-  } else {
-    CallArgList Args;
-    Args.add(RValue::get(EvalSemantic), getContext().UnsignedIntTy);
-    Args.add(RValue::get(DetectionMode), getContext().UnsignedIntTy);
-    Args.add(RValue::get(ViolationInfoGV), getContext().VoidPtrTy);
-    EmitCall(VFuncInfo, CGCallee::forDirect(VFunc), ReturnValueSlot(), Args);
-  }
+  // The call is an ordinary one: the handler can exit via an exception
+  // ([basic.contract.eval]), and it can return normally, also for the enforce
+  // semantic.
+  CallArgList Args;
+  Args.add(RValue::get(EvalSemantic), getContext().UnsignedIntTy);
+  Args.add(RValue::get(DetectionMode), getContext().UnsignedIntTy);
+  Args.add(RValue::get(ViolationInfoGV), getContext().VoidPtrTy);
+  EmitCall(VFuncInfo, CGCallee::forDirect(VFunc), ReturnValueSlot(), Args);
+
+  // [basic.contract.eval]p13: if the contract-violation handler returns
+  // normally and the evaluation semantic is enforce, the program is
+  // contract-terminated (execution is terminated: p9). What follows the call
+  // is not reached by a handler that does not return normally, and is not
+  // execution that goes on past the violation for one that does.
+  if (IsNoReturn)
+    CreateTrap(*this);
 }
 
 // Check if function can throw based on prototype noexcept, also works for
@@ -294,6 +301,11 @@ static bool FunctionCanThrow(const FunctionDecl *D) {
 }
 
 static bool StmtCanThrow(const Stmt *S) {
+  // A child may be absent: the init-statement of a do-expression, the operand
+  // of a do_return.
+  if (!S)
+    return false;
+
   if (const auto *CE = dyn_cast<CallExpr>(S)) {
     const auto *Callee = CE->getDirectCallee();
     if (!Callee)
@@ -330,9 +342,7 @@ static bool StmtCanThrow(const Stmt *S) {
 
 // Emit the contract expression.
 void CodeGenFunction::EmitContractStmt(const ContractStmt &S) {
-  assert(!CurContract() || CurContract()->Contract == &S);
-
-  if (!CurContract()) {
+  if (!CurContract() || CurContract()->Contract != &S) {
     // A contract statement that is not emitted through the checkpoints of its
     // function (for example a contract_assert in a body) is emitted as a full
     // statement.
@@ -400,7 +410,7 @@ static CXXTryStmt *BuildTryCatch(const ContractStmt &S, CodeGenFunction &CGF) {
 }
 
 void CodeGenFunction::EmitContractStmtAsFullStmt(const ContractStmt &S) {
-  assert(CurContract() == nullptr);
+  assert(!CurContract() || CurContract()->Contract != &S);
   // We recursively call EmitContractStmt to build the catch
   // block that reports contract violations that have thrown. In order to do
   // this without building additional AST nodes, use this Stmt as the body

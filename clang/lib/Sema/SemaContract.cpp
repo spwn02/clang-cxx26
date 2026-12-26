@@ -17,6 +17,7 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
 #include "clang/AST/CXXInheritance.h"
+#include "clang/AST/ContractPredicateEquivalence.h"
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
@@ -150,8 +151,21 @@ ExprResult Sema::ActOnContractAssertCondition(Expr *Cond)  {
   assert(currentEvaluationContext().isContractAssertionContext() &&
          "Wrong context for statement");
 
+  // A pack that the predicate names is expanded in the predicate, or by what
+  // the predicate is in (a lambda, a do-expression that is itself expanded).
+  // Where it is not, the declaration is ill-formed here, and not where it is
+  // instantiated.
+  if (Cond->containsUnexpandedParameterPack() &&
+      DiagnoseUnexpandedParameterPack(Cond))
+    return ExprError();
+
+  // The predicate is a full-expression, whether or not it is dependent: a
+  // temporary in it (the member access on a prvalue of the class being
+  // defined, 'TS<T>{x}.a') is left needing cleanups otherwise, and the
+  // contract was then wrapped, by ActOnFinishFullStmt, in a StmtExpr that was
+  // taken for the ContractStmt.
   if (Cond->isTypeDependent())
-    return Cond;
+    return MaybeCreateExprWithCleanups(Cond);
 
   ConditionResult Res = ActOnCondition(getCurScope(), Cond->getExprLoc(), Cond, Sema::ConditionKind::Boolean, /*MissingOK=*/false);
   if (Res.isInvalid())
@@ -248,6 +262,12 @@ StmtResult Sema::ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
     return Res;
   }
 
+  // The contract of a function-contract-specifier is a ContractStmt of the
+  // sequence, not a statement: it cannot be wrapped (in a StmtExpr that holds
+  // the cleanups of a full statement).
+  if (CK != ContractKind::Assert)
+    return Res;
+
   return ActOnFinishFullStmt(Res.get());
 }
 
@@ -334,186 +354,20 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
 
   assert(!S || S->isContractAssertScope());
 
-  // Add the parameter declaration into this scope.
-  if (S)
+  // Add the parameter declaration into this scope. A result name that is made
+  // for a contract that is rebuilt has no scope: it is not found by name (the
+  // rebuilt code refers to it), and nothing would take it out of the chain of
+  // the declarations that the name finds, where it would hide the declaration
+  // of the same name that the function is in for the rest of the function.
+  if (S) {
     S->AddDecl(New);
-
-  IdResolver.AddDecl(New);
+    IdResolver.AddDecl(New);
+  }
 
   return New;
 }
 
 using ContractScopeRecord = Sema::ContractScopeRecord;
-
-struct ScopeEntry {
-  const DeclContext *Ctx = nullptr;
-
-  unsigned FunctionScopeIndex = -1;
-  const FunctionScopeInfo *FSI = nullptr;
-
-  unsigned ContractScopeIndex = 0;
-  const ContractScopeRecord *CSR = nullptr;
-
-  ScopeEntry(const DeclContext *DC, unsigned FSII, const FunctionScopeInfo *FSI,
-             unsigned CSII, const ContractScopeRecord *CSR) :
-        Ctx(DC), FunctionScopeIndex(FSII), FSI(FSI),
-        ContractScopeIndex(CSII), CSR(CSR) {
-  }
-
-  bool capturesVariable(const ValueDecl *VD) const {
-    return getCaptureIfCaptured(VD).has_value();
-  }
-
-  std::optional<Capture> getCaptureIfCaptured(const ValueDecl *VD) const {
-    assert(FSI);
-    auto *CSI = dyn_cast<CapturingScopeInfo>(FSI);
-    if (!CSI)
-      return std::nullopt;
-
-    if (CSI->isCaptured(const_cast<ValueDecl *>(VD)))
-      return CSI->getCapture(const_cast<ValueDecl *>(VD));
-    return std::nullopt;
-  }
-};
-
-struct ScopeWalker {
-  explicit ScopeWalker(const Sema &S)
-      : S(S), CurCtx(S.CurContext), FunctionScopes(S.FunctionScopes),
-        FunctionScopeIndex(FunctionScopes.size()),
-        ContractScopeIndex(S.getContractScopes().size()) {
-    for (auto &Item : S.getContractScopes())
-      ContractScopes.push_back(&Item);
-    assert(CurCtx);
-  }
-
-  ScopeWalker(ScopeWalker const &) = delete;
-  ScopeWalker &operator=(ScopeWalker const &) = delete;
-
-  FunctionScopeInfo *nextFuncScope() {
-    --FunctionScopeIndex;
-    assert(FunctionScopeIndex < FunctionScopes.size());
-    return FunctionScopes[FunctionScopeIndex];
-  }
-
-  const ContractScopeRecord *nextContractScope() {
-    --ContractScopeIndex;
-    assert(ContractScopeIndex < ContractScopes.size());
-    return ContractScopes[ContractScopeIndex];
-  }
-
-  SmallVector<ScopeEntry> doIt() {
-    while (CurCtx) {
-      auto *FSI = nextFuncScope();
-      assert(FSI);
-      const ContractScopeRecord *CSR = nullptr;
-      if (FSI->ContractScopeIndex != unsigned(-1)) {
-        CSR = &S.ContractScopeStack[FSI->ContractScopeIndex];
-        assert(CSR && CSR->FunctionScopeAtPush == FSI);
-        Scopes.emplace_back(CurCtx, FunctionScopeIndex, FSI, ContractScopeIndex,
-                            CSR);
-      } else {
-        Scopes.emplace_back(CurCtx, FunctionScopeIndex, FSI, 0, nullptr);
-      }
-
-      // We must be in a function declaration
-      if (!CurCtx->isFunctionOrMethod()) {
-        break;
-      }
-
-
-      CurCtx =
-          getLambdaAwareParentOfDeclContext(const_cast<DeclContext *>(CurCtx));
-      if (!CurCtx || !CurCtx->isFunctionOrMethod())
-        break;
-      if (Scopes.size() == FunctionScopes.size())
-        break;
-    }
-
-    assert((Scopes.size() <= FunctionScopes.size() &&
-            Scopes.size() >= S.getFunctionScopes().size()) ||
-           (Scopes.size() == FunctionScopes.size() - 1 && CurCtx &&
-            CurCtx->isRecord()));
-    assert(Scopes.size() >= ContractScopes.size());
-    SmallVector<ScopeEntry> Result{Scopes.rbegin(), Scopes.rend()};
-    Scopes = std::move(Result);
-    return Result;
-  }
-
-  const Sema &S;
-  const DeclContext *CurCtx;
-
-  SmallVector<FunctionScopeInfo *, 4> FunctionScopes;
-  unsigned FunctionScopeIndex;
-
-  SmallVector<const ContractScopeRecord*> ContractScopes;
-  unsigned ContractScopeIndex;
-
-  SmallVector<ScopeEntry> Scopes;
-};
-
-SmallVector<ScopeEntry> getScopeEntries(const Sema &S) {
-  ScopeWalker Walker(S);
-  return Walker.doIt();
-}
-
-SmallVector<ScopeEntry> getInterveningScopeEntries(const Sema &S,
-                                                   const ValueDecl *Var) {
-  VarDecl *VD = const_cast<VarDecl *>(dyn_cast<VarDecl>(Var));
-  if (!VD)
-    return {};
-  if (!VD->isLocalVarDeclOrParm())
-    return {};
-
-  auto *OldVD = VD;
-  VD = VD->getCanonicalDecl();
-
-  SmallVector<ScopeEntry> Result = getScopeEntries(S);
-  if (Result.empty())
-    return Result;
-
-  const DeclContext *VarCtx = VD->getDeclContext();
-  assert(VarCtx && VarCtx->isFunctionOrMethod());
-
-  ArrayRef ScopeEntries = Result;
-  assert(std::any_of(Result.begin(), Result.end(),
-                     [&](ScopeEntry Ent) { return Ent.Ctx->Equals(VarCtx); }));
-
-  while (!ScopeEntries.empty() && !VarCtx->Equals(ScopeEntries.front().Ctx)) {
-    ScopeEntries = ScopeEntries.drop_front(1);
-  }
-
-  std::optional<unsigned> LastCopyCaptureIdx;
-  unsigned Idx = 0;
-  for (auto Pos = ScopeEntries.begin(); Pos != ScopeEntries.end();
-       ++Pos, ++Idx) {
-
-    assert(VarCtx->Encloses(Pos->Ctx));
-    auto *CSI = dyn_cast<CapturingScopeInfo>(Pos->FSI);
-    if (!CSI)
-      continue;
-    assert(!CSI->isCaptured(OldVD));
-    if (CSI && CSI->isCaptured(VD)) {
-      Capture C = CSI->getCapture(VD);
-      if (C.isCopyCapture()) {
-        LastCopyCaptureIdx = Idx;
-      }
-    }
-  }
-  if (LastCopyCaptureIdx) {
-    ScopeEntries = ScopeEntries.drop_front(LastCopyCaptureIdx.value() + 1);
-  }
-  return SmallVector<ScopeEntry>(ScopeEntries.begin(), ScopeEntries.end());
-}
-
-const ContractScopeRecord *getInterveningContractEntry(const Sema &S,
-                                                       const ValueDecl *VD) {
-  auto Entries = getInterveningScopeEntries(S, VD);
-  for (auto &Ent : Entries) {
-    if (Ent.CSR)
-      return Ent.CSR;
-  }
-  return nullptr;
-}
 
 bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
                                            FunctionDecl *NewDecl) {
@@ -616,7 +470,7 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
         return DK_Control;
       if (OC->hasResultName() != NC->hasResultName())
         return DK_ResultName;
-      if (!Context.hasSameExpr(OC->getCond(), NC->getCond()))
+      if (!hasSameContractPredicate(Context, OC->getCond(), NC->getCond()))
         return DK_Cond;
     }
     return DK_None;
@@ -948,12 +802,27 @@ void Sema::ActOnContractsOnFinishFunctionDecl(FunctionDecl *D,
   // that template.
   const bool IsTemplateSpecialization = FD->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
 
-  auto *First = FD->getFirstDecl();
+  // The declaration whose specifier a redeclaration that omits it has
+  // ([dcl.contract.func]p3-4): the first declaration. The first declaration of
+  // an explicit specialization is not the declaration of the template, nor the
+  // implicit instantiation that the explicit specialization replaces and is
+  // chained to as its first declaration (the specifier of the template has no
+  // effect on the explicit specialization, [temp.expl.spec]p12, and that
+  // declaration has none): it is the first explicit specialization declaration
+  // that has a specifier.
+  FunctionDecl *ContractSource = FD->getFirstDecl();
+  if (IsTemplateSpecialization) {
+    ContractSource = nullptr;
+    for (FunctionDecl *P = FD->getPreviousDecl(); P; P = P->getPreviousDecl())
+      if (P->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
+          P->hasContracts())
+        ContractSource = P;
+  }
 
-  // If the new declaration/definition doesn't have contracts, and it's previous declarations didn't have
-  // contracts or it's a specialiazation which doesn't inherit the contracts, then there's nothing to do.
+  // If the new declaration/definition doesn't have contracts, and there is no
+  // declaration whose contracts it has, then there's nothing to do.
 
-  if (!FD->hasContracts() && !First->hasContracts()) {
+  if (!FD->hasContracts() && !(ContractSource && ContractSource->hasContracts())) {
     return;
   }
 
@@ -964,19 +833,17 @@ void Sema::ActOnContractsOnFinishFunctionDecl(FunctionDecl *D,
   // without a definition.
   //
   // For function templates, we'll create a copy when we instantiate the definition.
-  if (First->hasContracts() && !FD->hasContracts() &&
-      !FD->isTemplateInstantiation() && !IsTemplateSpecialization) {
+  if (ContractSource && ContractSource->hasContracts() && !FD->hasContracts() &&
+      !FD->isTemplateInstantiation()) {
     // Note: This case is mutually exclusive with the NonDependentPlaceholders
     // case, since we can't have a placeholder return type on a declaration that
     // isn't a definition.
 
     // A redeclaration without contract specifiers takes the ones of the first
     // declaration, rebuilt for this declaration (its parameters are other
-    // declarations). This is not done for template specializations.
-    assert(FD->getTemplatedKind() != FunctionDecl::TK_FunctionTemplateSpecialization);
-    assert(FD->getTemplatedKind() != FunctionDecl::TK_MemberSpecialization);
+    // declarations).
 
-    ContractSpecifierDecl *NewCSD = RebuildContractSpecifierForDecl(First, FD);
+    ContractSpecifierDecl *NewCSD = RebuildContractSpecifierForDecl(ContractSource, FD);
     NewCSD->setOwningFunction(FD);
     FD->setContracts(NewCSD);
   }
@@ -1024,6 +891,44 @@ struct RebuildFunctionContracts
 
   RebuildFunctionContracts(Sema &S, bool Rebuild = false)
       : TreeTransform<RebuildFunctionContracts>(S), IsAlwaysRebuild(Rebuild) {}
+
+  /// The variables that the predicate declares (the variable of a
+  /// do-expression, a pattern variable of a match, a local of a lambda) are
+  /// declared again for the contract that is rebuilt: the base transformation
+  /// keeps the declaration it is given, and the rebuilt predicate would name a
+  /// variable that is declared in the context of the first declaration (or of
+  /// the lambda that was rebuilt), with the type that it was parsed with (a
+  /// pattern variable whose type is a placeholder was parsed with the result
+  /// that was not known). The caller holds the local instantiation scope that
+  /// names the entities that the declarations of the predicate refer to.
+  Decl *TransformDefinition(SourceLocation Loc, Decl *D) {
+    auto *Var = dyn_cast<VarDecl>(D);
+    if (!Var || isa<ParmVarDecl, DecompositionDecl, ImplicitParamDecl>(Var) ||
+        !Var->isLocalVarDecl() || !getSema().CurrentInstantiationScope)
+      return Inherited::TransformDefinition(Loc, D);
+    if (Decl *Known = getDerived().TransformDecl(Loc, D); Known != D)
+      return Known;
+
+    MultiLevelTemplateArgumentList NoArgs;
+    Sema::CodeSynthesisContext Synthesis;
+    Synthesis.Kind = Sema::CodeSynthesisContext::PatternMatchingExpansion;
+    Synthesis.PointOfInstantiation = Loc;
+    Synthesis.Entity = cast<Decl>(getSema().CurContext);
+    Sema::ScopedCodeSynthesisContext SynthesisContext(getSema(), Synthesis);
+    Decl *New = getSema().SubstDecl(D, getSema().CurContext, NoArgs);
+    if (!New)
+      return nullptr;
+    getDerived().transformedLocalDecl(D, {New});
+    return New;
+  }
+
+  /// What is transformed is also what the declarations of the predicate that
+  /// are declared by substitution (above) refer to.
+  void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> New) {
+    Inherited::transformedLocalDecl(Old, New);
+    if (getSema().CurrentInstantiationScope && New.size() == 1)
+      getSema().CurrentInstantiationScope->InstantiatedLocal(Old, New.front());
+  }
 };
 
 } // namespace
@@ -1049,10 +954,16 @@ Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
                       MethodQuals,
                       /*IsLambda*/ false);
   }
+  // The declarations of the predicate refer to the parameters of the first
+  // declaration and to its result names: they are the ones of this one.
+  LocalInstantiationScope InstantiationScope(*this,
+                                             /*CombineWithOuterScope=*/true);
   RebuildFunctionContracts Rebuilder(*this, true);
   for (unsigned I = 0; I < First->getNumParams(); ++I) {
     Rebuilder.transformedLocalDecl(First->getParamDecl(I),
                                    Def->getParamDecl(I));
+    InstantiationScope.InstantiatedLocal(First->getParamDecl(I),
+                                         Def->getParamDecl(I));
   }
   for (auto *RND : First->getContracts()->result_names()) {
     QualType Replacement = Def->getReturnType();
@@ -1061,6 +972,7 @@ Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
                                   RND->getLocation(), RND->getIdentifier(),
                                   RND->getFunctionScopeDepth());
     Rebuilder.transformedLocalDecl(RND, NewRND);
+    InstantiationScope.InstantiatedLocal(RND, NewRND);
   }
   SmallVector<ContractStmt *> NewContracts;
   // A specifier that did not parse may have no contract left.
@@ -1092,7 +1004,11 @@ DeclResult Sema::RebuildContractsWithPlaceholderReturnType(FunctionDecl *FD) {
     return DeclResult(/*IsInvalid*/ true);
   }
 
+  LocalInstantiationScope InstantiationScope(*this,
+                                             /*CombineWithOuterScope=*/true);
   RebuildFunctionContracts Rebuilder(*this, true);
+  for (ParmVarDecl *Param : FD->parameters())
+    InstantiationScope.InstantiatedLocal(Param, Param);
 
   QualType Replacement;
   auto CheckFunctionReturnType = [&](SourceLocation Loc) -> bool {
@@ -1127,8 +1043,10 @@ DeclResult Sema::RebuildContractsWithPlaceholderReturnType(FunctionDecl *FD) {
     Transformed.emplace_back(RND, NewRND);
   }
 
-  for (auto [K, V] : Transformed)
+  for (auto [K, V] : Transformed) {
     Rebuilder.transformedLocalDecl(K, {V});
+    InstantiationScope.InstantiatedLocal(K, V);
+  }
 
   SmallVector<ContractStmt *> NewContracts;
   bool IsInvalid = false;
@@ -1180,22 +1098,58 @@ void Sema::ActOnContractsOnFinishFunctionBody(FunctionDecl *Def) {
             Def->isTemplateInstantiation()) &&
            "Wrong declaration passed?");
 
+    // A specifier or a predicate that has errors was diagnosed where it was
+    // written; what is instantiated from it (a lambda in the decltype of a
+    // signature, a specialization) is not invalid a second time, as it is not
+    // for a body that has errors: the substitution that names it would fail
+    // silently, a deduction failure on top of the error. (A specifier that did
+    // not parse may have no contract left.)
+    bool WrittenWithErrors =
+        (Def->isTemplateInstantiation() || isLambdaCallOperator(Def)) &&
+        (Def->getContracts()->isInvalidDecl() ||
+         llvm::any_of(Def->contracts(), [](const ContractStmt *CS) {
+           return CS->getCond()->containsErrors();
+         }));
     DeclResult Res = RebuildContractsWithPlaceholderReturnType(Def);
     if (Res.isInvalid()) {
-      Def->setInvalidDecl(true);
+      if (!WrittenWithErrors)
+        Def->setInvalidDecl(true);
       return;
     }
     auto *NewCSD = Res.getAs<ContractSpecifierDecl>();
     assert(NewCSD);
     NewCSD->setOwningFunction(Def);
     Def->setContracts(NewCSD);
-    if (NewCSD->isInvalidDecl())
+    if (NewCSD->isInvalidDecl() && !WrittenWithErrors)
       Def->setInvalidDecl(true);
   }
 
   if (Def->hasContracts() && getCurFunction()->isCoroutine() &&
       !Def->getContracts()->isInvalidDecl())
     diagnoseParamTypes(*this, Def, Def->getContracts());
+}
+
+/// Whether the variable \p VD is declared in the predicate of the contract
+/// assertion that starts at \p CSR's keyword ([expr.prim.id.unqual]: "declared
+/// outside of C"). It is when the predicate is where the declaration is. The
+/// result name is declared by the specifier and is const wherever it is named,
+/// a static data member and a template parameter belong to what the assertion
+/// is in: the declaration of one may follow the assertion in the source (a
+/// complete-class context), and none of them is a local object.
+static bool isDeclaredInsideContractAssertion(Sema &S, const ValueDecl *VD,
+                                              const ContractScopeRecord &CSR) {
+  if (isa<ResultNameDecl>(VD))
+    return false;
+  const auto *Var = dyn_cast<VarDecl>(VD);
+  if (!Var)
+    if (const auto *Binding = dyn_cast<BindingDecl>(VD))
+      Var = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+  if (!Var || !Var->isLocalVarDeclOrParm())
+    return false;
+  SourceLocation Loc = VD->getLocation();
+  if (Loc.isInvalid() || CSR.KeywordLoc.isInvalid())
+    return false;
+  return S.getSourceManager().isBeforeInTranslationUnit(CSR.KeywordLoc, Loc);
 }
 
 bool Sema::isUsageAcrossContract(const ValueDecl *VD) {
@@ -1222,14 +1176,22 @@ bool Sema::isUsageAcrossContract(const ValueDecl *VD) {
           return false;
     return true;
   }
-  if (isa<VarDecl>(VD) && !cast<VarDecl>(VD)->isLocalVarDeclOrParm())
+  // A variable that is not an automatic object (a global, a static local) is
+  // not captured: it is the same entity wherever it is named, and the one that
+  // is not declared in C is const (what is declared in C is not asked here, see
+  // getContractConstification).
+  if (isa<VarDecl>(VD) && !cast<VarDecl>(VD)->hasLocalStorage())
     return true;
 
   // Parameters in a function declarator are not yet parented to its
   // FunctionDecl. The declaration-context walk cannot find their contract
   // boundary, but the contract's function-scope index can. A copy capture
-  // within C replaces the original entity; reference captures do not.
-  if (isa<ParmVarDecl>(VD) && !VD->getDeclContext()->isFunctionOrMethod()) {
+  // within C replaces the original entity; reference captures do not. The
+  // result name is declared by the specifier and is const in the predicate,
+  // wherever it is named, a lambda in the predicate included, unless that
+  // lambda copies it.
+  if ((isa<ParmVarDecl>(VD) && !VD->getDeclContext()->isFunctionOrMethod()) ||
+      isa<ResultNameDecl>(VD)) {
     const auto *CSR = getCurrentContractEntry();
     // FunctionIndex is 0 both for "outermost function scope" and "no function
     // scope yet"; HadNoFunctionScope tells them apart.
@@ -1250,23 +1212,11 @@ bool Sema::isUsageAcrossContract(const ValueDecl *VD) {
     return true;
   }
 
-  // The hidden function context of a match expression (see
-  // Sema::MatchBodyContextRAII) is entered inside the contract assertion where
-  // the predicate holds a match. A variable of the context is declared inside
-  // the assertion: using it does not cross the boundary of the assertion. The
-  // result name is declared by the specifier, and a use in the context does:
-  // the walk below only knows the variables. It pairs each function context,
-  // from the current one outwards, with a function scope, and there is none for
-  // that context where the predicate of a function declarator is parsed (a
-  // do-expression pushes one there).
-  if (isDoExprBodyContext(VD->getDeclContext()) &&
-      !VD->getDeclContext()->Encloses(getCurrentContractEntry()->ContextAtPush))
-    return false;
-  if (isa<ResultNameDecl>(VD) && isDoExprBodyContext(CurContext))
-    return true;
-
-  assert(VD);
-  return getInterveningContractEntry(*this, VD) != nullptr;
+  // Any other variable that is named in a lambda in C is an automatic object
+  // that the lambda captures: the capture is const where it is a capture of the
+  // variable declared outside C (captureInLambda), and what is named in the
+  // lambda is the capture, not the variable.
+  return false;
 }
 
 /// [basic.contract.general]
@@ -1301,6 +1251,17 @@ ContractConstification Sema::getContractConstification(const ValueDecl *VD) {
 
   CSR = getLastEnclosingContractScopeForContext(CurContext);
   if (CSR == nullptr)
+    return CC_None;
+
+  // [expr.prim.id.unqual]: only a variable declared outside of C is const. A
+  // variable of the predicate (the variable of a do-expression, a pattern
+  // variable of a match, a local or a parameter of a lambda) is declared inside
+  // C, wherever the predicate is parsed or instantiated: the context it is
+  // declared in is the one of C where C is in a function body, the hidden one of
+  // a match or do-expression in a function declarator, a lambda's call
+  // operator, or the function a template instantiates, so the context cannot
+  // tell, and the position in the source can: C starts at its keyword.
+  if (isDeclaredInsideContractAssertion(S, VD, *CSR))
     return CC_None;
 
   // NB: this used to additionally assert
@@ -1767,9 +1728,10 @@ void Sema::PushContractScope(ContractKind Kind, ContractScopeOffset ScopeOffset,
     ExprEvalContexts.back().InContractAssertion = true;
   assert(CurContext);
 
-  assert(ContractScopeIndexMap.find(CurContext) == ContractScopeIndexMap.end());
-
-    ContractScopeIndexMap[CurContext] = Record.Index;
+  // A contract assertion in the predicate of another one (a contract_assert
+  // statement in a do-expression, say) is pushed in the context of the
+  // outer one: it hides it until it is popped.
+  ContractScopeIndexMap[CurContext] = Record.Index;
     // P2900R8 [expr.prim.this]p2
     //   If the expression 'this' appears ... in a contract assertion
     //     (including as the result of the implicit transformation in the body of
@@ -1795,7 +1757,7 @@ void Sema::PushContractScope(ContractKind Kind, ContractScopeOffset ScopeOffset,
 
   if (Record.FunctionScopeAtPush) {
     auto *LastScope = Record.FunctionScopeAtPush;
-    assert(LastScope && !LastScope->isInContract());
+    assert(LastScope);
 
     LastScope->ContractScopeIndex = Record.Index;
   }
@@ -1810,7 +1772,16 @@ ContractScopeRecord Sema::PopContractScope() {
   ContractScopeStack.pop_back();
 
   assert(ContractScopeIndexMap.contains(Record.ContextAtPush) && ContractScopeIndexMap[Record.ContextAtPush]  == Record.Index);
-  ContractScopeIndexMap.erase(Record.ContextAtPush);
+  // The contract assertion that this one is nested in, in the same context
+  // and in the same function scope, if there is one, is the current one again.
+  auto OuterInSameContext = llvm::find_if(
+      llvm::reverse(ContractScopeStack), [&](const ContractScopeRecord &R) {
+        return R.ContextAtPush == Record.ContextAtPush;
+      });
+  if (OuterInSameContext != ContractScopeStack.rend())
+    ContractScopeIndexMap[Record.ContextAtPush] = OuterInSameContext->Index;
+  else
+    ContractScopeIndexMap.erase(Record.ContextAtPush);
 
 
   assert(ExprEvalContexts.back().InContractAssertion == true);
@@ -1822,7 +1793,13 @@ ContractScopeRecord Sema::PopContractScope() {
 
     if (FunctionScopes.back() == Record.FunctionScopeAtPush) {
       assert(FunctionScopes.back()->ContractScopeIndex != unsigned(-1));
-      FunctionScopes.back()->ContractScopeIndex = -1;
+      auto OuterInSameScope = llvm::find_if(
+          llvm::reverse(ContractScopeStack), [&](const ContractScopeRecord &R) {
+            return R.FunctionScopeAtPush == Record.FunctionScopeAtPush;
+          });
+      FunctionScopes.back()->ContractScopeIndex =
+          OuterInSameScope != ContractScopeStack.rend() ? OuterInSameScope->Index
+                                                        : unsigned(-1);
     } else {
       assert(getFunctionScopes().empty() || FunctionScopes.size() < Record.FunctionIndex);
     }
@@ -1840,9 +1817,22 @@ const ContractScopeRecord *Sema::getContractScopeForContext(const DeclContext *D
   return &ContractScopeStack[Idx];
 }
 
+/// Whether \p DC is \p Outer, or is declared in it. DeclContext::Encloses does
+/// not find a context that is a linkage specification or an export
+/// declaration (they are transparent: what is declared in one is declared in
+/// the context around it), and the contract of a function that is declared in
+/// one is pushed there.
+static bool contractContextEncloses(const DeclContext *Outer,
+                                    const DeclContext *DC) {
+  for (; DC; DC = DC->getParent())
+    if (Outer->Equals(DC))
+      return true;
+  return false;
+}
+
 const ContractScopeRecord *Sema::getFirstEnclosingContractScopeForContext(const DeclContext *DC) const {
   for (unsigned I=0; I < ContractScopeStack.size(); ++I) {
-    if (ContractScopeStack[I].ContextAtPush->Encloses(DC)) {
+    if (contractContextEncloses(ContractScopeStack[I].ContextAtPush, DC)) {
       return &ContractScopeStack[I];
     }
   }
@@ -1854,7 +1844,7 @@ const ContractScopeRecord *Sema::getFirstEnclosingContractScopeForContext(const 
 const ContractScopeRecord *Sema::getLastEnclosingContractScopeForContext(const DeclContext *DC) const {
   unsigned LastEnclosingIdx = unsigned(-1);
   for (unsigned I=0; I < ContractScopeStack.size(); ++I) {
-    if (ContractScopeStack[I].ContextAtPush->Encloses(DC)) {
+    if (contractContextEncloses(ContractScopeStack[I].ContextAtPush, DC)) {
       LastEnclosingIdx = I;
     }
   }

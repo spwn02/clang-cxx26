@@ -1231,7 +1231,10 @@ void ASTDeclReader::VisitContractSpecifierDecl(ContractSpecifierDecl *CSD) {
   // trailing-objects allocation; see the DECL_CONTRACT_SPECIFIER case in
   // ASTReader::ReadDeclRecord.
   VisitDecl(CSD);
-  assert(CSD->NumContracts > 0);
+  // A specifier that did not parse has no contract left, and is invalid
+  // (-fallow-pch-with-compiler-errors writes it).
+  assert((CSD->NumContracts > 0 || CSD->isInvalidDecl()) &&
+         "a specifier with no contract must be invalid");
 
   SmallVector<ContractStmt *, 8> Contracts;
   Contracts.reserve(CSD->NumContracts);
@@ -3642,9 +3645,16 @@ ASTDeclReader::FindExistingResult ASTDeclReader::findExisting(NamedDecl *D) {
   if (needsAnonymousDeclarationNumber(D)) {
     // This is an anonymous declaration that we may need to merge. Look it up
     // in its context by number.
+    //
+    // Two anonymous declarations of the same file are not one entity: they are
+    // numbered within different declarations of their context. The lambdas of
+    // the function-contract-specifier-seq of a function are, when a
+    // redeclaration omits the specifier and rebuilds it for its parameters:
+    // each declaration has a closure type of its own, numbered 0 in it.
     if (auto *Existing = getAnonymousDeclForMerging(
             Reader, D->getLexicalDeclContext(), AnonymousDeclNumber))
-      if (C.isSameEntity(Existing, D))
+      if (Reader.getOwningModuleFile(Existing) != Loc.F &&
+          C.isSameEntity(Existing, D))
         return FindExistingResult(Reader, D, Existing, AnonymousDeclNumber,
                                   TypedefNameForLinkage);
   } else if (DC->isTranslationUnit() &&

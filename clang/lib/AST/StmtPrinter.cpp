@@ -2566,6 +2566,13 @@ void StmtPrinter::VisitLambdaExpr(LambdaExpr *Node) {
       OS << " -> ";
       Proto->getReturnType().print(OS, Policy);
     }
+
+    // The function-contract-specifier-seq follows the trailing-return-type.
+    if (const ContractSpecifierDecl *Contracts = Method->getContracts())
+      for (ContractStmt *Contract : Contracts->contracts()) {
+        OS << ' ';
+        Visit(Contract);
+      }
   }
 
   // Print the body.

@@ -1345,6 +1345,15 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   if (Subject->getType()->isVoidType())
     return Subject;
 
+  // A subject that names a pack for an expansion outside the match
+  // (`match (qs) { ... } && ...`) is not held here: a variable cannot be
+  // declared with a pack in its initializer, and the reference to the variable
+  // would hide the pack from the expansion that is to expand it. The expansion
+  // holds the subject of the match that it makes (see
+  // TreeTransform::TransformMatchSelectExpr).
+  if (Subject->containsUnexpandedParameterPack())
+    return Subject;
+
   // An unevaluated match has no runtime subject lifetime to preserve. Avoid
   // inventing a variable here, particularly while parsing constraints in a
   // record context where such a declaration would look like a data member.

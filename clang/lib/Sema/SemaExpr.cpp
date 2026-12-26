@@ -22667,6 +22667,18 @@ bool Sema::tryCaptureVariable(
     FunctionScopesIndex--;
     if (IsInScopeDeclarationContext)
       DC = ParentDC;
+    // The hidden function context of a match or do-expression (see
+    // Sema::MatchBodyContextRAII) is a context with no function scope of its
+    // own: a lambda in it that captures a variable declared outside it (the
+    // parameter of a function whose declarator holds the contract) is
+    // followed by the context the hidden one is in, which is where that
+    // variable is declared. The scope at the current index belongs to what is
+    // outside, and is not a scope that captures.
+    while (isDoExprBodyContext(DC) && !VarDC->Equals(DC)) {
+      DC = DC->getParent();
+      if (!VarDC->Equals(DC) && FunctionScopesIndex >= FunctionScopes.size())
+        return true;
+    }
   } while (!VarDC->Equals(DC));
 
 

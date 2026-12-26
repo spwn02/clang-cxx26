@@ -1183,6 +1183,22 @@ static bool isInScopeOfUnexpandedPattern(Scope *S) {
   return false;
 }
 
+/// Whether the result name of a postcondition whose type is not deduced yet (a
+/// function with a deduced return type that is not a template) is in scope at
+/// \p S.
+static bool isInScopeOfPlaceholderResultName(Scope *S) {
+  for (; S; S = S->getParent()) {
+    for (Decl *D : S->decls())
+      if (auto *RND = dyn_cast<ResultNameDecl>(D);
+          RND && RND->hasInventedPlaceholderType())
+        return true;
+    // The result name is declared in the scope of its contract.
+    if (S->isContractAssertScope())
+      break;
+  }
+  return false;
+}
+
 void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
                                                 Scope *CurrentScope) {
 
@@ -1238,6 +1254,15 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
   if (LambdaDependencyKind == CXXRecordDecl::LDK_Unknown &&
       !CurContext->isDependentContext() &&
       isInScopeOfUnexpandedPattern(CurScope))
+    LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
+
+  // A lambda in the postcondition of a function whose return type is deduced
+  // from its body names the result, which has no type yet: its closure type
+  // does when the function is defined, where the contract is built again (a
+  // capture of the result could not be laid out).
+  if (LambdaDependencyKind == CXXRecordDecl::LDK_Unknown &&
+      !CurContext->isDependentContext() &&
+      isInScopeOfPlaceholderResultName(CurScope))
     LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *Class = createLambdaClosureType(
@@ -2079,8 +2104,6 @@ ExprResult Sema::BuildCaptureInit(const Capture &Cap,
       if (Cap.isCapturedAcrossContract() && !Cap.isCopyCapture()) {
         DRE->setIsInContractContext(true);
       }
-      // llvm::errs() << "Dumping DeclarationNameExpr\n";
-      // Init.get()->dumpColor();
     }
   }
 

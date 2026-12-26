@@ -7374,7 +7374,8 @@ void ASTRecordWriter::AddCXXDefinitionData(const CXXRecordDecl *D) {
           TSK_ExplicitInstantiationDeclaration &&
       (Writer->getLangOpts().ModulesDebugInfo || D->isInNamedModule());
   Record->push_back(ModulesCodegen);
-  if (ModulesCodegen)
+  // Not a closure type: see ASTDeclWriter::VisitCXXRecordDecl.
+  if (ModulesCodegen && !D->isLambda())
     Writer->AddDeclRef(D, Writer->ModularCodegenDecls);
 
   // IsLambda bit is already saved.

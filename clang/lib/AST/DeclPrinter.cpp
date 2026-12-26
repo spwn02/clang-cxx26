@@ -1360,8 +1360,10 @@ void DeclPrinter::VisitTemplateDecl(const TemplateDecl *D) {
     Visit(TD);
   else if (const auto *Concept = dyn_cast<ConceptDecl>(D)) {
     Out << "concept " << Concept->getName() << " = " ;
-    Concept->getConstraintExpr()->printPretty(Out, nullptr, Policy, Indentation,
-                                              "\n", &Context);
+    // The constraint-expression of a concept that did not parse is not there.
+    if (const Expr *ConstraintExpr = Concept->getConstraintExpr())
+      ConstraintExpr->printPretty(Out, nullptr, Policy, Indentation, "\n",
+                                  &Context);
   }
 }
 

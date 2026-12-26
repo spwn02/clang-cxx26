@@ -973,7 +973,12 @@ void ASTDeclWriter::VisitFunctionDecl(FunctionDecl *D) {
 }
 
 void ASTDeclWriter::VisitContractSpecifierDecl(ContractSpecifierDecl *CSD) {
-  assert(!CSD->hasInventedPlaceholdersTypes() &&
+  // The result name of a declaration that is not a definition, with a deduced
+  // return type, keeps its invented placeholder (the postcondition is
+  // diagnosed, and the name invalid): -fallow-pch-with-compiler-errors writes
+  // it as it is.
+  assert((!CSD->hasInventedPlaceholdersTypes() || CSD->isInvalidDecl() ||
+          CSD->getCanonicalResultName()->isInvalidDecl()) &&
          "Cannot have invented placeholders on a serializable declaration");
 
   // Record the number of contracts first to simplify deserialization.
@@ -1772,7 +1777,11 @@ void ASTDeclWriter::VisitCXXRecordDecl(CXXRecordDecl *D) {
   if (D->isThisDeclarationADefinition())
     Record.AddCXXDefinitionData(D);
 
-  if (D->isCompleteDefinition() && D->isInNamedModule())
+  // A closure type is not a unit of code generation: its members are emitted
+  // with the function that uses them. It is not read before that function
+  // either: the closure of a contract specifier is in the context of its
+  // declaration, which reads the specifier, which reads the closure.
+  if (D->isCompleteDefinition() && D->isInNamedModule() && !D->isLambda())
     Writer.AddDeclRef(D, Writer.ModularCodegenDecls);
 
   // Store (what we currently believe to be) the key function to avoid
