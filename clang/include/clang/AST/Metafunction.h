@@ -21,8 +21,10 @@
 #include "clang/AST/MetaActions.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/SourceLocation.h"
+#include "llvm/ADT/StringRef.h"
 #include <functional>
 #include <optional>
+#include <string>
 
 
 namespace clang {
@@ -176,6 +178,20 @@ std::optional<CharSourceRange> mapRecordRange(const SourceManager &SM,
                                               const LangOptions &LangOpts,
                                               SourceLocation First,
                                               SourceLocation Last);
+
+/// Reads Snippet as the snippet a macro may supply as a completion's insert
+/// text (__complete with __snippet) and returns the text it inserts in an
+/// editor without snippets, or std::nullopt when Snippet is not a snippet. It
+/// is the one parser of the grammar: the evaluator records a snippet candidate
+/// only when this succeeds, and clangd sends the result to clients without
+/// snippet support. The grammar, and what each part inserts as plain text:
+/// text, where \$, \} and \\ escape a character (inserting it) and any other
+/// backslash is itself; tab stops $N and ${N} (nothing); placeholders
+/// ${N:snippet}, which nest (their text); choices ${N|a,b|} (the first
+/// option), whose options also escape \, and \|. N is decimal digits; there
+/// are no variables. A '{' is text, and so is a '}' outside a placeholder.
+/// One pass, no recursion.
+std::optional<std::string> macroSnippetPlainText(llvm::StringRef Snippet);
 
 } // namespace clang
 

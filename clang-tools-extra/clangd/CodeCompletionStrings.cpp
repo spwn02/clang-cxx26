@@ -13,6 +13,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Comment.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/Metafunction.h"
 #include "clang/AST/RawCommentList.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Sema/CodeCompleteConsumer.h"
@@ -384,86 +385,7 @@ std::string stripInlineVersionNamespaces(llvm::StringRef Text) {
 }
 
 std::optional<std::string> snippetToPlainText(llvm::StringRef Snippet) {
-  std::string Plain;
-  unsigned OpenPlaceholders = 0;
-  size_t I = 0;
-  while (I < Snippet.size()) {
-    char C = Snippet[I];
-    if (C == '\\') {
-      if (I + 1 < Snippet.size() &&
-          llvm::StringRef("$}\\").contains(Snippet[I + 1])) {
-        Plain += Snippet[I + 1];
-        I += 2;
-      } else {
-        Plain += C;
-        ++I;
-      }
-      continue;
-    }
-    if (C == '}' && OpenPlaceholders) {
-      --OpenPlaceholders;
-      ++I;
-      continue;
-    }
-    if (C != '$') {
-      Plain += C;
-      ++I;
-      continue;
-    }
-    // A tab stop, a placeholder (its text follows) or a choice.
-    ++I;
-    const bool Braced = I < Snippet.size() && Snippet[I] == '{';
-    if (Braced)
-      ++I;
-    const size_t Digits = I;
-    while (I < Snippet.size() && llvm::isDigit(Snippet[I]))
-      ++I;
-    if (I == Digits)
-      return std::nullopt;
-    if (!Braced)
-      continue;
-    if (I == Snippet.size())
-      return std::nullopt;
-    if (Snippet[I] == '}') {
-      ++I;
-      continue;
-    }
-    if (Snippet[I] == ':') {
-      ++OpenPlaceholders;
-      ++I;
-      continue;
-    }
-    if (Snippet[I] != '|')
-      return std::nullopt;
-    // The options of a choice, up to its closing "|}"; the first one is kept.
-    bool FirstOption = true;
-    for (++I;;) {
-      if (I == Snippet.size())
-        return std::nullopt;
-      char D = Snippet[I];
-      if (D == '\\' && I + 1 < Snippet.size() &&
-          llvm::StringRef("$}\\,|").contains(Snippet[I + 1])) {
-        if (FirstOption)
-          Plain += Snippet[I + 1];
-        I += 2;
-        continue;
-      }
-      if (D == '|') {
-        if (I + 1 == Snippet.size() || Snippet[I + 1] != '}')
-          return std::nullopt;
-        I += 2;
-        break;
-      }
-      if (D == ',')
-        FirstOption = false;
-      else if (FirstOption)
-        Plain += D;
-      ++I;
-    }
-  }
-  if (OpenPlaceholders)
-    return std::nullopt;
-  return Plain;
+  return macroSnippetPlainText(Snippet);
 }
 
 } // namespace clangd

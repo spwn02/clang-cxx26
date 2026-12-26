@@ -84,8 +84,9 @@ std::string stripInlineVersionNamespaces(llvm::StringRef Text);
 /// nothing, a placeholder (${1:text}) its text, a choice (${1|a,b|}) its first
 /// option, and escapes (\$, \}, \\; in a choice also \, and \|) the character.
 /// Any other backslash is itself, and so are '{' and, outside a placeholder,
-/// '}'. There are no variables. std::nullopt when \p Snippet is not a snippet
-/// (the compiler's isValidMacroSnippet reads the same grammar).
+/// '}'. There are no variables. std::nullopt when \p Snippet is not a snippet.
+/// It forwards to clang::macroSnippetPlainText, the parser the compiler checks
+/// a macro's snippet with.
 std::optional<std::string> snippetToPlainText(llvm::StringRef Snippet);
 
 } // namespace clangd

@@ -3301,22 +3301,22 @@ static void diagnoseMacroCompletionLimit(DiagFn Diagnoser, SourceLocation Loc) {
      << 0u;
 }
 
-/// Whether Text is a snippet a macro may supply as a completion's insert text
-/// (clangd's snippetToPlainText reads the same grammar): text, where \$, \}
-/// and \\ are escapes and any other backslash is itself; tab stops $N and
-/// ${N}; placeholders ${N:snippet}; choices ${N|a,b|}, whose options also
-/// escape \, and \|. N is decimal digits; there are no variables. A '{' is
-/// text, and so is a '}' outside a placeholder.
-static bool isValidMacroSnippet(StringRef Text) {
+std::optional<std::string> macroSnippetPlainText(StringRef Snippet) {
   auto IsDigit = [](char C) { return C >= '0' && C <= '9'; };
+  std::string Plain;
   unsigned OpenPlaceholders = 0;
   size_t I = 0;
-  while (I < Text.size()) {
-    char C = Text[I];
+  while (I < Snippet.size()) {
+    char C = Snippet[I];
     if (C == '\\') {
-      const bool Escape =
-          I + 1 < Text.size() && StringRef("$}\\").contains(Text[I + 1]);
-      I += Escape ? 2 : 1;
+      if (I + 1 < Snippet.size() &&
+          StringRef("$}\\").contains(Snippet[I + 1])) {
+        Plain += Snippet[I + 1];
+        I += 2;
+      } else {
+        Plain += C;
+        ++I;
+      }
       continue;
     }
     if (C == '}' && OpenPlaceholders) {
@@ -3325,52 +3325,64 @@ static bool isValidMacroSnippet(StringRef Text) {
       continue;
     }
     if (C != '$') {
+      Plain += C;
       ++I;
       continue;
     }
+    // A tab stop, a placeholder (its text follows) or a choice.
     ++I;
-    const bool Braced = I < Text.size() && Text[I] == '{';
+    const bool Braced = I < Snippet.size() && Snippet[I] == '{';
     if (Braced)
       ++I;
     const size_t Digits = I;
-    while (I < Text.size() && IsDigit(Text[I]))
+    while (I < Snippet.size() && IsDigit(Snippet[I]))
       ++I;
     if (I == Digits)
-      return false;
+      return std::nullopt;
     if (!Braced)
       continue;
-    if (I == Text.size())
-      return false;
-    if (Text[I] == '}') {
+    if (I == Snippet.size())
+      return std::nullopt;
+    if (Snippet[I] == '}') {
       ++I;
       continue;
     }
-    if (Text[I] == ':') {
+    if (Snippet[I] == ':') {
       ++OpenPlaceholders;
       ++I;
       continue;
     }
-    if (Text[I] != '|')
-      return false;
-    // The options of a choice, up to its closing "|}".
+    if (Snippet[I] != '|')
+      return std::nullopt;
+    // The options of a choice, up to its closing "|}"; the first one is kept.
+    bool FirstOption = true;
     for (++I;;) {
-      if (I == Text.size())
-        return false;
-      if (Text[I] == '\\' && I + 1 < Text.size() &&
-          StringRef("$}\\,|").contains(Text[I + 1])) {
+      if (I == Snippet.size())
+        return std::nullopt;
+      char D = Snippet[I];
+      if (D == '\\' && I + 1 < Snippet.size() &&
+          StringRef("$}\\,|").contains(Snippet[I + 1])) {
+        if (FirstOption)
+          Plain += Snippet[I + 1];
         I += 2;
         continue;
       }
-      if (Text[I] == '|') {
-        if (I + 1 == Text.size() || Text[I + 1] != '}')
-          return false;
+      if (D == '|') {
+        if (I + 1 == Snippet.size() || Snippet[I + 1] != '}')
+          return std::nullopt;
         I += 2;
         break;
       }
+      if (D == ',')
+        FirstOption = false;
+      else if (FirstOption)
+        Plain += D;
       ++I;
     }
   }
-  return OpenPlaceholders == 0;
+  if (OpenPlaceholders)
+    return std::nullopt;
+  return Plain;
 }
 
 static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
@@ -3425,7 +3437,7 @@ static bool macro_complete(APValue &Result, ASTContext &C, MetaActions &Meta,
     return true;
   const bool Snippet = SnippetValue.getInt().getBoolValue();
   // An insert text marked as a snippet that is not one drops the candidate.
-  if (Snippet && !isValidMacroSnippet(Insert))
+  if (Snippet && !macroSnippetPlainText(Insert))
     return SetAndSucceed(Result, makeBool(C, false));
   if (!ReadString(6, "macro completion detail argument is not a constant string",
                   Detail, 1024, DetailExceeded))
