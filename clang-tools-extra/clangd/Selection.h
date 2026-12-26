@@ -131,6 +131,9 @@ public:
     Selection Selected;
     // The selection matched this node's raw file-located macro argument name.
     bool SelectedViaRawArgument = false;
+    // That name is an argument token of a declaration macro invocation, not
+    // only of a preprocessor macro.
+    bool SelectedViaDeclarationMacroArgument = false;
     // Walk up the AST to get the lexical DeclContext of this Node, which is not
     // the node itself.
     const DeclContext &getDeclContext() const;

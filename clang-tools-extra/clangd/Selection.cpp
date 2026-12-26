@@ -865,6 +865,8 @@ private:
     Nodes.back().Parent = Stack.top();
     Nodes.back().Selected = NoTokens;
     Nodes.back().SelectedViaRawArgument = RawArgumentName;
+    Nodes.back().SelectedViaDeclarationMacroArgument =
+        RawArgumentName && isDeclarationMacroArgument(Early.getBegin());
     Stack.push(&Nodes.back());
     if (RawArgumentName)
       update(Nodes.back().Selected,
@@ -1096,6 +1098,17 @@ private:
     return Loc.isMacroID() && !isExpandedToken(Loc);
   }
 
+  // Whether Loc, a file location, is an argument token of a declaration macro
+  // invocation whose marker precedes it in its scope or an enclosing one (the
+  // declarations the macro makes follow the marker).
+  bool isDeclarationMacroArgument(SourceLocation Loc) const {
+    return llvm::any_of(InvocationArguments, [&](const auto &Entry) {
+      SourceRange Parens = Entry.second;
+      return !SM.isBeforeInTranslationUnit(Loc, Parens.getBegin()) &&
+             !SM.isBeforeInTranslationUnit(Parens.getEnd(), Loc);
+    });
+  }
+
   // Perform hit-testing of a complete Node against the selection.
   // This runs for every node in the AST, and must be fast in common cases.
   // This is usually called from pop(), so we can take children into account.
@@ -1261,7 +1274,10 @@ const Node *SelectionTree::commonAncestor() const {
   //  - at the top level, any other root (a selection that covers the
   //    invocation marker too).
   // Within a declaration (a namespace, a class), every selected child must be
-  // such a declaration.
+  // such a declaration. A declaration named by a token that is an argument of
+  // a preprocessor macro only, not of a declaration macro, takes part in none
+  // of this: at the top level it is selected only if it is the one raw
+  // argument declaration selected.
   if (!Ancestor->Selected) {
     auto IsRawArgumentDecl = [](const Node &N) {
       return N.ASTNode.get<NamedDecl>() && N.SelectedViaRawArgument &&
@@ -1271,7 +1287,8 @@ const Node *SelectionTree::commonAncestor() const {
     bool Ambiguous = false;
     auto Consider = [&](const Node &N) {
       const auto *D = N.ASTNode.get<NamedDecl>();
-      if (N.Parent && N.Parent->SelectedViaRawArgument &&
+      if (N.SelectedViaDeclarationMacroArgument && N.Parent &&
+          N.Parent->SelectedViaDeclarationMacroArgument &&
           isMemberAtClassName(D) &&
           N.Parent->ASTNode.get<CXXRecordDecl>() == D->getDeclContext())
         return;
@@ -1280,7 +1297,9 @@ const Node *SelectionTree::commonAncestor() const {
         return;
       }
       const auto *Other = DirectDecl->ASTNode.get<NamedDecl>();
-      if (Other->getCanonicalDecl() != D->getCanonicalDecl())
+      if (!N.SelectedViaDeclarationMacroArgument ||
+          !DirectDecl->SelectedViaDeclarationMacroArgument ||
+          Other->getCanonicalDecl() != D->getCanonicalDecl())
         Ambiguous = true;
       else if (isDefinitionDecl(D) && !isDefinitionDecl(Other))
         DirectDecl = &N;
@@ -1290,7 +1309,8 @@ const Node *SelectionTree::commonAncestor() const {
         if (IsRawArgumentDecl(N))
           Consider(N);
     } else if (llvm::all_of(Ancestor->Children, [&](const Node *Child) {
-                 return IsRawArgumentDecl(*Child);
+                 return IsRawArgumentDecl(*Child) &&
+                        Child->SelectedViaDeclarationMacroArgument;
                })) {
       for (const Node *Child : Ancestor->Children)
         Consider(*Child);

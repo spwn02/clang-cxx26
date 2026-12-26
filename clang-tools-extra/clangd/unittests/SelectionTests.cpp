@@ -1022,12 +1022,22 @@ TEST(SelectionTest, PreprocessorMacroDeclarationIsUnaffectedByRawArgumentRule) {
   }
   // A declaration whose range begins and ends in preprocessor macros, while
   // its name is in the file, keeps the selection it had under the rule for raw
-  // argument names that predates token-sequence macros' relaxed rules.
-  {
-    const char *Code = "#define INT int\n#define ONE 1\n^INT x = ONE; int^ b;";
-    auto AST = TestTU::withCode(Annotations(Code).code()).build();
-    auto T = makeSelectionTree(Code, AST);
-    EXPECT_EQ("VarDecl", nodeKind(T.commonAncestor())) << Code << "\n" << T;
+  // argument names that predates declaration macros: one such declaration is
+  // selected, two redeclarations select nothing at the top level and the
+  // namespace within one.
+  for (const Case &C : {
+           Case{"#define INT int\n#define ONE 1\n^INT x = ONE; int^ b;",
+                "VarDecl"},
+           Case{"#define EXT extern int\n#define DIM [3]\n"
+                "^EXT x DIM; EXT x DIM;^",
+                "<null>"},
+           Case{"#define EXT extern int\n#define DIM [3]\n"
+                "namespace n { ^EXT y DIM; EXT y DIM;^ }",
+                "NamespaceDecl"},
+       }) {
+    auto AST = TestTU::withCode(Annotations(C.Code).code()).build();
+    auto T = makeSelectionTree(C.Code, AST);
+    EXPECT_EQ(C.Kind, nodeKind(T.commonAncestor())) << C.Code << "\n" << T;
   }
 }
 
