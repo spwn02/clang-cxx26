@@ -877,8 +877,25 @@ private:
   void pop() {
     Node &N = *Stack.top();
     dlog("{1}pop: {0}", printNodeToString(N.ASTNode, PrintPolicy), indent(-1));
+    // The argument tokens of a declaration macro invocation among N's children
+    // that no declaration the macro made has claimed name nothing: N does not
+    // take them.
+    while (!InvocationArguments.empty() &&
+           InvocationArguments.back().first == &N) {
+      UnclaimedExpandedTokens.erase(
+          TokenBuf.expandedTokens(InvocationArguments.back().second));
+      InvocationArguments.pop_back();
+    }
     claimTokensFor(N.ASTNode, N.Parent ? &N.Parent->ASTNode : nullptr,
                    N.Selected);
+    // The declarations the macro makes follow the marker, so its argument
+    // tokens are released only when its parent pops.
+    if (N.ASTNode.get<ConstevalBlockDecl>())
+      if (const CXXMacroInvocationExpr *Invocation =
+              declMacroInvocation(N.ASTNode, /*Parent=*/nullptr))
+        InvocationArguments.emplace_back(
+            N.Parent, SourceRange(Invocation->getLParenLoc(),
+                                  Invocation->getRParenLoc()));
     if (N.Selected == NoTokens)
       N.Selected = SelectionTree::Unselected;
     if (N.Selected || !N.Children.empty()) {
@@ -932,7 +949,7 @@ private:
       SourceRange Full = N.getSourceRange();
       if (!isa<TemplateDecl>(ND) && !ND->getDeclName().isEmpty() &&
           Name.isValid() && Name.isFileID() &&
-          (Full.getBegin().isMacroID() || isApart(Name, Full)))
+          (isMadeToken(Full.getBegin()) || isApart(Name, Full)))
         return Name;
     }
 
@@ -943,10 +960,11 @@ private:
     const auto *D = N.get<NamedDecl>();
     SourceRange Full = N.getSourceRange();
     // The range is in the macro body, or ends at the name itself (a field
-    // `int \(name);`), or lies apart from the name.
+    // `int \(name);`), or lies apart from the name. A range that a
+    // preprocessor macro begins is no such range (`INT a;`).
     return D && Early.isValid() && Early.getBegin() == Early.getEnd() &&
            Early.getBegin().isFileID() &&
-           ((Full.getBegin().isMacroID() &&
+           ((isMadeToken(Full.getBegin()) &&
              (Full.getEnd().isMacroID() ||
               Full.getEnd() == Early.getBegin())) ||
             (!D->getDeclName().isEmpty() && isApart(Early.getBegin(), Full)));
@@ -1056,8 +1074,7 @@ private:
     // token to a user's token of the invocation (`struct \(name);`) would
     // claim every token between them, tokens of other declarations and of
     // none among them. It claims only its last token.
-    if (Range.getBegin().isMacroID() && Range.getEnd().isFileID() &&
-        !isExpandedToken(Range.getBegin())) {
+    if (isMadeToken(Range.getBegin()) && Range.getEnd().isFileID()) {
       claimRange(Range.getEnd(), Result);
       return;
     }
@@ -1071,6 +1088,11 @@ private:
     llvm::ArrayRef<syntax::Token> Expanded =
         TokenBuf.expandedTokens(SourceRange(Loc, Loc));
     return !Expanded.empty() && Expanded.front().location() == Loc;
+  }
+
+  // Whether Loc is the location of a token that a token-sequence macro made.
+  bool isMadeToken(SourceLocation Loc) const {
+    return Loc.isMacroID() && !isExpandedToken(Loc);
   }
 
   // Perform hit-testing of a complete Node against the selection.
@@ -1102,6 +1124,9 @@ private:
   std::stack<Node *> Stack;
   SelectionTester SelChecker;
   IntervalSet<syntax::Token> UnclaimedExpandedTokens;
+  // The `(`...`)` extent of each declaration macro invocation whose marker has
+  // popped, with the marker's parent, which is still on the stack.
+  std::vector<std::pair<const Node *, SourceRange>> InvocationArguments;
   std::deque<Node> Nodes; // Stable pointers as we add more nodes.
 };
 

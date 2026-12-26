@@ -766,17 +766,23 @@ __macro mk_second(token_sequence unused, token_sequence name) {
   }
   // An argument token that names nothing the macro makes selects nothing:
   // the forward declaration, whose range runs from a token the macro made to
-  // the user's name, claims only its name.
-  {
-    std::string MarkedCode = std::string(Prefix) + "mk_second!(un^used, aa);";
+  // the user's name, claims only its name, and the namespace or class around
+  // the invocation does not take the token either.
+  for (llvm::StringRef Call : {
+           "mk_second!(un^used, aa);",
+           "namespace n { mk_second!(un^used, aa); }",
+           "struct S { mk_second!(un^used, aa); };",
+       }) {
+    std::string MarkedCode = std::string(Prefix) + Call.str();
     Annotations Code(MarkedCode);
     TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
     TU.ExtraArgs.push_back("-std=c++29");
     auto AST = TU.build();
     SelectionTree ST = makeSelectionTree(MarkedCode, AST);
-    EXPECT_FALSE(llvm::any_of(allNodes(ST), [](const SelectionTree::Node *N) {
-      return N->Selected;
-    })) << ST;
+    EXPECT_FALSE(llvm::any_of(
+        allNodes(ST), [](const SelectionTree::Node *N) { return N->Selected; }))
+        << Call << "\n"
+        << ST;
   }
 }
 
@@ -991,6 +997,30 @@ TEST(SelectionTest, PreprocessorMacroDeclarationIsUnaffectedByRawArgumentRule) {
     auto T = makeSelectionTree(C.Code, AST);
     ASSERT_NE(T.commonAncestor(), nullptr) << C.Code;
     EXPECT_EQ(C.Kind, nodeKind(T.commonAncestor())) << C.Code << "\n" << T;
+  }
+  // A range selection over declarations a preprocessor macro begins has the
+  // common ancestor that the same code without the macro has.
+  struct RangeCase {
+    const char *WithMacro;
+    const char *Plain;
+  };
+  for (const RangeCase &C : {
+           RangeCase{"#define INT int\n^INT a; int^ b;", "^int a; int^ b;"},
+           RangeCase{"#define STRUCT struct\n^STRUCT X; STRUCT^ X;",
+                     "^struct X; struct^ X;"},
+           RangeCase{"#define STRUCT struct\n^STRUCT X; STRUCT X;^",
+                     "^struct X; struct X;^"},
+           RangeCase{"#define INT int\n#define ONE 1\n^INT x = ONE; int^ b;",
+                     "^int x = 1; int^ b;"},
+       }) {
+    auto MacroAST = TestTU::withCode(Annotations(C.WithMacro).code()).build();
+    auto MacroTree = makeSelectionTree(C.WithMacro, MacroAST);
+    auto PlainAST = TestTU::withCode(Annotations(C.Plain).code()).build();
+    auto PlainTree = makeSelectionTree(C.Plain, PlainAST);
+    EXPECT_EQ(nodeKind(PlainTree.commonAncestor()),
+              nodeKind(MacroTree.commonAncestor()))
+        << C.WithMacro << "\n"
+        << MacroTree;
   }
 }
 
