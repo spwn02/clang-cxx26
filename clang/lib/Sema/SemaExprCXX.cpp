@@ -1345,9 +1345,11 @@ static bool isInPrototypeOfExplicitObjectFunction(Sema &S) {
 Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
                                          Decl *ContextDecl,
                                          Qualifiers CXXThisTypeQuals,
-                                         bool Enabled)
+                                         bool Enabled,
+                                         bool IsStaticDeclaration)
   : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride),
     OldInExplicitObjectDeclaration(S.CXXThisInExplicitObjectDeclaration),
+    OldInStaticDeclaration(S.CXXThisInStaticDeclaration),
     Enabled(false)
 {
   if (!Enabled || !ContextDecl)
@@ -1361,6 +1363,7 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
   if (isInPrototypeOfExplicitObjectFunction(S)) {
     S.CXXThisTypeOverride = QualType();
     S.CXXThisInExplicitObjectDeclaration = true;
+    S.CXXThisInStaticDeclaration = false;
     this->Enabled = true;
     return;
   }
@@ -1381,6 +1384,7 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
   S.CXXThisTypeOverride =
       S.Context.getLangOpts().HLSL ? T : S.Context.getPointerType(T);
   S.CXXThisInExplicitObjectDeclaration = false;
+  S.CXXThisInStaticDeclaration = IsStaticDeclaration;
 
   this->Enabled = true;
 }
@@ -1389,19 +1393,21 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
 Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S, ExplicitObjectDeclaration)
     : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride),
       OldInExplicitObjectDeclaration(S.CXXThisInExplicitObjectDeclaration),
-      Enabled(true) {
+      OldInStaticDeclaration(S.CXXThisInStaticDeclaration), Enabled(true) {
   // The scope of 'this' of an enclosing class (a default member initializer,
   // a noexcept-specifier, a trailing return type) is not the one of the
   // function declared here, and a member of the class of that function is not
   // one of the enclosing class: there is no 'this' to find them in.
   S.CXXThisTypeOverride = QualType();
   S.CXXThisInExplicitObjectDeclaration = true;
+  S.CXXThisInStaticDeclaration = false;
 }
 
 Sema::CXXThisScopeRAII::~CXXThisScopeRAII() {
   if (Enabled) {
     S.CXXThisTypeOverride = OldCXXThisTypeOverride;
     S.CXXThisInExplicitObjectDeclaration = OldInExplicitObjectDeclaration;
+    S.CXXThisInStaticDeclaration = OldInStaticDeclaration;
   }
 }
 
@@ -1590,6 +1596,11 @@ bool Sema::CheckCXXThisType(SourceLocation Loc, QualType Type) {
   const auto *Method = dyn_cast<CXXMethodDecl>(DC);
   if (Method && Method->isExplicitObjectMemberFunction()) {
     Diag(Loc, diag::err_invalid_this_use) << 1;
+  } else if (Method && !Method->getParent()->isLambda()) {
+    // A member function of a class has no 'this' for its own reasons, not for
+    // those of the declaration that the class is defined in (a static member
+    // of a local class of a lambda in an explicit object declaration).
+    Diag(Loc, diag::err_invalid_this_use) << 0;
   } else if (CXXThisInExplicitObjectDeclaration) {
     Diag(Loc, diag::err_invalid_this_use) << 1;
   } else if (Method && isLambdaCallWithExplicitObjectParameter(CurContext)) {

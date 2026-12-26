@@ -3865,6 +3865,8 @@ public:
     DeclContext *SavedContext;
     ProcessingContextState SavedContextState;
     QualType SavedCXXThisTypeOverride;
+    bool SavedCXXThisInExplicitObjectDeclaration;
+    bool SavedCXXThisInStaticDeclaration;
     unsigned SavedFunctionScopesStart;
     unsigned SavedInventedParameterInfosStart;
 
@@ -3873,12 +3875,20 @@ public:
         : S(S), SavedContext(S.CurContext),
           SavedContextState(S.DelayedDiagnostics.pushUndelayed()),
           SavedCXXThisTypeOverride(S.CXXThisTypeOverride),
+          SavedCXXThisInExplicitObjectDeclaration(
+              S.CXXThisInExplicitObjectDeclaration),
+          SavedCXXThisInStaticDeclaration(S.CXXThisInStaticDeclaration),
           SavedFunctionScopesStart(S.FunctionScopesStart),
           SavedInventedParameterInfosStart(S.InventedParameterInfosStart) {
       assert(ContextToPush && "pushing null context");
       S.CurContext = ContextToPush;
-      if (NewThisContext)
+      if (NewThisContext) {
         S.CXXThisTypeOverride = QualType();
+        // The declaration of an explicit object or static member function
+        // that 'this' is not available in is not the one of this context.
+        S.CXXThisInExplicitObjectDeclaration = false;
+        S.CXXThisInStaticDeclaration = false;
+      }
 
       // Any saved FunctionScopes do not refer to this context.
       S.FunctionScopesStart = S.FunctionScopes.size();
@@ -3891,6 +3901,9 @@ public:
       S.CurContext = SavedContext;
       S.DelayedDiagnostics.popUndelayed(SavedContextState);
       S.CXXThisTypeOverride = SavedCXXThisTypeOverride;
+      S.CXXThisInExplicitObjectDeclaration =
+          SavedCXXThisInExplicitObjectDeclaration;
+      S.CXXThisInStaticDeclaration = SavedCXXThisInStaticDeclaration;
       S.FunctionScopesStart = SavedFunctionScopesStart;
       S.InventedParameterInfosStart = SavedInventedParameterInfosStart;
       SavedContext = nullptr;
@@ -9317,6 +9330,12 @@ public:
   /// ([expr.prim.this]); see CXXThisScopeRAII.
   bool CXXThisInExplicitObjectDeclaration = false;
 
+  /// Whether the declaration of a static member function is being parsed,
+  /// where 'this' shall not appear ([expr.prim.this]) but the name of a
+  /// non-static data member in an unevaluated operand is well-formed
+  /// ([expr.prim.id.general]); see CXXThisScopeRAII.
+  bool CXXThisInStaticDeclaration = false;
+
   /// Whether the current CXXThisTypeOverride has `const` added to it by a
   /// contract constification context when the current 'this' type would have
   /// otherwise been non-const. Used when issuing diagnostics.
@@ -9328,6 +9347,7 @@ public:
     Sema &S;
     QualType OldCXXThisTypeOverride;
     bool OldInExplicitObjectDeclaration;
+    bool OldInStaticDeclaration;
     bool Enabled;
 
   public:
@@ -9335,8 +9355,12 @@ public:
     /// using the given declaration (which is either a class template or a
     /// class) along with the given qualifiers.
     /// along with the qualifiers placed on '*this'.
+    /// \p IsStaticDeclaration is whether what is declared is a static member
+    /// function, which has an implicit 'this' for the diagnostic of its use
+    /// in the declaration, except for the name of a data member in an
+    /// unevaluated operand.
     CXXThisScopeRAII(Sema &S, Decl *ContextDecl, Qualifiers CXXThisTypeQuals,
-                     bool Enabled = true);
+                     bool Enabled = true, bool IsStaticDeclaration = false);
 
     /// Tag for the declaration of an explicit object member function.
     struct ExplicitObjectDeclaration {};

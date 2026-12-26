@@ -153,8 +153,9 @@ template<typename T>
 struct B {
   int x;
   void foo(int y) requires (x, this, this->x, y, true);
+  // The requires-clause is an unevaluated operand ([temp.pre]p9), where the
+  // name of a non-static data member does not use 'this'.
   static void bar(int y) requires (x, true);
-  // expected-error@-1{{'this' cannot be implicitly used in a static member function declaration}}
   static void baz(int y) requires (this, true);
   // expected-error@-1{{'this' cannot be used in a static member function declaration}}
 };

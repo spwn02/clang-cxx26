@@ -108,15 +108,20 @@ namespace PR15290 {
 namespace Static {
   struct X1 {
     int m;
-    // FIXME: This should be accepted.
-    static auto f() -> decltype(m); // expected-error{{'this' cannot be implicitly used in a static member function declaration}}
+    // The name of a non-static data member in an unevaluated operand does not
+    // use 'this' ([expr.prim.id.general]p4): see
+    // SemaCXX/static-member-declaration-data-member.cpp.
+    static auto f() -> decltype(m);
     static auto g() -> decltype(this->m); // expected-error{{'this' cannot be used in a static member function declaration}}
 
     static int h();
     
-    static int i() noexcept(noexcept(m + 2)); // expected-error{{'this' cannot be implicitly used in a static member function declaration}}
+    static int i() noexcept(noexcept(m + 2));
   };
 
+  // FIXME: The definition of a static member function that is not declared
+  // 'static' is known to be one once its declarator is complete, after the
+  // trailing return type was parsed with the scope of 'this'.
   auto X1::h() -> decltype(m) { return 0; } // expected-error{{'this' cannot be implicitly used in a static member function declaration}}
 
   template<typename T>

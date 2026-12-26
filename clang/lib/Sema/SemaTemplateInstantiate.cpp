@@ -1006,6 +1006,19 @@ Sema::InstantiatingTemplate::InstantiatingTemplate(
                             ArgLoc, InstantiationRange, PArg) {}
 
 bool Sema::pushCodeSynthesisContext(CodeSynthesisContext Ctx) {
+  // What is synthesized within a constraint substitution (the lambda of a
+  // requires-expression, say) is part of it: its names of function parameters
+  // are instantiated where they are first met (see
+  // TemplateInstantiator::TransformDecl), as the names of the substitution
+  // itself are. A context that is not made by InstantiatingTemplate has not
+  // inherited the flags, and the parameter was not found in the scope.
+  if (!CodeSynthesisContexts.empty()) {
+    Ctx.InConstraintSubstitution |=
+        CodeSynthesisContexts.back().InConstraintSubstitution;
+    Ctx.InParameterMappingSubstitution |=
+        CodeSynthesisContexts.back().InParameterMappingSubstitution;
+  }
+
   if (!Ctx.isInstantiationRecord()) {
     ++NonInstantiationEntries;
   } else {

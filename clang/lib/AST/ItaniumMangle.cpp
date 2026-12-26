@@ -27,6 +27,7 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/ODRHash.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/ABI.h"
 #include "clang/Basic/Module.h"
@@ -5398,6 +5399,21 @@ void CXXNameMangler::mangleReflection(const APValue &R) {
   Out << 'E';
 }
 
+namespace {
+/// The closure types of the lambda-expressions of an expression in lexical
+/// order, those of lambda-expressions in the body of another one not included.
+class LambdaClosureCollector
+    : public RecursiveASTVisitor<LambdaClosureCollector> {
+public:
+  SmallVector<const CXXRecordDecl *, 2> Closures;
+
+  bool TraverseLambdaExpr(LambdaExpr *E, DataRecursionQueue * = nullptr) {
+    Closures.push_back(E->getLambdaClass());
+    return true;
+  }
+};
+} // namespace
+
 void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
                                       bool AsTemplateArg) {
   // <expression> ::= <unary operator-name> <expression>
@@ -6556,11 +6572,28 @@ recurse:
     // overloads apart when the pattern cannot be encoded (see the reflection
     // of a function template, above). The hash does not hold a pointer, so
     // the name is the same in every translation unit that has the match.
+    //
+    // The hash does not tell apart two lambda-expressions: two of them are
+    // never equivalent ([temp.over.link]), the body of one is not part of the
+    // identity of its closure type, and profiling it is not safe where the
+    // hash is calculated from a deserialized declaration. A literal of the
+    // closure type of each lambda-expression of the match follows the hash as
+    // the lambda-expression itself is mangled, above: the discriminator of
+    // the closure type (Ul <lambda-sig> E [<number>] _) is what makes the
+    // lambda-expressions of two declarations be two.
     NotPrimaryExpr();
     ODRHash Hash;
     Hash.AddStmt(E);
     Out << (isa<MatchSelectExpr>(E) ? "u14__match_select" : "u12__match_test")
-        << 'L' << 'j' << Hash.CalculateHash() << 'E' << 'E';
+        << 'L' << 'j' << Hash.CalculateHash() << 'E';
+    LambdaClosureCollector Lambdas;
+    Lambdas.TraverseStmt(const_cast<Expr *>(E));
+    for (const CXXRecordDecl *Closure : Lambdas.Closures) {
+      Out << 'L';
+      mangleType(Context.getASTContext().getCanonicalTagType(Closure));
+      Out << 'E';
+    }
+    Out << 'E';
     break;
   }
   }

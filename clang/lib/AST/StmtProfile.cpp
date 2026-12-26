@@ -415,7 +415,10 @@ void StmtProfiler::VisitLabelStmt(const LabelStmt *S) {
 
 void StmtProfiler::VisitAttributedStmt(const AttributedStmt *S) {
   VisitStmt(S);
-  // TODO: maybe visit attributes?
+  // Only which attributes there are: their arguments and spellings are not
+  // part of the identity of the statement.
+  for (const Attr *A : S->getAttrs())
+    ID.AddInteger(A->getKind());
 }
 
 void StmtProfiler::VisitIfStmt(const IfStmt *S) {
@@ -2979,6 +2982,11 @@ void StmtProfiler::VisitMatchSelectExpr(const MatchSelectExpr *S) {
     if (Case.Guard.Condition)
       Visit(Case.Guard.Condition);
     ID.AddBoolean(Case.isNonReturning());
+    // The likelihood of a case ([[likely]], [[unlikely]]) is not part of its
+    // pattern or its handler: it has to be told apart from the case that has
+    // none.
+    for (const Attr *A : Case.Attributes)
+      ID.AddInteger(A->getKind());
     Visit(Case.Handler);
   }
 }

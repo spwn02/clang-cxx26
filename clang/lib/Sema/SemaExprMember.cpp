@@ -235,6 +235,14 @@ static IMAKind ClassifyImplicitMemberAccess(Sema &SemaRef,
     break;
   }
 
+  // [expr.prim.this]: 'this' shall not appear within the declaration of a
+  // static member function, where it is available for the diagnostic of an
+  // implicit use of it only; the name of a non-static data member in an
+  // unevaluated operand has no need for it.
+  if (SemaRef.CXXThisInStaticDeclaration &&
+      AbstractInstanceResult == IMA_Field_Uneval_Context)
+    isStaticOrExplicitContext = true;
+
   // If the current context is not an instance method, it can't be
   // an implicit member reference.
   if (isStaticOrExplicitContext) {
@@ -248,9 +256,19 @@ static IMAKind ClassifyImplicitMemberAccess(Sema &SemaRef,
   CXXRecordDecl *contextClass;
   if (auto *MD = dyn_cast<CXXMethodDecl>(DC))
     contextClass = MD->getParent()->getCanonicalDecl();
-  else if (auto *RD = dyn_cast<CXXRecordDecl>(DC))
+  else if (auto *RD = dyn_cast<CXXRecordDecl>(DC)) {
     contextClass = RD;
-  else
+    // [expr.prim.this]: in the parts of a member declaration of a class that
+    // are parsed before the member exists (a parameter, the type of a data
+    // member), the scope of 'this' that is entered may be the one of another
+    // class that this class is defined in (a local class of a lambda in a
+    // default member initializer, a noexcept-specifier or a trailing return
+    // type): its 'this' is not one of this class, and what an implicit member
+    // access can name is what that 'this' has.
+    if (QualType ThisTy = SemaRef.CXXThisTypeOverride; !ThisTy.isNull())
+      if (const CXXRecordDecl *ThisRD = ThisTy->getPointeeCXXRecordDecl())
+        contextClass = const_cast<CXXRecordDecl *>(ThisRD->getCanonicalDecl());
+  } else
     return AbstractInstanceResult ? AbstractInstanceResult
                                   : IMA_Error_StaticOrExplicitContext;
 

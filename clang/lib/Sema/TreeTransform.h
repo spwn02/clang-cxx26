@@ -15141,6 +15141,19 @@ TreeTransform<Derived>::TransformDeclRefExpr(DeclRefExpr *E) {
     // FIXME: this is a bit instantiation-specific.
     SemaRef.MarkDeclRefReferenced(E);
 
+    // [temp.dep.expr]p3: a name of a variable that is captured by copy in a
+    // lambda with an explicit object parameter of a dependent type is
+    // dependent where it is parsed in the compound-statement of the lambda,
+    // and such a node is not reused above. This node is not one of them: it
+    // names the variable itself in the declaration of the call operator (a
+    // trailing return type). Marking it referenced while that declaration is
+    // substituted into, when the call operator already has its dependent type,
+    // made it dependent after a decltype was formed from it: a type that is
+    // not dependent with an operand that is.
+    if (E->isCapturedByCopyInLambdaWithExplicitObjectParameter())
+      E->setCapturedByCopyInLambdaWithExplicitObjectParameter(
+          false, SemaRef.getASTContext());
+
     return E;
   }
 

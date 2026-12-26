@@ -545,7 +545,8 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
     else
       ThisScope.emplace(Actions, Method ? Method->getParent() : nullptr,
                         Method ? Method->getMethodQualifiers() : Qualifiers{},
-                        Method && getLangOpts().CPlusPlus11);
+                        Method && getLangOpts().CPlusPlus11,
+                        Method && Method->isStatic());
 
     // Parse the exception-specification.
     SourceRange SpecificationRange;

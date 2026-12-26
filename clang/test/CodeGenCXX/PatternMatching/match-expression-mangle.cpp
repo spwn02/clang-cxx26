@@ -92,7 +92,9 @@ void use() {
 // ITANIUM: define linkonce_odr noundef zeroext i1 @_Z4testIiEDTu12__match_testLj{{[0-9]+}}EEET_l(
 
 // ITANIUM: define linkonce_odr noundef i32 @_Z6nestedIiQu14__match_selectLj{{[0-9]+}}EEEiT_(
-// ITANIUM: define linkonce_odr noundef i32 @_Z9in_lambdaIiQu14__match_selectLj{{[0-9]+}}EEEiT_(
+// The closure type of the lambda in a handler is part of the name (see
+// match-expression-mangle-lambda-attribute.cpp).
+// ITANIUM: define linkonce_odr noundef i32 @"_Z9in_lambdaIiQu14__match_selectLj{{[0-9]+}}EL3$_0EEEiT_"(
 
 // The Microsoft mangling of a specialization does not hold its signature.
 // MSVC: define linkonce_odr dso_local noundef i32 @"??$req@H@@YAHH@Z"(
