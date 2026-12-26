@@ -785,12 +785,14 @@ renameThroughRefusal(ParsedAST &AST, const MacroRecordTable::Extent &E,
 // named: the definition of the outermost function around it, declarator
 // included (a parameter can be named in the parameter list or a trailing
 // return type). None when the symbol is not declared in a function (a member
-// of a local class can be named through a deduced return type), or when that
+// of a local class can be named through a deduced return type), when it is a
+// template parameter (named in a template head, before the function's range:
+// default template arguments, a leading requires-clause), or when that
 // function is not written as one stretch of the main file (a lambda outside
 // any function, or a definition from a macro expansion).
 std::optional<std::pair<unsigned, unsigned>>
 localSymbolScope(const NamedDecl &ND, const SourceManager &SM) {
-  if (!ND.getDeclContext()->isFunctionOrMethod())
+  if (!ND.getDeclContext()->isFunctionOrMethod() || ND.isTemplateParameter())
     return std::nullopt;
   const DeclContext *Outermost = nullptr;
   for (const DeclContext *DC = ND.getParentFunctionOrMethod(); DC;

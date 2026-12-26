@@ -1675,6 +1675,44 @@ int f() { extern int e^xt; return ext; }
                            "the invocation reported an error and the token "
                            "has no record"));
   }
+  // A template parameter is named in its template head, which lies before
+  // the range of its function: an unproven token there refuses renaming it,
+  // for a function template (in a default template argument or a leading
+  // requires-clause), a member function template (of a class or a class
+  // template), and a generic lambda, in a function or not.
+  for (llvm::StringRef Fixture : {
+           R"cpp(
+template <class ^T, bool B = half!(a $tok[[T]])> void g(T t) {} // error-ok
+)cpp",
+           R"cpp(
+template <class ^T> requires half!(a $tok[[T]]) void g(T t) {} // error-ok
+)cpp",
+           R"cpp(
+struct S { template <class ^T, bool B = half!(a $tok[[T]])> void m(T t) {} }; // error-ok
+)cpp",
+           R"cpp(
+template <class T> struct C { template <class ^U, bool B = half!(a $tok[[U]])> void m(U u) {} }; // error-ok
+)cpp",
+           R"cpp(
+auto l = []<class ^T, bool B = half!(a $tok[[T]])>(T t) {}; // error-ok
+)cpp",
+           R"cpp(
+void h() { auto l = []<class ^T, bool B = half!(a $tok[[T]])>(T t) {}; } // error-ok
+)cpp"}) {
+    SCOPED_TRACE(Fixture);
+    Annotations Code(Prelude + Fixture.str());
+    TestTU TU = macroRecordTU(Code);
+    ParsedAST AST = TU.build();
+    auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+    if (Result) {
+      ADD_FAILURE() << "the rename succeeded";
+      continue;
+    }
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(testPath(TU.Filename), Code.range("tok"),
+                           "the invocation reported an error and the token "
+                           "has no record"));
+  }
 }
 
 TEST(RenameTest, MacroInvocationInInactiveCodeIsSkipped) {
@@ -1718,6 +1756,44 @@ int z = ignore!(target);
               macroRefusal(testPath(TU.Filename), Active.range("tok"),
                            "the invocation did not expand"));
   }
+}
+
+TEST(RenameTest, MacroRenameEditsDefinitionAndHeads) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Renaming a macro edits its definition and the head of every invocation
+  // that expanded: the head is the macro's own occurrence in the AST.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+__macro [[pi^ck]](token_sequence ts) { if (ts.size() > 1) (void)mx::__error(ts[1], "bad"); return @@{ 0 }; }
+int a = [[pick]]!(x);
+int c = [[pick]]!(z);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+  EXPECT_THAT(Result->LocalChanges, UnorderedElementsAreArray(Code.ranges()));
+}
+
+TEST(RenameTest, MacroRenameRefusesAtFailedInvocationHead) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The invocation that reported an error is a recovery expression without
+  // its callee, so nothing proves which macro its head names: renaming the
+  // macro refuses there rather than leave the head stale.
+  Annotations Code(std::string(MacroRecordPrelude) + R"cpp(
+__macro pi^ck(token_sequence ts) { if (ts.size() > 1) (void)mx::__error(ts[1], "bad"); return @@{ 0 }; }
+int a = pick!(x);
+int b = $head[[pick]]!(x y); // error-ok
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "renamed", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("head"),
+                         "the invocation reported an error and the token has "
+                         "no record"));
 }
 
 TEST(RenameTest, PatternMatching) {
