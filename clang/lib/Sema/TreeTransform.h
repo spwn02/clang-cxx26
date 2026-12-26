@@ -20066,16 +20066,20 @@ auto TreeTransform<Derived>::TransformCaseConditionChain(
     Condition = Constant->getSubExpr();
 
   SmallVector<CaseConditionElement, 4> Elements;
-  auto Collect = [&](Expr *Current, auto &Collect) -> void {
+  // The parser nests the operands of `&&` to the left; a condition that was
+  // transformed while its subject was still dependent nests the rest of the
+  // chain to the right (see TransformMatchTestExpr), so split both operands.
+  auto Collect = [&](Expr *Current, SourceLocation AndLoc,
+                     auto &Collect) -> void {
     if (auto *And = dyn_cast<BinaryOperator>(Current);
         And && And->getOpcode() == BO_LAnd) {
-      Collect(And->getLHS(), Collect);
-      Elements.push_back({And->getRHS(), And->getOperatorLoc()});
+      Collect(And->getLHS(), AndLoc, Collect);
+      Collect(And->getRHS(), And->getOperatorLoc(), Collect);
       return;
     }
-    Elements.push_back({Current, {}});
+    Elements.push_back({Current, AndLoc});
   };
-  Collect(Condition, Collect);
+  Collect(Condition, {}, Collect);
   return getDerived().TransformCaseConditionChain(Elements, Handler, Increment,
                                                   SelectConstexprHandler);
 }
@@ -20342,6 +20346,38 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
                      diag::err_braced_alternative_no_viable_state)
           << LHS.get()->getType();
     return ExprError();
+  }
+
+  // A subject that is still dependent after this transformation (a case
+  // condition in a generic lambda of a template, or in an expansion statement
+  // of a template) is transformed again once its type is known, and that
+  // transformation starts from the handler of the statement, not from the
+  // instantiations of the condition. Keep the condition in the form the parser
+  // builds in a dependent context, an unattached condition whose handler stays
+  // the body of the statement, or the second transformation would find the
+  // body gone.
+  if (SelectedHandler && !SelectConstexprHandler &&
+      isa<CaseConditionExpr>(E) && LHS.get()->isTypeDependent() &&
+      Instantiations.size() == 1 && Instantiations.front().Handler) {
+    const MatchTestInstantiation &Only = Instantiations.front();
+    ExprResult Condition = getSema().ActOnCaseConditionExpr(
+        HoldingVar, LHS.get(), E->getMatchLoc(), Only.Pattern,
+        Only.PatternInstantiation, Only.PatternIsIrrefutable,
+        /*NeedsCaseInstantiation=*/true, /*Instantiations=*/{},
+        /*HasSemanticInstantiations=*/false);
+    if (Condition.isInvalid())
+      return ExprError();
+    if (Only.Condition) {
+      assert(!Continuation.empty() && "condition continues past the chain");
+      Condition = getSema().BuildCaseConditionAnd(
+          Continuation.front().AndLoc, Condition.get(), Only.Condition);
+      if (Condition.isInvalid())
+        return ExprError();
+    }
+    *SelectedHandler = Only.Handler;
+    if (SelectedIncrement)
+      *SelectedIncrement = Only.Increment;
+    return Condition;
   }
 
   const MatchTestInstantiation &Representative = Instantiations.front();

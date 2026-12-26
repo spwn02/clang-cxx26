@@ -2517,22 +2517,24 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
           FirstPart.get(), ForRangeInfo.LoopVar.get(), ForRangeInfo.ColonLoc,
           ForRangeInfo.RangeExpr.get(), T.getCloseLocation(), Sema::BFRK_Build,
           ForRangeInfo.LifetimeExtendTemps);
-    else {
+    else
       ForRangeStmt = Actions.ActOnCXXForRangeStmt(
           getCurScope(), ForLoc, CoawaitLoc, FirstPart.get(),
           ForRangeInfo.LoopVar.get(), ForRangeInfo.ColonLoc,
           ForRangeInfo.RangeExpr.get(), T.getCloseLocation(), Sema::BFRK_Build,
           ForRangeInfo.LifetimeExtendTemps);
-      if (ForRangeInfo.Pattern && ForRangeStmt.isUsable()) {
-        ExprResult Filter = BuildCaseForRangeCondition(ForRangeInfo);
-        if (Filter.isInvalid())
-          return StmtError();
-        PatternRangeCondition = Actions.ActOnCondition(
-            getCurScope(), ForLoc, Filter.get(), Sema::ConditionKind::Boolean,
-            /*MissingOK=*/false);
-        if (PatternRangeCondition.isInvalid())
-          return StmtError();
-      }
+    // The filter of a pattern, for the range-for statement and for the
+    // expansion statement alike: the body runs for the elements the pattern
+    // matches.
+    if (ForRangeInfo.Pattern && ForRangeStmt.isUsable()) {
+      ExprResult Filter = BuildCaseForRangeCondition(ForRangeInfo);
+      if (Filter.isInvalid())
+        return StmtError();
+      PatternRangeCondition = Actions.ActOnCondition(
+          getCurScope(), ForLoc, Filter.get(), Sema::ConditionKind::Boolean,
+          /*MissingOK=*/false);
+      if (PatternRangeCondition.isInvalid())
+        return StmtError();
     }
   } else if (ForEach) {
     // Similarly, we need to do the semantic analysis for a for-range
@@ -2594,8 +2596,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // Pop the body scope if needed.
   InnerScope.Exit();
 
-  // The filter is only built together with a usable range-for statement; one
-  // whose range failed to parse or to analyse has no condition to build it from.
+  // The filter is only built together with a usable range-for or expansion
+  // statement; one whose range failed to parse or to analyse has no condition to
+  // build it from.
   if (Body.isUsable() && ForRangeInfo.Pattern && ForRangeStmt.isUsable()) {
     Stmt *TransformedBody = Body.get();
     Expr *Increment = nullptr;
