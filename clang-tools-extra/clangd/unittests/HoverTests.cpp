@@ -2128,6 +2128,45 @@ int j = pick<2>();
   EXPECT_EQ(HI->MacroTexts, std::vector<std::string>{"agreed"});
 }
 
+TEST(Hover, MacroTextsAreLiteral) {
+  // A macro's hover text is plain text: the editor shows the characters the
+  // macro wrote, whatever the comment format. In Markdown they are escaped
+  // (no emphasis, ruler, heading, or backslash escape), also after leading
+  // spaces; as plain text they are written as they are. (Leading spaces are
+  // dropped in plain text, and a Markdown renderer ignores them.) The same
+  // with and without the hover's header.
+  const std::vector<std::string> Texts = {"a*b*c", "---", "# x", "\\{",
+                                          "  # y"};
+  const std::string Markdown = "a\\*b\\*c\n\n---\n\\---\n\n---\n\\# x\n\n---"
+                               "\n\\\\{\n\n---\n  \\# y";
+  const std::string Plain = "a*b*c\n\n---\n\n# x\n\n\\{\n\n# y";
+  HoverInfo Alone;
+  Alone.MacroTexts = Texts;
+  HoverInfo WithHeader;
+  WithHeader.Name = "expression";
+  WithHeader.Type = HoverInfo::PrintedType("int");
+  WithHeader.MacroTexts = Texts;
+  for (auto Format : {Config::CommentFormatPolicy::PlainText,
+                      Config::CommentFormatPolicy::Markdown,
+                      Config::CommentFormatPolicy::Doxygen}) {
+    Config Cfg;
+    Cfg.Documentation.CommentFormat = Format;
+    WithContextValue WithCfg(Config::Key, std::move(Cfg));
+    EXPECT_EQ(Alone.present(MarkupKind::Markdown), Markdown)
+        << static_cast<int>(Format);
+    EXPECT_EQ(Alone.present(MarkupKind::PlainText), Plain)
+        << static_cast<int>(Format);
+    std::string Shown = WithHeader.present(MarkupKind::Markdown);
+    EXPECT_THAT(Shown, testing::StartsWith("### `expression`"))
+        << static_cast<int>(Format);
+    EXPECT_THAT(Shown, testing::EndsWith("`int`\n\n---\n" + Markdown))
+        << static_cast<int>(Format);
+    Shown = WithHeader.present(MarkupKind::PlainText);
+    EXPECT_THAT(Shown, testing::EndsWith("int\n\n" + Plain))
+        << static_cast<int>(Format);
+  }
+}
+
 TEST(Hover, DoExpressions) {
   struct {
     const char *const Code;

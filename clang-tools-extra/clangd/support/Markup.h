@@ -52,6 +52,11 @@ public:
   /// Append plain text to the end of the string.
   Paragraph &appendText(llvm::StringRef Text);
 
+  /// Append text that is shown as it is written in every rendering: its
+  /// markdown syntax is escaped in asMarkdown() too, not only in
+  /// asEscapedMarkdown(), and it is written unchanged in asPlainText().
+  Paragraph &appendLiteralText(llvm::StringRef Text);
+
   /// Append emphasized text, this translates to the * block in markdown.
   Paragraph &appendEmphasizedText(llvm::StringRef Text);
 
@@ -67,7 +72,7 @@ public:
   Paragraph &appendSpace();
 
 private:
-  enum ChunkKind { PlainText, InlineCode, Bold, Emphasized };
+  enum ChunkKind { PlainText, LiteralText, InlineCode, Bold, Emphasized };
   struct Chunk {
     ChunkKind Kind = PlainText;
     // Preserve chunk markers in plaintext.

@@ -1544,12 +1544,13 @@ void HoverInfo::definitionScopeToMarkup(markup::Document &Output) const {
 }
 
 // After the rest of the hover, each text after a ruler; a text's lines are
-// paragraphs.
+// paragraphs. A text is plain text in every comment format: the editor shows
+// the characters the macro wrote, never Markdown made of them.
 void HoverInfo::macroTextsToMarkup(markup::Document &Output) const {
   for (const std::string &Text : MacroTexts) {
     Output.addRuler();
     for (llvm::StringRef Line : llvm::split(Text, '\n'))
-      Output.addParagraph().appendText(Line);
+      Output.addParagraph().appendLiteralText(Line);
   }
 }
 

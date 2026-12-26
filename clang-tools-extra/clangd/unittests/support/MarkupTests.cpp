@@ -57,6 +57,14 @@ TEST(Render, Escaping) {
   EXPECT_EQ(escape("==="), R"(\===)");
   EXPECT_EQ(escape("="), R"(\=)");
   EXPECT_EQ(escape("***"), R"(\*\*\*)"); // \** could start emphasis!
+  // Spaces before them do not hide them.
+  Document Indented;
+  Indented.addParagraph().appendText("x");
+  Indented.addParagraph().appendText("  # Heading");
+  Indented.addParagraph().appendText(" ---");
+  Indented.addParagraph().appendText("   - foo");
+  EXPECT_EQ(Indented.asEscapedMarkdown(),
+            "x\n\n  \\# Heading\n\n \\---\n\n   \\- foo");
 
   // HTML tags.
   EXPECT_THAT(escape("<pre"), escaped('<'));
@@ -152,6 +160,23 @@ TEST(Render, Escaping) {
   EXPECT_EQ(D.asEscapedMarkdown(), "`````cpp\n"
                                    "foobarbaz ` `` ``` ```` `\nqux\n"
                                    "`````");
+}
+
+TEST(Render, LiteralText) {
+  // Shown as written in every rendering: escaped in both markdown renderings,
+  // unchanged in plain text.
+  for (llvm::StringRef Text : {"a*b*c", "---", "# x", "\\{", "<b>"}) {
+    Paragraph P;
+    P.appendLiteralText(Text);
+    EXPECT_EQ(P.asMarkdown(), escape(Text)) << Text.str();
+    EXPECT_EQ(P.asEscapedMarkdown(), escape(Text)) << Text.str();
+    EXPECT_EQ(P.asPlainText(), Text) << Text.str();
+  }
+  EXPECT_EQ(escape("a*b*c"), "a\\*b\\*c");
+  // Beside other chunks it keeps its own escaping.
+  Paragraph P;
+  P.appendText("*a*").appendLiteralText("*b*").appendCode("*c*");
+  EXPECT_EQ(P.asMarkdown(), "*a*\\*b\\*`*c*`");
 }
 
 TEST(Render, NoEscaping) {

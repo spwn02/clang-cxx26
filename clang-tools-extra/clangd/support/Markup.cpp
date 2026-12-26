@@ -247,7 +247,7 @@ std::string renderText(llvm::StringRef Input, bool StartsLine,
         InCodeSpan = !InCodeSpan;
 
       if (!InCodeSpan &&
-          needsLeadingEscape(Line[I], Line.substr(LeadingSpaces.size(), I),
+          needsLeadingEscape(Line[I], Line.slice(LeadingSpaces.size(), I),
                              Line.substr(I + 1), StartsLineIntern,
                              EscapeMarkdown))
         R.push_back('\\');
@@ -509,6 +509,7 @@ void Paragraph::renderEscapedMarkdown(llvm::raw_ostream &OS) const {
       ParagraphTextOS << " ";
     switch (C.Kind) {
     case ChunkKind::PlainText:
+    case ChunkKind::LiteralText:
       ParagraphTextOS << renderText(C.Contents, !HasChunks,
                                     /*EscapeMarkdown=*/true);
       break;
@@ -547,6 +548,10 @@ void Paragraph::renderMarkdown(llvm::raw_ostream &OS) const {
     case ChunkKind::PlainText:
       ParagraphTextOS << renderText(C.Contents, !HasChunks,
                                     /*EscapeMarkdown=*/false);
+      break;
+    case ChunkKind::LiteralText:
+      ParagraphTextOS << renderText(C.Contents, !HasChunks,
+                                    /*EscapeMarkdown=*/true);
       break;
     case ChunkKind::InlineCode:
       ParagraphTextOS << renderInlineBlock(C.Contents);
@@ -678,7 +683,7 @@ void Paragraph::renderPlainText(llvm::raw_ostream &OS) const {
 
   for (auto &C : Chunks) {
 
-    if (C.Kind == ChunkKind::PlainText) {
+    if (C.Kind == ChunkKind::PlainText || C.Kind == ChunkKind::LiteralText) {
       if (C.SpaceBefore || NeedsSpace)
         ParagraphTextOS << ' ';
 
@@ -765,6 +770,10 @@ Paragraph &Paragraph::appendText(llvm::StringRef Text) {
   }
 
   return appendChunk(std::move(Text), ChunkKind::PlainText);
+}
+
+Paragraph &Paragraph::appendLiteralText(llvm::StringRef Text) {
+  return appendChunk(Text, ChunkKind::LiteralText);
 }
 
 Paragraph &Paragraph::appendEmphasizedText(llvm::StringRef Text) {
