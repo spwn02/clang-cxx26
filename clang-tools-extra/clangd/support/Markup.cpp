@@ -235,6 +235,16 @@ std::string renderText(llvm::StringRef Input, bool StartsLine,
     if (!LeadingSpaces.empty()) {
       R.append(LeadingSpaces);
     }
+    // A line indented four columns or more (a tab goes to the next multiple
+    // of four) starts no block construct: where a block starts it is an
+    // indented code block, which would show an escape, and elsewhere it
+    // continues a paragraph. So it gets no line-start escape.
+    unsigned IndentColumns = 0;
+    for (char C : LeadingSpaces)
+      IndentColumns =
+          C == '\t' ? (IndentColumns / 4 + 1) * 4 : IndentColumns + 1;
+    if (IndentColumns >= 4)
+      StartsLineIntern = false;
 
     // Handle the case where the user escaped a character themselves.
     // This is relevant for markdown code spans if EscapeMarkdown is false,
@@ -264,6 +274,24 @@ std::string renderText(llvm::StringRef Input, bool StartsLine,
       R.push_back('\n');
   }
 
+  return R;
+}
+
+/// The text of a LiteralText chunk for markdown: the leading whitespace of
+/// each line it begins is dropped, as asPlainText() drops it. In markdown,
+/// four columns of it would start an indented code block, which shows the
+/// escapes that keep the text literal.
+std::string dropLineIndents(llvm::StringRef Text, bool StartsLine) {
+  llvm::SmallVector<llvm::StringRef> Lines;
+  Text.split(Lines, '\n');
+  std::string R;
+  R.reserve(Text.size());
+  for (size_t I = 0; I < Lines.size(); ++I) {
+    if (I)
+      R.push_back('\n');
+    llvm::StringRef Line = I == 0 && !StartsLine ? Lines[I] : Lines[I].ltrim();
+    R.append(Line.data(), Line.size());
+  }
   return R;
 }
 
@@ -509,9 +537,12 @@ void Paragraph::renderEscapedMarkdown(llvm::raw_ostream &OS) const {
       ParagraphTextOS << " ";
     switch (C.Kind) {
     case ChunkKind::PlainText:
-    case ChunkKind::LiteralText:
       ParagraphTextOS << renderText(C.Contents, !HasChunks,
                                     /*EscapeMarkdown=*/true);
+      break;
+    case ChunkKind::LiteralText:
+      ParagraphTextOS << renderText(dropLineIndents(C.Contents, !HasChunks),
+                                    !HasChunks, /*EscapeMarkdown=*/true);
       break;
     case ChunkKind::InlineCode:
       ParagraphTextOS << renderInlineBlock(C.Contents);
@@ -550,8 +581,8 @@ void Paragraph::renderMarkdown(llvm::raw_ostream &OS) const {
                                     /*EscapeMarkdown=*/false);
       break;
     case ChunkKind::LiteralText:
-      ParagraphTextOS << renderText(C.Contents, !HasChunks,
-                                    /*EscapeMarkdown=*/true);
+      ParagraphTextOS << renderText(dropLineIndents(C.Contents, !HasChunks),
+                                    !HasChunks, /*EscapeMarkdown=*/true);
       break;
     case ChunkKind::InlineCode:
       ParagraphTextOS << renderInlineBlock(C.Contents);

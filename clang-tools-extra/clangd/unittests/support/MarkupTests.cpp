@@ -65,6 +65,23 @@ TEST(Render, Escaping) {
   Indented.addParagraph().appendText("   - foo");
   EXPECT_EQ(Indented.asEscapedMarkdown(),
             "x\n\n  \\# Heading\n\n \\---\n\n   \\- foo");
+  // Four columns or more (a tab goes to the next multiple of four) start no
+  // block construct: an indented code block where a block starts, where an
+  // escape would show, and a paragraph's continuation elsewhere. Such a line
+  // gets no line-start escape.
+  Document Code;
+  Code.addParagraph().appendText("x");
+  Code.addParagraph().appendText("    - item\n    # note");
+  Code.addParagraph().appendText("\t+ tab");
+  Code.addParagraph().appendText("  \t1. tab");
+  EXPECT_EQ(Code.asEscapedMarkdown(),
+            "x\n\n    - item\n    # note\n\n\t+ tab\n\n  \t1. tab");
+  // In the middle of a line, a delimiter is judged by the characters around
+  // it, after leading spaces too: _cd_ would be emphasis.
+  Document Middle;
+  Middle.addParagraph().appendText("x");
+  Middle.addParagraph().appendText("  ab _cd_");
+  EXPECT_EQ(Middle.asEscapedMarkdown(), "x\n\n  ab \\_cd\\_");
 
   // HTML tags.
   EXPECT_THAT(escape("<pre"), escaped('<'));
@@ -177,6 +194,16 @@ TEST(Render, LiteralText) {
   Paragraph P;
   P.appendText("*a*").appendLiteralText("*b*").appendCode("*c*");
   EXPECT_EQ(P.asMarkdown(), "*a*\\*b\\*`*c*`");
+  // The leading whitespace of a line it begins is dropped, as in plain text:
+  // in markdown, four columns of it would make an indented code block, which
+  // shows the escapes.
+  Document D;
+  D.addParagraph().appendText("x");
+  D.addParagraph().appendLiteralText("    a*b");
+  D.addParagraph().appendLiteralText("\t# y");
+  EXPECT_EQ(D.asMarkdown(), "x\n\na\\*b\n\n\\# y");
+  EXPECT_EQ(D.asEscapedMarkdown(), "x\n\na\\*b\n\n\\# y");
+  EXPECT_EQ(D.asPlainText(), "x\n\na*b\n\n# y");
 }
 
 TEST(Render, NoEscaping) {

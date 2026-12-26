@@ -2131,15 +2131,15 @@ int j = pick<2>();
 TEST(Hover, MacroTextsAreLiteral) {
   // A macro's hover text is plain text: the editor shows the characters the
   // macro wrote, whatever the comment format. In Markdown they are escaped
-  // (no emphasis, ruler, heading, or backslash escape), also after leading
-  // spaces; as plain text they are written as they are. (Leading spaces are
-  // dropped in plain text, and a Markdown renderer ignores them.) The same
-  // with and without the hover's header.
-  const std::vector<std::string> Texts = {"a*b*c", "---", "# x", "\\{",
-                                          "  # y"};
+  // (no emphasis, ruler, heading, or backslash escape); as plain text they
+  // are written as they are. The leading whitespace of a line is dropped in
+  // every rendering (in Markdown, four columns of it would make a code block,
+  // which shows the escapes). The same with and without the hover's header.
+  const std::vector<std::string> Texts = {"a*b*c", "---",   "# x",
+                                          "\\{",   "  # y", "    a*b"};
   const std::string Markdown = "a\\*b\\*c\n\n---\n\\---\n\n---\n\\# x\n\n---"
-                               "\n\\\\{\n\n---\n  \\# y";
-  const std::string Plain = "a*b*c\n\n---\n\n# x\n\n\\{\n\n# y";
+                               "\n\\\\{\n\n---\n\\# y\n\n---\na\\*b";
+  const std::string Plain = "a*b*c\n\n---\n\n# x\n\n\\{\n\n# y\n\na*b";
   HoverInfo Alone;
   Alone.MacroTexts = Texts;
   HoverInfo WithHeader;

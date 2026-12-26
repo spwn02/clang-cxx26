@@ -52,9 +52,11 @@ public:
   /// Append plain text to the end of the string.
   Paragraph &appendText(llvm::StringRef Text);
 
-  /// Append text that is shown as it is written in every rendering: its
-  /// markdown syntax is escaped in asMarkdown() too, not only in
-  /// asEscapedMarkdown(), and it is written unchanged in asPlainText().
+  /// Append text that shows its characters as they are written in every
+  /// rendering: its markdown syntax is escaped in asMarkdown() too, not only
+  /// in asEscapedMarkdown(), and nothing is escaped in asPlainText(). As in
+  /// plain text, the leading whitespace of a line it begins is dropped in
+  /// every rendering (and asPlainText() collapses runs of spaces).
   Paragraph &appendLiteralText(llvm::StringRef Text);
 
   /// Append emphasized text, this translates to the * block in markdown.
