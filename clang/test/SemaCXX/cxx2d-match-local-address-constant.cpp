@@ -147,3 +147,43 @@ void global_subject_reference() {
 
 constexpr const Q *namespace_scope_global_subject = match (global_q) -> const Q * { case const Q &ns_gq => &ns_gq; };
 static_assert(namespace_scope_global_subject == &global_q);
+
+// The variable that holds the subject, and a variable that projects it, have no
+// name: the compiler makes them, and the user can neither name them nor make
+// them static. The notes say that the object is a temporary of the match and
+// point at the subject, as they do for a scalar subject; they do not name an
+// empty variable, and they do not suggest adding 'static' to it. Each note is
+// pinned: a note that is added, or one whose wording changes, fails the test.
+void unnamed_subject_pointer() {
+  constexpr const int *p = match (Q{1, 2}) -> const int * { case [const int &qa, const int &qb] => &qb; }; // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                                                                                                            // expected-note {{pointer to subobject of temporary is not a constant expression}} \
+                                                                                                            // expected-note {{temporary created here}}
+}
+
+void unnamed_subject_reference() {
+  constexpr const int &r = match (Q{1, 2}) -> const int & { case const Q &q => q.a; }; // expected-error {{constexpr variable 'r' must be initialized by a constant expression}} \
+                                                                                       // expected-note {{reference to subobject of temporary is not a constant expression}} \
+                                                                                       // expected-note {{temporary created here}}
+}
+
+void unnamed_subject_whole_object() {
+  constexpr const Q *p = match (Q{1, 2}) -> const Q * { case const Q &q => &q; }; // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                                                                                  // expected-note {{pointer to temporary is not a constant expression}} \
+                                                                                  // expected-note {{temporary created here}}
+}
+
+constexpr const int *namespace_scope_unnamed_subject = match (Q{1, 2}) -> const int * { case [const int &, const int &ns_nb] => &ns_nb; }; // expected-error {{constexpr variable 'namespace_scope_unnamed_subject' must be initialized by a constant expression}} \
+                                                                                                                                              // expected-note {{pointer to subobject of temporary is not a constant expression}} \
+                                                                                                                                              // expected-note {{temporary created here}}
+
+// A pattern variable has a name, and the note uses it, pointing at its
+// declaration; it is no more a variable the user could make static.
+void named_pattern_variable() {
+  constexpr const int *p = match (5) -> const int * { case int named => &named; }; // expected-error {{constexpr variable 'p' must be initialized by a constant expression}} \
+                                                                                   // expected-note {{pointer to 'named' is not a constant expression}} \
+                                                                                   // expected-note {{declared here}}
+}
+
+constexpr const int *namespace_scope_named = match (5) -> const int * { case int ns_named => &ns_named; }; // expected-error {{constexpr variable 'namespace_scope_named' must be initialized by a constant expression}} \
+                                                                                                           // expected-note {{pointer to 'ns_named' is not a constant expression}} \
+                                                                                                           // expected-note {{declared here}}

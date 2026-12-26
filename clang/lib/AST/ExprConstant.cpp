@@ -2882,11 +2882,25 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
                      isConstexprReferenceableFromEvaluatingDecl(Info, Base);
   if (!IsGlobal && !IsFrameLocal) {
     if (Info.getLangOpts().CPlusPlus11) {
-      Info.FFDiag(Loc, diag::note_constexpr_non_global, 1)
-          << IsReferenceType << !Designator.Entries.empty() << !!BaseVD
-          << BaseVD;
+      // A variable of a match expression that has no name is made by the
+      // compiler: it holds the subject, or a projection of it. It is the
+      // temporary of the match as far as the user can tell, so it is reported
+      // as one, at the subject, not by an empty name.
       auto *VarD = dyn_cast_or_null<VarDecl>(BaseVD);
-      if (VarD && VarD->isConstexpr()) {
+      const bool IsMatchVar =
+          VarD && Info.MatchExprLocalVarDecls.contains(VarD);
+      const bool IsUnnamedMatchVar = IsMatchVar && !VarD->getDeclName();
+      Info.FFDiag(Loc, diag::note_constexpr_non_global, 1)
+          << IsReferenceType << !Designator.Entries.empty()
+          << (!!BaseVD && !IsUnnamedMatchVar) << BaseVD;
+      if (IsUnnamedMatchVar) {
+        // The note is "temporary created here", at the subject expression.
+        // The variable of a match cannot be made static by the user, so the
+        // suggestion to add 'static' is not given for it, named or not.
+        const Expr *Init = VarD->getInit();
+        Info.Note(Init ? Init->getExprLoc() : VarD->getLocation(),
+                  diag::note_constexpr_temporary_here);
+      } else if (VarD && VarD->isConstexpr() && !IsMatchVar) {
         // Non-static local constexpr variables have unintuitive semantics:
         //   constexpr int a = 1;
         //   constexpr const int *p = &a;
