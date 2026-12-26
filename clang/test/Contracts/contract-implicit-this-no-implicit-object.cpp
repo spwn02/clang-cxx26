@@ -74,12 +74,13 @@ void use_w() {
   (void)w.fine();
 }
 
-// The exception specification is parsed in the same scope but is not a contract
-// specifier: it keeps the diagnostics it had before (it is not a constant
-// expression), and the 'this' of a static member function there is diagnosed
-// by CXX/expr/expr.prim/expr.prim.general/p3-0x.cpp.
+// The exception specification of an explicit object member function has no
+// 'this' either (SemaCXX/cxx23-explicit-object-declaration-this.cpp checks the
+// trailing return type and the requires-clause the same way), and the 'this' of
+// a static member function there is diagnosed by
+// CXX/expr/expr.prim/expr.prim.general/p3-0x.cpp.
 struct N {
   bool ok() const { return true; }
-  int noexcept_member(this N &self) noexcept(ok()) { return 1; } // expected-error {{noexcept specifier argument is not a constant expression}} expected-note {{implicit use of 'this' pointer is only allowed within the evaluation of a call to a 'constexpr' member function}}
+  int noexcept_member(this N &self) noexcept(ok()) { return 1; } // expected-error {{call to non-static member function without an object argument}}
   int noexcept_object(this N &self) noexcept(noexcept(self.ok())) { return 1; }
 };

@@ -7388,9 +7388,16 @@ QualType TreeTransform<Derived>::TransformFunctionProtoType(
       //   "pointer to cv-qualifier-seq X" between the optional cv-qualifer-seq
       //   and the end of the function-definition, member-declarator, or
       //   declarator.
+      //
+      // C++23 [expr.prim.this]p1: it shall not appear within the declaration
+      // of an explicit object member function.
       auto *RD = dyn_cast<CXXRecordDecl>(SemaRef.getCurLexicalContext());
+      bool HasExplicitObjectParam =
+          TL.getNumParams() != 0 && TL.getParam(0) &&
+          TL.getParam(0)->isExplicitObjectParameter();
       Sema::CXXThisScopeRAII ThisScope(
-          SemaRef, !ThisContext && RD ? RD : ThisContext, ThisTypeQuals);
+          SemaRef, !ThisContext && RD ? RD : ThisContext, ThisTypeQuals,
+          !HasExplicitObjectParam);
 
       ResultType = getDerived().TransformType(TLB, TL.getReturnLoc());
       if (ResultType.isNull())

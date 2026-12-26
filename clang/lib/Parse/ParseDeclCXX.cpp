@@ -4967,8 +4967,13 @@ void Parser::ParseTrailingRequiresClause(Declarator &D) {
 
   Actions.ActOnStartTrailingRequiresClause(getCurScope(), D);
 
+  // [expr.prim.this]: 'this' shall not appear within the declaration of an
+  // explicit object member function, and a member name cannot be used without
+  // an object there either: leave the scope out, and 'this' and the call of a
+  // member function without an object are diagnosed where they are written.
   std::optional<Sema::CXXThisScopeRAII> ThisScope;
-  InitCXXThisScopeForDeclaratorIfRelevant(D, D.getDeclSpec(), ThisScope);
+  if (!D.isExplicitObjectMemberFunction())
+    InitCXXThisScopeForDeclaratorIfRelevant(D, D.getDeclSpec(), ThisScope);
 
   TrailingRequiresClause =
       ParseConstraintLogicalOrExpression(/*IsTrailingRequiresClause=*/true);

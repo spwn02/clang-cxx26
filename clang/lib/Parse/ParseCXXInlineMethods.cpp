@@ -525,10 +525,13 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
     Sema::FunctionScopeRAII PopFnContext(Actions);
     Actions.PushFunctionScope();
 
+    // An explicit object member function has no 'this' in its declaration
+    // either ([expr.prim.this]).
     Sema::CXXThisScopeRAII ThisScope(
         Actions, Method ? Method->getParent() : nullptr,
         Method ? Method->getMethodQualifiers() : Qualifiers{},
-        Method && getLangOpts().CPlusPlus11);
+        Method && !Method->isExplicitObjectMemberFunction() &&
+            getLangOpts().CPlusPlus11);
 
     // Parse the exception-specification.
     SourceRange SpecificationRange;

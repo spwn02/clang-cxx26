@@ -1272,9 +1272,14 @@ QualType Sema::getCurrentThisType() {
   if (CXXMethodDecl *method = dyn_cast<CXXMethodDecl>(DC)) {
     if (method->isImplicitObjectMemberFunction())
       ThisTy = method->getThisType().getNonReferenceType();
+    else if (method->isExplicitObjectMemberFunction())
+      // [expr.prim.this]: an explicit object member function has no 'this'
+      // anywhere in its declaration or its body, whatever scope was entered
+      // for a part of it that is parsed once the function exists (a
+      // noexcept-specifier, a contract specifier).
+      ThisTy = QualType();
     else if (getCurrentContractEntry())
-      // A static member function and an explicit object member function have
-      // no 'this', whatever scope was entered for a contract specifier, which
+      // A static member function has no 'this' in a contract specifier, which
       // is parsed before the function exists or after it was declared. The
       // other parts of such a declaration that are parsed with that scope
       // entered (a noexcept-specifier) are diagnosed once the function is
@@ -1317,6 +1322,26 @@ QualType Sema::getCurrentThisType() {
   return ThisTy;
 }
 
+/// Whether the declarator whose parameters were just parsed declares an
+/// explicit object member function, which is only known from its parameters:
+/// the parser enters the scope of 'this' for the trailing return type and the
+/// exception-specification of a member declarator (Parser::
+/// InitCXXThisScopeForDeclaratorIfRelevant) before the function exists. The
+/// scope is the one of the function prototype, which holds its parameters.
+static bool isInPrototypeOfExplicitObjectFunction(Sema &S) {
+  // A scope entered by the instantiation of a declaration or by constraint
+  // checking is not one of a declarator being parsed: those know the function.
+  if (S.inTemplateInstantiation())
+    return false;
+  Scope *CS = S.getCurScope();
+  if (!CS || !CS->isFunctionPrototypeScope())
+    return false;
+  return llvm::any_of(CS->decls(), [](const Decl *D) {
+    const auto *Param = dyn_cast<ParmVarDecl>(D);
+    return Param && Param->isExplicitObjectParameter();
+  });
+}
+
 Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
                                          Decl *ContextDecl,
                                          Qualifiers CXXThisTypeQuals,
@@ -1324,6 +1349,13 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S,
   : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride), Enabled(false)
 {
   if (!Enabled || !ContextDecl)
+    return;
+
+  // [expr.prim.this]: 'this' shall not appear within the declaration of an
+  // explicit object member function, and the name of a member cannot be used
+  // without an object there either: do not enter the scope of 'this' (a data
+  // member in an unevaluated operand stays well-formed).
+  if (isInPrototypeOfExplicitObjectFunction(S))
     return;
 
   CXXRecordDecl *Record = nullptr;
