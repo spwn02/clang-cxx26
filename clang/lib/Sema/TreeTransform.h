@@ -10941,7 +10941,13 @@ StmtResult TreeTransform<Derived>::TransformContractStmt(ContractStmt *S) {
                          Qualifiers());
   }
 
-  assert(getSema().getFunctionLevelDeclContext(true)->isFunctionOrMethod());
+  // The function level context is looked through the function that holds the
+  // body of a do-expression, or of a match expression, that is not in a
+  // function (a variable template, a default argument).
+  assert((getSema().getFunctionLevelDeclContext(true)->isFunctionOrMethod() ||
+          isDoExprBodyContext(getSema().CurContext)) &&
+         "a contract statement is in a function or in the body of a hidden "
+         "function");
 
   Sema::ContractScopeRAII ContractScope(getSema(), S->getContractKind(), CSO_FunctionContext, S->getKeywordLoc());
 
@@ -16328,7 +16334,7 @@ ExprResult TreeTransform<Derived>::TransformDoExpr(DoExpr *E) {
   if (E->hasInitStmt()) {
     EnterExpressionEvaluationContext EvalContext(
         getSema(), Sema::ExpressionEvaluationContext::PotentiallyEvaluated,
-        /*LambdaContextDecl=*/nullptr,
+        getSema().currentEvaluationContext().ManglingContextDecl,
         Sema::ExpressionEvaluationContextRecord::EK_Other,
         /*ShouldEnter=*/true);
     getSema().currentEvaluationContext().InLifetimeExtendingContext = true;
@@ -16351,7 +16357,8 @@ ExprResult TreeTransform<Derived>::TransformDoExpr(DoExpr *E) {
   StmtResult Body;
   {
     EnterExpressionEvaluationContext BodyContext(
-        getSema(), getSema().currentEvaluationContext().Context);
+        getSema(), getSema().currentEvaluationContext().Context,
+        Sema::ReuseLambdaContextDecl);
     Body =
         getDerived().TransformCompoundStmt(E->getBody(), /*IsStmtExpr=*/false);
   }

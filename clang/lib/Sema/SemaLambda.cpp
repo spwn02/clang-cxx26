@@ -409,11 +409,16 @@ Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
   // requires Decl's inside to be mangled, so either:
   // - an inline function
   // - or a function in a module purview that is externally visible
+  // The function that holds the body of a do-expression or of a match
+  // expression that is not in a function is neither: it is not an entity (each
+  // body has one of its own with the same name), and what is in the body is
+  // where the body is.
   static constexpr auto IsInFunctionThatRequiresMangling =
       [](const DeclContext *DC) -> bool {
     while (!DC->isFileContext()) {
       if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(DC))
-        if (FD->isInlined() || IsExternallyVisibleInModulePurview(FD))
+        if (!FD->isDoExprBody() &&
+            (FD->isInlined() || IsExternallyVisibleInModulePurview(FD)))
           return true;
 
       DC = DC->getLexicalParent();

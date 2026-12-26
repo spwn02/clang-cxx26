@@ -2345,7 +2345,8 @@ ConstantLValueEmitter::VisitPredefinedExpr(const PredefinedExpr *E) {
 ConstantLValue
 ConstantLValueEmitter::VisitAddrLabelExpr(const AddrLabelExpr *E) {
   assert(Emitter.CGF && "Invalid address of label expression outside function");
-  llvm::Constant *Ptr = Emitter.CGF->GetAddrOfLabel(E->getLabel());
+  llvm::Constant *Ptr =
+      Emitter.CGF->GetAddrOfLabel(E->getLabel(), E->getAmpAmpLoc());
   return Ptr;
 }
 

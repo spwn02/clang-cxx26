@@ -569,7 +569,7 @@ public:
   Value *VisitOffsetOfExpr(OffsetOfExpr *E);
   Value *VisitUnaryExprOrTypeTraitExpr(const UnaryExprOrTypeTraitExpr *E);
   Value *VisitAddrLabelExpr(const AddrLabelExpr *E) {
-    llvm::Value *V = CGF.GetAddrOfLabel(E->getLabel());
+    llvm::Value *V = CGF.GetAddrOfLabel(E->getLabel(), E->getAmpAmpLoc());
     return Builder.CreateBitCast(V, ConvertType(E->getType()));
   }
 

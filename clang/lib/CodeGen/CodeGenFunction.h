@@ -1649,8 +1649,25 @@ private:
   /// default argument, is one AST shared by every use. The second emission
   /// needs its own storage, so the first emission's entries have to be taken
   /// back out of LocalDeclMap when its scope closes -- they are unreachable by
-  /// then in any case, since nothing outside the body can name them.
-  SmallVector<SmallVector<const VarDecl *, 4>, 2> DoExprEmittedLocals;
+  /// then in any case, since nothing outside the body can name them. So are the
+  /// sizes of the variable length arrays that the body declares (VLASizeMap is
+  /// keyed by the AST of the size, and the next emission would find the value
+  /// of this one, or of a path that does not dominate it).
+  struct EmittedFrame {
+    SmallVector<const VarDecl *, 4> Locals;
+    SmallVector<const Expr *, 2> VLASizes;
+  };
+  SmallVector<EmittedFrame, 2> DoExprEmittedLocals;
+
+  /// Takes what the emission that is ending entered into LocalDeclMap and
+  /// VLASizeMap back out, and ends the frame (see DoExprEmittedLocals).
+  void forgetEmittedFrame() {
+    for (const VarDecl *VD : DoExprEmittedLocals.back().Locals)
+      LocalDeclMap.erase(VD);
+    for (const Expr *Size : DoExprEmittedLocals.back().VLASizes)
+      VLASizeMap.erase(Size);
+    DoExprEmittedLocals.pop_back();
+  }
 
   /// Handles cancellation exit points in OpenMP-related constructs.
   class OpenMPCancelExitStack {
@@ -1887,6 +1904,13 @@ public:
     Address OldCXXDefaultInitExprThis;
   };
 
+  /// The labels of the bodies that have been emitted in this function (see
+  /// EmittedLabelsScope): the address of one of them cannot be taken when the
+  /// body is emitted again, because the one indirect branch of a function
+  /// would then jump from one emission to the labels of the other (see
+  /// GetAddrOfLabel).
+  llvm::SmallPtrSet<const LabelDecl *, 4> EmittedBodyLabels;
+
   /// The labels that \p S declares: those of the statement itself, not those
   /// of a lambda in it (which is a function of its own).
   static void collectDeclaredLabels(const Stmt *S,
@@ -1911,6 +1935,7 @@ public:
         CGF.LabelMap.erase(Label);
         if (CGF.CurLexicalScope)
           CGF.CurLexicalScope->removeLabel(Label);
+        CGF.EmittedBodyLabels.insert(Label);
       }
     }
     EmittedLabelsScope(const EmittedLabelsScope &) = delete;
@@ -1934,11 +1959,7 @@ public:
         : CGF(CGF), Labels(CGF, Body) {
       CGF.DoExprEmittedLocals.emplace_back();
     }
-    ~EmittedLocalsScope() {
-      for (const VarDecl *VD : CGF.DoExprEmittedLocals.back())
-        CGF.LocalDeclMap.erase(VD);
-      CGF.DoExprEmittedLocals.pop_back();
-    }
+    ~EmittedLocalsScope() { CGF.forgetEmittedFrame(); }
     EmittedLocalsScope(const EmittedLocalsScope &) = delete;
     EmittedLocalsScope &operator=(const EmittedLocalsScope &) = delete;
 
@@ -3242,7 +3263,8 @@ public:
   /// the input field number being accessed.
   static unsigned getAccessedFieldNo(unsigned Idx, const llvm::Constant *Elts);
 
-  llvm::BlockAddress *GetAddrOfLabel(const LabelDecl *L);
+  llvm::BlockAddress *GetAddrOfLabel(const LabelDecl *L,
+                                     SourceLocation Loc = SourceLocation());
   llvm::BasicBlock *GetIndirectGotoBlock();
 
   /// Check if \p E is a C++ "this" pointer wrapped in value-preserving casts.
@@ -5669,7 +5691,7 @@ private:
     assert(!LocalDeclMap.count(VD) && "Decl already exists in LocalDeclMap!");
     LocalDeclMap.insert({VD, Addr});
     if (!DoExprEmittedLocals.empty())
-      DoExprEmittedLocals.back().push_back(VD);
+      DoExprEmittedLocals.back().Locals.push_back(VD);
   }
 
   /// ExpandTypeFromArgs - Reconstruct a structure of type \arg Ty

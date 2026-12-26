@@ -13,11 +13,17 @@
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-linux-gnu -include-pch %t/h2.pch -emit-llvm -o - %t/u.cpp | FileCheck %s --implicit-check-not=__do_expr_body
 
 // Each lambda has a closure type of its own, and a call operator that is
-// generated: two of the variables, two of the do-expressions and two of the
-// default arguments of functions, those of the members and the templates are
-// numbered where they are mangled.
+// generated: the variables and the members that a match or a do-expression
+// initializes have the lambdas that are named by them (the variables, the
+// members, the templates), and those of the default arguments of functions are
+// numbered where they are mangled, as those of plain lambdas are.
 // CHECK-DAG: define {{.*}} @_Z3usev
 // CHECK-DAG: define {{.*}} @"_ZNK3$_{{[0-9]+}}clEv"
+// CHECK-DAG: define {{.*}} @"_ZNK3$_{{[0-9]+}}clEv"
+// CHECK-DAG: define {{.*}} @_ZNK2d1MUlvE_clEv
+// CHECK-DAG: define {{.*}} @_ZNK2d2MUlvE_clEv
+// CHECK-DAG: define {{.*}} @_ZNK1S1aMUlvE_clEv
+// CHECK-DAG: define {{.*}} @_ZNK1S1bMUlvE_clEv
 // CHECK-DAG: define {{.*}} @_ZNK2vtIiEMUlvE_clEv
 // CHECK-DAG: define {{.*}} @_ZNK2wtIiEMUlvE_clEv
 // CHECK: define internal void @_GLOBAL__sub_I_

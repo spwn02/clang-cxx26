@@ -195,6 +195,8 @@ static bool isValidCoroutineContext(Sema &S, SourceLocation Loc,
     S.Diag(Loc, isa<ObjCMethodDecl>(S.CurContext)
                     ? diag::err_coroutine_objc_method
                     : diag::err_coroutine_outside_function) << Keyword;
+    if (!S.DoExprStack.empty())
+      S.DoExprStack.back().DroppedCoroutineStmt = true;
     return false;
   }
 

@@ -3385,9 +3385,13 @@ ExprResult Parser::ParseDoExpression() {
       return ExprError();
     }
 
+    // A lambda in an init-capture, or in the body below, is in what the
+    // do-expression is in (the initializer of a variable, a default argument,
+    // a default member initializer): the closure type is mangled, and numbered,
+    // there.
     EnterExpressionEvaluationContext EvalContext(
         Actions, Sema::ExpressionEvaluationContext::PotentiallyEvaluated,
-        /*LambdaContextDecl=*/nullptr,
+        Actions.currentEvaluationContext().ManglingContextDecl,
         Sema::ExpressionEvaluationContextRecord::EK_Other,
         /*ShouldEnter=*/true);
     Actions.currentEvaluationContext().InLifetimeExtendingContext = true;
@@ -3526,7 +3530,8 @@ ExprResult Parser::ParseDoExpression() {
   StmtResult Body;
   {
     EnterExpressionEvaluationContext BodyContext(
-        Actions, Actions.currentEvaluationContext().Context);
+        Actions, Actions.currentEvaluationContext().Context,
+        Sema::ReuseLambdaContextDecl);
     Body = ParseCompoundStatement(/*isStmtExpr=*/false, /*isDoExpr=*/true);
   }
 

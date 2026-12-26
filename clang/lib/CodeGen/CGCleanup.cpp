@@ -429,7 +429,12 @@ void CodeGenFunction::PopCleanupBlocks(
   bool HadBranches = false;
   while (EHStack.stable_begin() != Old) {
     EHCleanupScope &Scope = cast<EHCleanupScope>(*EHStack.begin());
-    HadBranches |= Scope.hasBranches();
+    // A jump out of the scope to a label that is not emitted yet (a forward
+    // goto) is a fixup that is resolved when the scope is popped: it is a
+    // branch through the cleanup too, and what the code after the cleanup
+    // uses must not be an instruction that only one of the paths passes.
+    HadBranches |= Scope.hasBranches() ||
+                   EHStack.getNumBranchFixups() != Scope.getFixupDepth();
 
     // As long as Old strictly encloses the scope's enclosing normal
     // cleanup, we're going to emit another normal cleanup which

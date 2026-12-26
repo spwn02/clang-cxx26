@@ -583,6 +583,7 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
     return ExprError();
 
   QualType ResultType;
+  bool BodyHadErrors = false;
   if (Entry.TypeIsExplicit &&
       !Entry.ExplicitType->getContainedAutoType()) {
     ResultType = Entry.ExplicitType;
@@ -634,6 +635,11 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
     // No do_return statements and no explicit type: the result is void, like
     // a function with a deduced return type and no return statements.
     ResultType = Context.VoidTy;
+    // A co_return, co_yield or co_await that is dropped from the body (there
+    // is no coroutine where it is) left it with no do_return: the error is what
+    // was reported, and the use of the void that the body has left is not to be
+    // reported too.
+    BodyHadErrors = Entry.DroppedCoroutineStmt;
   }
 
   // The result is an object the do-expression creates, like the return value
@@ -706,6 +712,16 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
   // it apart from a valid value-dependent expression.
   if (Entry.HasErroneousDoReturn)
     Result->setContainsErrors();
+
+  // A body that had an error and has no do_return is not of a type that its
+  // use is to be checked against ("cannot initialize a variable of type 'int'
+  // with an rvalue of type 'void'" is the cascade of the error that is
+  // reported): the expression is a recovery expression, which has the do-expression
+  // for what tools see and a type that nothing is checked against.
+  if (BodyHadErrors) {
+    Expr *Sub = Result;
+    return CreateRecoveryExpr(DoLoc, RBraceLoc, ArrayRef<Expr *>(Sub));
+  }
 
   // Apply the named return value optimization if every value-yielding
   // `do_return` in the body agreed on one candidate -- unless an outer-scope

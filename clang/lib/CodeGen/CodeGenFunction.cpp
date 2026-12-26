@@ -2313,7 +2313,34 @@ CodeGenFunction::EmitNullInitialization(Address DestPtr, QualType Ty) {
   Builder.CreateMemSet(DestPtr, Builder.getInt8(0), SizeVal, false);
 }
 
-llvm::BlockAddress *CodeGenFunction::GetAddrOfLabel(const LabelDecl *L) {
+llvm::BlockAddress *CodeGenFunction::GetAddrOfLabel(const LabelDecl *L,
+                                                    SourceLocation Loc) {
+  // A body that is emitted more than once in a function (a default argument, a
+  // default member initializer, a handler of a match that the decision tree
+  // reaches by several paths) has labels of its own in each emission, and an
+  // indirect branch jumps to the label of any of them: it would leave one
+  // emission for the blocks of another, which the values of the first do not
+  // dominate. The labels of an emission are in the one indirect branch of the
+  // function, there is none for each emission.
+  if (EmittedBodyLabels.count(L)) {
+    DiagnosticsEngine &Diags = CGM.getDiags();
+    Diags.Report(Loc.isValid() ? Loc : L->getLocation(),
+                 Diags.getCustomDiagID(
+                     DiagnosticsEngine::Error,
+                     "the address of the label '%0' is taken in a body that is "
+                     "emitted more than once in a function (a default "
+                     "argument, a default member initializer, a handler of a "
+                     "match expression): this is not supported"))
+        << L->getName();
+    if (CurCodeDecl)
+      Diags.Report(CurCodeDecl->getLocation(),
+                   Diags.getCustomDiagID(DiagnosticsEngine::Note,
+                                         "the body is emitted again in this "
+                                         "function"));
+    return llvm::BlockAddress::get(CurFn->getType(),
+                                   getJumpDestForLabel(L).getBlock());
+  }
+
   // Make sure that there is a block for the indirect goto.
   if (!IndirectBranch)
     GetIndirectGotoBlock();
@@ -2588,6 +2615,10 @@ void CodeGenFunction::EmitVariablyModifiedType(QualType type) {
           // undefined behavior to have a negative bound.
           // FIXME: What about when size's type is larger than size_t?
           entry = Builder.CreateIntCast(size, SizeTy, /*signed*/ false);
+          // A body that is emitted again (see DoExprEmittedLocals) computes
+          // the size again.
+          if (!DoExprEmittedLocals.empty())
+            DoExprEmittedLocals.back().VLASizes.push_back(sizeExpr);
         }
       }
       type = vat->getElementType();

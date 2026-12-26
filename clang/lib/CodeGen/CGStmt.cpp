@@ -2217,11 +2217,8 @@ Address CodeGenFunction::EmitDoExpr(const DoExpr &E, AggValueSlot AVS) {
   // DoExprEmittedLocals. Covers the init-captures too, so it is entered before
   // they are emitted.
   DoExprEmittedLocals.emplace_back();
-  auto ForgetEmittedLocals = llvm::make_scope_exit([&] {
-    for (const VarDecl *VD : DoExprEmittedLocals.back())
-      LocalDeclMap.erase(VD);
-    DoExprEmittedLocals.pop_back();
-  });
+  auto ForgetEmittedLocals =
+      llvm::make_scope_exit([&] { forgetEmittedFrame(); });
 
   QualType Ty = E.getType();
   bool IsVoid = Ty->isVoidType();

@@ -8302,6 +8302,12 @@ public:
     /// BuildDoExpr only if it is the whole body's, since all of them would
     /// otherwise have to share the one result slot.
     std::optional<const VarDecl *> NRVOCandidate;
+    /// A statement of the body was dropped because it was a suspension or a
+    /// return of a coroutine where there is none (the body of a do-expression
+    /// that is not in a function). The error is what was reported; the body
+    /// has no do_return, and the type that it is left with is not to be
+    /// reported by what uses it.
+    bool DroppedCoroutineStmt = false;
   };
 
   /// Stack of currently-open do-expressions.

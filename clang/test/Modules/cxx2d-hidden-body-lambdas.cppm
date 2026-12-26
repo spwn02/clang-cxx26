@@ -12,17 +12,18 @@
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-linux-gnu -emit-reduced-module-interface %t/m.cppm -o %t/R.pcm
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-linux-gnu -fmodule-file=M=%t/R.pcm -emit-llvm -o - %t/u.cpp | FileCheck %s --check-prefix=USER --implicit-check-not=__do_expr_body
 
-// The lambdas of the variables that are not those of a match (here, of a
-// do-expression) and those of the default arguments are numbered in the module,
-// whatever the number of export declarations that hold them.
+// The lambdas of the variables (of a match or of a do-expression) are those of
+// the variable, whatever the number of export declarations that hold them. Those
+// of the default arguments are, as those of plain lambdas are, local to the
+// translation unit that uses the function.
 // MODULE-DAG: define {{.*}} @_ZNKW1M2l1MUlvE_clEv
 // MODULE-DAG: define {{.*}} @_ZNKW1M2l2MUlvE_clEv
-// MODULE-DAG: define {{.*}} @_ZNKW1MUlvE_clEv
-// MODULE-DAG: define {{.*}} @_ZNKW1MUlvE0_clEv
+// MODULE-DAG: define {{.*}} @_ZNKW1M2d1MUlvE_clEv
+// MODULE-DAG: define {{.*}} @_ZNKW1M2d2MUlvE_clEv
 
 // USER-DAG: define {{.*}} @_Z3usev
-// USER-DAG: define {{.*}} @_ZNKW1MUlvE1_clEv
-// USER-DAG: define {{.*}} @_ZNKW1MUlvE2_clEv
+// USER-DAG: define {{.*}} @"_ZNK3$_{{[0-9]+}}clEv"
+// USER-DAG: define {{.*}} @"_ZNK3$_{{[0-9]+}}clEv"
 
 //--- m.cppm
 export module M;

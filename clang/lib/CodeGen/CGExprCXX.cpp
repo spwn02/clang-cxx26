@@ -3401,9 +3401,9 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
 
   auto EmitCaseHandler = [&](const MatchCaseInstantiation &Case) {
     // The decision tree emits the handler of a candidate on each of the paths
-    // that reach it. The labels in a handler are jumped to from the handler
-    // alone, and each emission has labels of its own.
-    EmittedLabelsScope HandlerLabels(*this, Case.Handler);
+    // that reach it. Each emission has storage, labels and sizes of variable
+    // length arrays of its own (a path does not dominate its siblings).
+    EmittedLocalsScope HandlerLocals(*this, Case.Handler);
     EmitWithStmtAttributes(Case.Handler, Case.Attributes, [&] {
       if (Case.isNonReturning()) {
         EmitStmt(Case.Handler);
@@ -3883,16 +3883,29 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   if (IgnoreResult)
     return RValue::getIgnored();
 
-  if (IsReference)
-    return RValue::get(Builder.CreateLoad(MatchResAddr));
+  // The value is loaded in the scope of the selection, and the scope ends before
+  // the value is used: a suspension point in a handler (co_await) leaves
+  // through the cleanups of the scope from paths that do not pass the load, so
+  // the cleanup that ends the scope reloads the value it carries out.
+  if (IsReference) {
+    llvm::Value *Reference = Builder.CreateLoad(MatchResAddr);
+    MatchScope.ForceCleanup({&Reference});
+    return RValue::get(Reference);
+  }
 
   switch (getEvaluationKind(S.getType())) {
-  case TEK_Scalar:
-    return RValue::get(EmitLoadOfScalar(
-        MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc()));
-  case TEK_Complex:
-    return RValue::getComplex(EmitLoadOfComplex(
-        MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc()));
+  case TEK_Scalar: {
+    llvm::Value *Result = EmitLoadOfScalar(
+        MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc());
+    MatchScope.ForceCleanup({&Result});
+    return RValue::get(Result);
+  }
+  case TEK_Complex: {
+    ComplexPairTy Result = EmitLoadOfComplex(
+        MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc());
+    MatchScope.ForceCleanup({&Result.first, &Result.second});
+    return RValue::getComplex(Result);
+  }
   case TEK_Aggregate:
     return RValue::getAggregate(MatchResAddr);
   }
