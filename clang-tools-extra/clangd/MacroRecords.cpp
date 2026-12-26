@@ -44,14 +44,22 @@ std::optional<unsigned> mainFileOffset(SourceLocation Loc,
   return Offset;
 }
 
+/// A template's templated declaration, which clangd's features (hover's
+/// template parameters among them) take for the template; every other
+/// declaration stays itself.
+const NamedDecl *templatedEntity(const NamedDecl *D) {
+  if (const auto *TD = dyn_cast<TemplateDecl>(D))
+    if (const NamedDecl *Templated = TD->getTemplatedDecl())
+      return Templated;
+  return D;
+}
+
 /// The declaration that clangd's features take for an entity, as FindTarget
 /// (with its TemplatePattern relation) and the index report it: a template's
 /// templated declaration, and an implicit instantiation's pattern. An
 /// explicit specialization stays itself.
 const NamedDecl *normalizedEntity(const NamedDecl *D) {
-  if (const auto *TD = dyn_cast<TemplateDecl>(D))
-    if (const NamedDecl *Templated = TD->getTemplatedDecl())
-      D = Templated;
+  D = templatedEntity(D);
   if (const auto *RD = dyn_cast<CXXRecordDecl>(D)) {
     if (const CXXRecordDecl *Pattern = RD->getTemplateInstantiationPattern())
       return Pattern;
@@ -144,13 +152,14 @@ MacroRecordTable::build(const SourceManager &SM,
     G.Range = {Key.first, Key.second};
     for (const MacroRecordRemark *R : Records) {
       const NamedDecl *Entity = normalizedEntity(R->Entity);
+      const NamedDecl *Recorded = templatedEntity(R->Entity);
       if (!G.Entity) {
         G.Entity = Entity;
-        G.Recorded = R->Entity;
+        G.Recorded = Recorded;
       } else if (G.Entity->getCanonicalDecl() != Entity->getCanonicalDecl()) {
         G.Disagree = true;
       } else if (G.Recorded->getCanonicalDecl() !=
-                 R->Entity->getCanonicalDecl()) {
+                 Recorded->getCanonicalDecl()) {
         G.Recorded = G.Entity;
       }
       G.RenameThrough &= R->RenameThrough;

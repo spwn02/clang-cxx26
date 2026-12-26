@@ -1911,6 +1911,35 @@ int j = pick<2>();
   EXPECT_EQ(Dep->Name, "box");
 }
 
+TEST(Hover, MacroReferenceTemplate) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A record naming a template shows it as a C++ use of the template does,
+  // template parameters included.
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { template <class T> struct box {}; }
+template <class U> using alias = lib::bo$use^x<U>;
+__macro refbox(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::box); return @@{ 0 }; }
+int a = refbox!(bo$rec^x);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  auto Use = getHover(AST, Code.point("use"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Use);
+  ASSERT_TRUE(Use->TemplateParameters);
+  EXPECT_EQ(Use->TemplateParameters->size(), 1u);
+  auto Rec = getHover(AST, Code.point("rec"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(Rec);
+  EXPECT_EQ(Rec->Name, Use->Name);
+  EXPECT_EQ(Rec->Kind, Use->Kind);
+  EXPECT_EQ(Rec->TemplateParameters, Use->TemplateParameters);
+  EXPECT_EQ(Rec->Definition, Use->Definition);
+}
+
 // K9: the hover texts a macro records for a token follow the normal hover,
 // innermost extent first.
 constexpr llvm::StringLiteral MacroTextsHeader = R"cpp(
@@ -1938,8 +1967,8 @@ int h = hov!(alpha be^ta);
   EXPECT_EQ(HI->Name, "expression");
   // This tree prints an integer value with its hexadecimal form.
   EXPECT_EQ(HI->Value, "42 (0x2a)");
-  EXPECT_EQ(HI->MacroTexts, (std::vector<std::string>{
-                                "inner √ x² − 1", "outer\nsecond line"}));
+  EXPECT_EQ(HI->MacroTexts,
+            (std::vector<std::string>{"inner √ x² − 1", "outer\nsecond line"}));
   std::string Plain = HI->present(MarkupKind::PlainText);
   EXPECT_THAT(Plain, testing::HasSubstr("Value = 42"));
   EXPECT_THAT(Plain,
@@ -1948,8 +1977,9 @@ int h = hov!(alpha be^ta);
   // The editor's rendering (Markdown, Doxygen comments): a ruler, then the
   // texts, separated by a ruler.
   std::string Markdown = HI->present(MarkupKind::Markdown);
-  EXPECT_THAT(Markdown, testing::EndsWith(
-                            "\n\n---\ninner √ x² − 1\n\n---\nouter\n\nsecond line"))
+  EXPECT_THAT(
+      Markdown,
+      testing::EndsWith("\n\n---\ninner √ x² − 1\n\n---\nouter\n\nsecond line"))
       << Markdown;
 }
 
@@ -1965,16 +1995,20 @@ __macro hov_bad(token_sequence ts) {
   (void)mx::__error(ts[0], "bad");
   return @@{ 0 };
 }
-int h = hov_bad!(alpha be^ta); // error-ok
+int h = hov_bad!(alpha $gap^ be^ta); // error-ok
 )cpp");
   TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
   useRealLibcxx(TU);
   auto AST = TU.build();
+  // Between two tokens of the outer extent the cursor touches no token: no
+  // hover, as for any other position without a token.
+  EXPECT_FALSE(
+      getHover(AST, Code.point("gap"), format::getLLVMStyle(), nullptr));
   auto HI = getHover(AST, Code.point(), format::getLLVMStyle(), nullptr);
   ASSERT_TRUE(HI);
   EXPECT_TRUE(HI->Name.empty()) << HI->Name;
-  EXPECT_EQ(HI->MacroTexts, (std::vector<std::string>{
-                                "inner √ x² − 1", "outer\nsecond line"}));
+  EXPECT_EQ(HI->MacroTexts,
+            (std::vector<std::string>{"inner √ x² − 1", "outer\nsecond line"}));
   EXPECT_EQ(HI->present(MarkupKind::PlainText),
             "inner √ x² − 1\n\nouter\n\nsecond line");
   // No header in the editor's rendering either.

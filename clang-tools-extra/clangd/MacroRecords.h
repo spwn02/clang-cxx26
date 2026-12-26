@@ -56,8 +56,9 @@ public:
     /// templated declaration; for an implicit instantiation, its pattern.
     const NamedDecl *Entity;
     bool RenameThrough;
-    /// The declaration the records name (hover shows it: a specialization as
-    /// itself, as at a C++ use of it); Entity when they name different ones.
+    /// The declaration the records name, a template as its templated
+    /// declaration (hover shows it: a specialization as itself, as at a C++
+    /// use of it); Entity when they name different ones.
     const NamedDecl *Recorded;
   };
   /// What the reference records say at a location.

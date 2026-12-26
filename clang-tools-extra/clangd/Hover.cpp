@@ -1258,9 +1258,10 @@ void maybeAddUsedSymbols(ParsedAST &AST, HoverInfo &HI, const Inclusion &Inc) {
 }
 
 /// The hover without the texts expression macros recorded for the token.
-std::optional<HoverInfo> getHoverWithoutMacroTexts(
-    ParsedAST &AST, Position Pos, const format::FormatStyle &Style,
-    const SymbolIndex *Index) {
+std::optional<HoverInfo>
+getHoverWithoutMacroTexts(ParsedAST &AST, Position Pos,
+                          const format::FormatStyle &Style,
+                          const SymbolIndex *Index) {
   static constexpr trace::Metric HoverCountMetric(
       "hover", trace::Metric::Counter, "case");
   PrintingPolicy PP =
@@ -1431,23 +1432,25 @@ std::optional<HoverInfo> getHover(ParsedAST &AST, Position Pos,
   // follow whatever the hover shows: a recorded entity, a quote token's
   // declaration, the normal hover. Where it shows nothing (a raw argument of
   // a failed invocation, records that disagree on the entity), the texts are
-  // the hover.
+  // the hover. They are a token's: a cursor that touches no token (between
+  // two tokens of an extent) gets none.
   const SourceManager &SM = AST.getSourceManager();
   auto CurLoc = sourceLocationInMainFile(SM, Pos);
   if (!CurLoc) {
     llvm::consumeError(CurLoc.takeError());
     return HI;
   }
+  auto Touching = syntax::spelledTokensTouching(*CurLoc, AST.getTokens());
+  if (Touching.empty())
+    return HI;
   std::vector<std::string> Texts =
       AST.getMacroRecordTable().hoverTexts(*CurLoc, SM);
   if (Texts.empty())
     return HI;
   if (!HI) {
     HI.emplace();
-    auto Touching = syntax::spelledTokensTouching(*CurLoc, AST.getTokens());
-    if (!Touching.empty())
-      HI->SymRange = halfOpenToRange(
-          SM, Touching.back().range(SM).toCharRange(SM));
+    HI->SymRange =
+        halfOpenToRange(SM, Touching.back().range(SM).toCharRange(SM));
   }
   HI->MacroTexts = std::move(Texts);
   return HI;
