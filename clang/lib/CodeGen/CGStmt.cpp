@@ -1049,10 +1049,19 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
     if (S.isConstexpr()) {
       bool CondConstant;
       if (!ConstantFoldsToSimpleInteger(S.getCond(), CondConstant,
-                                        /*AllowLabels=*/true) ||
-          !CondConstant)
-        llvm_unreachable(
-            "constexpr match condition with a handler must be true");
+                                        /*AllowLabels=*/true))
+        llvm_unreachable("constexpr match condition is not constant");
+      // A false condition discards its handler (the body of the statement, whose
+      // pattern variables are never declared): only the else branch runs, like
+      // a case condition chain does above.
+      if (!CondConstant) {
+        PGO->markStmtMaybeUsed(S.getThen());
+        if (Else) {
+          RunCleanupsScope ElseScope(*this);
+          EmitStmt(Else);
+        }
+        return;
+      }
       const MatchTestInstantiation *Selected = llvm::find_if(
           Match->getInstantiations(), [](const auto &Instantiation) {
             return Instantiation.Handler != nullptr;
