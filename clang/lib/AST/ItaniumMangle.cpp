@@ -6534,8 +6534,24 @@ recurse:
   }
   case Expr::MatchTestExprClass:
   case Expr::CaseConditionExprClass:
-  case Expr::MatchSelectExprClass:
-    assert(0 && "not implemented");
+  case Expr::MatchSelectExprClass: {
+    // A match expression in a signature (a requires-clause, decltype(match
+    // ...)): there is no ABI for pattern matching, and the patterns and the
+    // handlers of its cases (statements, with the variables the patterns
+    // declare) have no encoding either. A vendor extended expression (u
+    // <source-name> <template-arg>* E) keeps it from aliasing any other
+    // expression, and its one argument is the ODR hash of the whole
+    // expression, which is how the mangling of a function template tells
+    // overloads apart when the pattern cannot be encoded (see the reflection
+    // of a function template, above). The hash does not hold a pointer, so
+    // the name is the same in every translation unit that has the match.
+    NotPrimaryExpr();
+    ODRHash Hash;
+    Hash.AddStmt(E);
+    Out << (isa<MatchSelectExpr>(E) ? "u14__match_select" : "u12__match_test")
+        << 'L' << 'j' << Hash.CalculateHash() << 'E' << 'E';
+    break;
+  }
   }
 
   if (AsTemplateArg && !IsPrimaryExpr)
