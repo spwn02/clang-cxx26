@@ -43,15 +43,15 @@ int min_age = 18;
 auto unknown_table = sql!<^^shop>(SELECT name FROM user); // expected-error {{unknown table 'user'; did you mean 'users'?}}
 auto unknown_column = sql!<^^shop>(SELECT agee FROM users); // expected-error {{unknown column 'agee' in 'users'; did you mean 'age'?}}
 auto unknown_alias = sql!<^^shop>(SELECT v.name FROM users AS u); // expected-error {{unknown alias 'v'}}
-auto mismatch = sql!<^^shop>(SELECT name FROM users WHERE age = "x"); // expected-error {{cannot compare column 'age' of type 'int' with a string literal}} expected-note {{column 'age' declared as 'int'}}
+auto mismatch = sql!<^^shop>(SELECT name FROM users WHERE age = "x"); // expected-error {{cannot compare column 'age' of type 'int' with a string literal}} expected-note@29 {{column 'age' declared as 'int'}}
 auto no_from = sql!<^^shop>(SELECT name users); // expected-error {{expected FROM clause}}
 auto empty = sql!<^^shop>(); // expected-error {{expression macro 'sql<^^(namespace)>' reported an error}} expected-note@*:* {{constexpr message with tag 'sql': sql! expects a query}} expected-note@*:* 2 {{in call to}}
 
 #elif defined(CASE_DIAG_MORE)
 
 // More shapes of the same errors, and the other syntax errors.
-auto number_vs_string = sql!<^^shop>(SELECT id FROM orders WHERE user = 5); // expected-error {{cannot compare column 'user' of type 'std::string' with a number}} expected-note {{column 'user' declared as 'std::string'}}
-auto literal_left = sql!<^^shop>(SELECT id FROM orders WHERE "x" = id); // expected-error {{cannot compare column 'id' of type 'int' with a string literal}} expected-note {{column 'id' declared as 'int'}}
+auto number_vs_string = sql!<^^shop>(SELECT id FROM orders WHERE user = 5); // expected-error {{cannot compare column 'user' of type 'std::string' with a number}} expected-note@34 {{column 'user' declared as 'std::string'}}
+auto literal_left = sql!<^^shop>(SELECT id FROM orders WHERE "x" = id); // expected-error {{cannot compare column 'id' of type 'int' with a string literal}} expected-note@33 {{column 'id' declared as 'int'}}
 auto two_literals = sql!<^^shop>(SELECT id FROM orders WHERE 1 = "a"); // expected-error {{cannot compare a number with a string literal}}
 auto far_column = sql!<^^shop>(SELECT zzz FROM users); // expected-error {{unknown column 'zzz' in 'users'}}
 auto far_table = sql!<^^shop>(SELECT name FROM customers); // expected-error {{unknown table 'customers'}}
@@ -122,17 +122,30 @@ auto in_order = sql!<^^shop>(SELECT name FROM users ORDER BY );
 
 auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 
+#elif defined(CASE_REF)
+
+auto ref_aliased = sql!<^^shop>(SELECT u.name, u.age FROM users AS u WHERE u.age > {min_age});
+auto ref_qualified = sql!<^^shop>(SELECT users.name FROM users);
+
+#elif defined(CASE_TABLE_REF)
+
+// Copies of the failed queries of lines 6, 7 and 10 of the clangd replay
+// scenario example-sql: which of them record their table.
+auto bad = sql!<^^shop>(SELECT agee FROM users);
+auto in_select = sql!<^^shop>(SELECT  FROM users);
+auto in_alias = sql!<^^shop>(SELECT u. FROM users AS u);
+
 #endif
 
 // Where the diagnostics are: each at the token at fault, the type mismatch at
-// the literal with its note at the column's own token in the query (the
-// declaration in C++ cannot be pointed at), the missing FROM at the table
-// name.
+// the literal with its note at the column's declaration (the member of
+// shop::users, not the column's token in the query), the missing FROM at the
+// table name.
 // WHERE: sql.cpp:43:52: error: unknown table 'user'; did you mean 'users'?
 // WHERE: sql.cpp:44:43: error: unknown column 'agee' in 'users'; did you mean 'age'?
 // WHERE: sql.cpp:45:42: error: unknown alias 'v'
 // WHERE: sql.cpp:46:65: error: cannot compare column 'age' of type 'int' with a string literal
-// WHERE: sql.cpp:46:59: note: column 'age' declared as 'int'
+// WHERE: sql.cpp:29:7: note: column 'age' declared as 'int'
 // WHERE: sql.cpp:47:41: error: expected FROM clause
 
 // The fix-its: replace the name by the near one, replace the alias by the
@@ -268,3 +281,31 @@ auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 // own; the unfinished query is no error (the checks over the whole output
 // come first: the diagnostics print before the COMPLETION line).
 // PARAM: COMPLETION: min_age : [#int#]min_age
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_REF -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=REF --implicit-check-not='remark: macro reference'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_TABLE_REF -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=TABLEREF --implicit-check-not='remark: macro reference'
+
+// The table and each column token refer to their declaration (the struct and
+// its member), and the macro renames them through the query: the token is the
+// entity's own name. A table name written as a qualifier (no alias) refers to
+// the table too; an alias (u) is the query's own name and refers to nothing.
+// The order is the order of the parse (the table first).
+// REF: sql.cpp:127:59:{127:59-127:64}: remark: macro reference entity='shop::users' rename=1 expansion=
+// REF: sql.cpp:127:42:{127:42-127:46}: remark: macro reference entity='shop::users::name' rename=1 expansion=
+// REF: sql.cpp:127:50:{127:50-127:53}: remark: macro reference entity='shop::users::age' rename=1 expansion=
+// REF: sql.cpp:127:78:{127:78-127:81}: remark: macro reference entity='shop::users::age' rename=1 expansion=
+// REF: sql.cpp:128:58:{128:58-128:63}: remark: macro reference entity='shop::users' rename=1 expansion=
+// REF: sql.cpp:128:42:{128:42-128:47}: remark: macro reference entity='shop::users' rename=1 expansion=
+// REF: sql.cpp:128:48:{128:48-128:52}: remark: macro reference entity='shop::users::name' rename=1 expansion=
+
+// A failed query keeps the references it made before its error (status 1): a
+// select list with an unknown column or with no column still reaches FROM and
+// records the table; a dot with no column after it ends the parse in the
+// select list, before FROM, so that query records nothing.
+// TABLEREF: sql.cpp:134:32: error: unknown column 'agee' in 'users'; did you mean 'age'?
+// TABLEREF: sql.cpp:134:42:{134:42-134:47}: remark: macro reference entity='shop::users' rename=1 expansion=
+// TABLEREF: sql.cpp:134:12:{{.*}}: remark: macro invocation status=1 expansion=
+// TABLEREF: sql.cpp:135:39: error: expected a column name or '*'
+// TABLEREF: sql.cpp:135:44:{135:44-135:49}: remark: macro reference entity='shop::users' rename=1 expansion=
+// TABLEREF: sql.cpp:135:18:{{.*}}: remark: macro invocation status=1 expansion=
+// TABLEREF: sql.cpp:136:40: error: expected a column name after '.'
+// TABLEREF: sql.cpp:136:17:{{.*}}: remark: macro invocation status=1 expansion=

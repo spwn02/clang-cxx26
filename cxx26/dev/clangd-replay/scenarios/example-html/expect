@@ -1,8 +1,8 @@
 # html!: in a valid invocation a tag name is a class, an attribute name (each
 # part of a dashed one) a property, '=' an operator and '<' '>' '/' brackets;
 # a hole keeps its C++ highlighting (name is a variable). Without the roles a
-# start tag would be coloured as the variable its anchor names, and an
-# attribute name as a keyword (class).
+# tag would be coloured as the variable its reference names, and an attribute
+# name as a keyword (class).
 semantic-tokens must-contain 4:19:1:bracket
 semantic-tokens must-contain 4:20:2:class
 semantic-tokens must-contain 4:23:5:property
@@ -29,22 +29,30 @@ semantic-tokens never-contain 14:32:4:unknown
 # beside the bad one is still highlighted as the variable (line 15).
 semantic-tokens must-contain 15:33:4:variable
 semantic-tokens never-contain 15:33:4:unknown
-# Hover on a start tag shows the documentation of its anchor, though another
-# invocation in the file is wrong.
+# Hover on a start tag shows the documentation of the tag object it refers to,
+# though another invocation in the file is wrong.
 hover-ul must-contain ### variable --- ```cpp // In namespace html_lib::tag constexpr tag_info ul 
 hover-ul must-contain The ul element: an unordered list.
 hover-ul must-contain html_lib::tag
 hover-ul never-contain The ol element
 # The mismatched end tag is reported where it is, with the related note; every
-# tag and attribute of the valid invocations is known.
+# tag and attribute of the valid invocations is known (the only unknown tag is
+# the 'd' of line 17).
 diagnostics must-contain End tag </ol> does not match <ul> (fix available) [related: Element opened here]
 diagnostics must-contain Element <ul> is not closed (fix available)
+diagnostics must-contain 1:17:21-22:Unknown tag 'd'
 diagnostics never-contain did not produce a token sequence
-diagnostics never-contain Unknown tag
+diagnostics never-contain Unknown tag 'ul'
+diagnostics never-contain Unknown tag 'li'
+diagnostics never-contain Unknown tag 'br'
+diagnostics never-contain Unknown tag 'p'
+diagnostics never-contain Unknown tag 'label'
 diagnostics never-contain Unknown attribute 'class'
 diagnostics never-contain Unknown attribute 'data-count'
 # Completing after '<': every tag, as a class with its doc, and no attribute.
-completion-after-lt must html edits= insertText=html kind=7 detail=element documentation=The html element: the root of a document.
+# Nothing of the start tag follows, so an element with an end tag inserts it as
+# a snippet; a void element (br) inserts its name alone.
+completion-after-lt must html edits= insertText=html>$1</html>$0 kind=7 detail=element documentation=The html element: the root of a document. insertTextFormat=2
 completion-after-lt must br edits= insertText=br kind=7 detail=void element documentation=The br element: a line break (a void element).
 completion-after-lt never class edits= insertText=class kind=10 detail=global attribute documentation=A space-separated list of classes.
 completion-after-lt never-contain macro_kit
@@ -68,3 +76,20 @@ completion-end-tag never div edits= insertText=div kind=7 detail=element documen
 # offers no tag of its own.
 completion-in-hole must name edits= insertText=name kind=6 detail= documentation=
 completion-in-hole never-contain detail=element documentation=The
+# Hover on an attribute name shows the documented attribute object it refers
+# to (a keyword name takes a trailing '_').
+hover-for must-contain ### variable --- ```cpp // In namespace html_lib::attr constexpr attr_info for_
+hover-for must-contain html_lib::attr
+hover-for never-contain NOTHING
+# An end tag refers to its tag object too.
+hover-end-tag must-contain ### variable --- ```cpp // In namespace html_lib::tag constexpr tag_info ul
+# A failed invocation keeps its references: the start tag of '<ul></ol>' shows
+# its tag.
+hover-failed-tag must-contain ### variable --- ```cpp // In namespace html_lib::tag constexpr tag_info ul
+# The macro does not rename a tag object through the markup: renaming from a
+# tag name refuses.
+rename-tag must-contain the macro does not rename 'html_lib::tag::br' through this token
+rename-tag never-contain edits
+# The start tag continues after '<d' (an attribute follows): the element is
+# inserted by its name alone.
+completion-before-attr must div edits= insertText=div kind=7 detail=element documentation=The div element: a generic block container.

@@ -52,9 +52,11 @@ hover-age never-contain std::string name
 hover-table must-contain ### struct --- ```cpp // In namespace shop struct users 
 hover-table never-contain struct `orders`
 # Renaming the member edits the query tokens that name it, in the queries that
-# resolve, and not the other columns; go-to-definition of the column reaches
+# resolve and in the one with a type error (its column is recorded before the
+# error), and not the other columns; go-to-definition of the column reaches
 # the member.
-rename-age must-contain 4 edits
+rename-age must-contain 5 edits
+rename-age must-contain 14:56
 rename-age must-contain 3:55
 rename-age must-contain 5:40
 rename-age must-contain 5:68
@@ -101,3 +103,11 @@ completion-alias never total edits= insertText=total kind=5 detail=double docume
 completion-in-param must min_age edits= insertText=min_age kind=6 detail= documentation=
 completion-in-param never-contain documentation=A column of
 completion-in-param never-contain detail=keyword
+# The type mismatch of line 14 has its note at the member's declaration.
+diagnostics must-contain Cannot compare column 'age' of type 'int' with a string literal [related: Column 'age' declared as 'int']
+# A failed query keeps its references: hover on its column shows the member.
+hover-age-failed must-contain ### field --- ```cpp // In users public: int age
+# Renaming the table refuses: the query of line 10 stops in its select list,
+# before FROM, so its table token has no record (lines 6 and 7 record theirs).
+rename-table must-contain at 10:45 (the invocation reported an error and the token has no record)
+rename-table never-contain edits

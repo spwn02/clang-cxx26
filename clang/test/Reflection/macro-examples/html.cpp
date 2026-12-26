@@ -237,22 +237,18 @@ std::string instantiated = in_template(1);
 // ROLE: html.cpp:70:60: remark: macro role kind=21 modifiers=0
 
 // The expansion of html!(<ul class="items"><li>{ name }</li><br/></ul>): a do
-// expression holding the result string, one anchor per start tag (a void cast
-// of the tag's variable, at the user's token), the fixed markup and the hole
-// appended in order, and the string returned.
+// expression holding the result string, the fixed markup and the hole
+// appended in order, and the string returned. No tag is anchored in the
+// expansion (no void cast): each tag name is a token reference (REF below).
 // AST: CXXMacroInvocationExpr {{.*}}'::std::string':'std::string'
 // AST: DoExpr
 // AST: VarDecl {{.*}} html_out_{{[0-9_]+}} '::std::string':'std::string'
-// AST: CStyleCastExpr {{.*}}html.cpp:61:17> 'void' <ToVoid>
-// AST: DeclRefExpr {{.*}}html.cpp:61:17> 'const tag_info' lvalue Var {{.*}} 'ul'
-// AST: CStyleCastExpr {{.*}}html.cpp:61:35> 'void' <ToVoid>
-// AST: DeclRefExpr {{.*}}html.cpp:61:35> 'const tag_info' lvalue Var {{.*}} 'li'
-// AST: CStyleCastExpr {{.*}}html.cpp:61:52> 'void' <ToVoid>
-// AST: DeclRefExpr {{.*}}html.cpp:61:52> 'const tag_info' lvalue Var {{.*}} 'br'
+// AST-NOT: CStyleCastExpr {{.*}} 'void' <ToVoid>
 // AST: StringLiteral {{.*}} "<ul class=\"items\"><li>"
 // AST: DeclRefExpr {{.*}} Function {{.*}} 'append_escaped'
 // AST: DeclRefExpr {{.*}}html.cpp:61:40> 'std::string' lvalue Var {{.*}} 'name'
 // AST: StringLiteral {{.*}} "</li><br></ul>"
+// AST-NOT: CStyleCastExpr {{.*}} 'void' <ToVoid>
 // AST: DoReturnStmt
 // AST: CXXFunctionalCastExpr {{.*}} functional cast to ::std::string
 // AST: CXXConstructExpr {{.*}} 'void (std::string &&) noexcept'
@@ -272,10 +268,13 @@ std::string instantiated = in_template(1);
 
 // Completing '<d': every tag is a class_ (3) candidate with the doc, and no
 // attribute (href is only offered inside a start tag); the unfinished input
-// is no error.
-// TAG: remark: macro completion kind=3 label=div insert=div detail=element documentation=The div element: a generic block container.
-// TAG: remark: macro completion kind=3 label=span insert=span detail=element
-// TAG: remark: macro completion kind=3 label=br insert=br detail=void element
+// is no error. Nothing of the start tag follows the cursor, so an element
+// with an end tag inserts it as a snippet (the cursor in the element, then
+// after it); a void element inserts its name alone.
+// TAG: remark: macro completion kind=3 label=html insert=html>$1</html>$0 detail=element documentation=The html element: the root of a document. snippet=1
+// TAG: remark: macro completion kind=3 label=div insert=div>$1</div>$0 detail=element documentation=The div element: a generic block container. snippet=1
+// TAG: remark: macro completion kind=3 label=span insert=span>$1</span>$0 detail=element
+// TAG: remark: macro completion kind=3 label=br insert=br detail=void element documentation=The br element: a line break (a void element). snippet=0
 
 // Completing '<a h': the attributes of <a> and the global ones, as properties
 // (2), and none that belong to other tags (src is for img).
@@ -315,3 +314,41 @@ std::string instantiated = in_template(1);
 // RECAST-NEXT: MemberExpr {{.*}} .substr
 // RECAST: DeclRefExpr {{.*}}<col:62> 'std::string' lvalue Var {{.*}} 'name'
 // RECAST: DoReturnStmt
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=REF --implicit-check-not='remark: macro reference'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=FAILREF --implicit-check-not='remark: macro reference'
+
+// Each known tag name, of a start or an end tag, refers to its documented
+// object in html_lib::tag, and each known attribute name to its object in
+// html_lib::attr (a keyword takes a trailing '_': class_, for_); the macro
+// does not rename them through the markup. A dashed attribute (data-id,
+// aria-label) has no object and no reference; nothing else of the markup has
+// one either (checked over the whole output).
+// REF: html.cpp:61:17:{61:17-61:19}: remark: macro reference entity='html_lib::tag::ul' rename=0 expansion=
+// REF: html.cpp:61:20:{61:20-61:25}: remark: macro reference entity='html_lib::attr::class_' rename=0 expansion=
+// REF: html.cpp:61:35:{61:35-61:37}: remark: macro reference entity='html_lib::tag::li' rename=0 expansion=
+// REF: html.cpp:61:48:{61:48-61:50}: remark: macro reference entity='html_lib::tag::li' rename=0 expansion=
+// REF: html.cpp:61:52:{61:52-61:54}: remark: macro reference entity='html_lib::tag::br' rename=0 expansion=
+// REF: html.cpp:61:58:{61:58-61:60}: remark: macro reference entity='html_lib::tag::ul' rename=0 expansion=
+// REF: html.cpp:64:17:{64:17-64:21}: remark: macro reference entity='html_lib::tag::form' rename=0 expansion=
+// REF: html.cpp:64:22:{64:22-64:28}: remark: macro reference entity='html_lib::attr::action' rename=0 expansion=
+// REF: html.cpp:64:36:{64:36-64:41}: remark: macro reference entity='html_lib::tag::label' rename=0 expansion=
+// REF: html.cpp:64:42:{64:42-64:45}: remark: macro reference entity='html_lib::attr::for_' rename=0 expansion=
+// REF: html.cpp:64:58:{64:58-64:63}: remark: macro reference entity='html_lib::tag::label' rename=0 expansion=
+// REF: html.cpp:64:65:{64:65-64:70}: remark: macro reference entity='html_lib::tag::input' rename=0 expansion=
+// REF: html.cpp:64:71:{64:71-64:75}: remark: macro reference entity='html_lib::attr::type' rename=0 expansion=
+// REF: html.cpp:64:83:{64:83-64:87}: remark: macro reference entity='html_lib::attr::name' rename=0 expansion=
+// REF: html.cpp:64:92:{64:92-64:100}: remark: macro reference entity='html_lib::attr::disabled' rename=0 expansion=
+// REF: html.cpp:64:104:{64:104-64:108}: remark: macro reference entity='html_lib::tag::form' rename=0 expansion=
+// REF: html.cpp:67:17:{67:17-67:20}: remark: macro reference entity='html_lib::tag::div' rename=0 expansion=
+// REF: html.cpp:67:50:{67:50-67:53}: remark: macro reference entity='html_lib::tag::div' rename=0 expansion=
+// REF: html.cpp:70:42:{70:42-70:43}: remark: macro reference entity='html_lib::tag::p' rename=0 expansion=
+// REF: html.cpp:70:44:{70:44-70:49}: remark: macro reference entity='html_lib::attr::class_' rename=0 expansion=
+// REF: html.cpp:70:59:{70:59-70:60}: remark: macro reference entity='html_lib::tag::p' rename=0 expansion=
+
+// A failed invocation keeps its references (status 1): the start tag, its
+// attribute and the mismatched end tag, which is a known tag too.
+// FAILREF: html.cpp:75:41: error: end tag </ol> does not match <ul>
+// FAILREF: html.cpp:75:22:{75:22-75:24}: remark: macro reference entity='html_lib::tag::ul' rename=0 expansion=
+// FAILREF: html.cpp:75:25:{75:25-75:30}: remark: macro reference entity='html_lib::attr::class_' rename=0 expansion=
+// FAILREF: html.cpp:75:41:{75:41-75:43}: remark: macro reference entity='html_lib::tag::ol' rename=0 expansion=
+// FAILREF: html.cpp:75:15:{{.*}}: remark: macro invocation status=1 expansion=

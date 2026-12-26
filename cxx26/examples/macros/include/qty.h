@@ -14,9 +14,9 @@
 // next unit only, so km/h/s is (km/h)/s. A new unit is one more
 // `inline constexpr unit` in namespace units.
 //
-// The expansion is a do expression: one `(void)units::<unit>;` for each unit
-// the user wrote (at the user's own token, so an editor can show the unit's
-// documentation and go to it), then the quantity.
+// The expansion is the quantity alone. Each unit the user wrote refers to its
+// object in namespace units (an editor shows the unit's documentation and
+// goes to it), and an unknown unit's suggestion has a note at the unit.
 
 #ifndef QTY_H
 #define QTY_H
@@ -109,10 +109,11 @@ struct dims {
   constexpr bool operator==(const dims&) const = default;
 };
 
-// A unit of namespace units, copied out for the parse.
+// A unit of namespace units, copied out for the parse, and its object.
 struct entry {
   unit u;
   dims d;
+  std::meta::info member; // the unit's object, units::<symbol>
 };
 
 // Every `const unit` variable of namespace units, found by reflection.
@@ -121,7 +122,7 @@ consteval std::vector<entry> unit_table() {
   for (std::meta::info member : members_of(^^::units, std::meta::access_context::unchecked()))
     if (is_variable(member) && type_of(member) == ^^const unit) {
       unit u = std::meta::extract<unit>(member);
-      table.push_back({u, {u.L, u.M, u.T}});
+      table.push_back({u, {u.L, u.M, u.T}, member});
     }
   return table;
 }
@@ -274,7 +275,6 @@ public:
   }
 
   consteval const quantity_value& result() const { return result_; }
-  consteval const std::vector<token>& unit_tokens() const { return anchors_; }
   consteval const std::vector<entry>& table() const { return table_; }
 
 private:
@@ -282,7 +282,6 @@ private:
   std::size_t n_;
   std::vector<entry> table_;
   std::vector<std::string_view> sp_;
-  std::vector<token> anchors_; // one per unit the user wrote
   quantity_value result_;
   bool unit_failed_ = false; // some unit was not known (already reported)
 
@@ -366,16 +365,19 @@ private:
       const entry* e = find(sp_[i]);
       if (e) {
         role(i, mx::__semantic_token_kind::type);
-        anchors_.push_back(t_[i]);
+        (void)mx::__refers_to(t_[i], e->member); // (not renamed through the quantity)
       } else {
         unit_failed_ = true;
         std::string message = "unknown unit '" + std::string(sp_[i]) + "'";
         std::string_view near = suggest(sp_[i], table_);
-        if (near.empty())
+        if (near.empty()) {
           (void)mx::__error(t_[i], message);
-        else
+        } else {
           (void)mx::__error(t_[i], message + "; did you mean '" + std::string(near) + "'?",
                             mx::__replace(t_[i], t_[i], near));
+          if (const entry* suggested = find(near))
+            (void)mx::__note(suggested->member, "unit '" + std::string(near) + "' declared here");
+        }
       }
       int exponent = 1;
       if (i + 1 < n_ && sp_[i + 1] == "^") {
@@ -432,7 +434,6 @@ private:
 __macro qty(std::meta::token_sequence ts = ^^{}) {
   namespace mx = std::meta::__x;
   using std::meta::token;
-  using std::meta::token_sequence;
 
   if (ts.empty()) {
     std::constexpr_error_str("qty", "qty! expects a quantity, such as 3 km");
@@ -452,15 +453,9 @@ __macro qty(std::meta::token_sequence ts = ^^{}) {
   if (!parse.parse())
     return ^^{ 0 };
 
-  token_sequence anchors; // (void)units::km; ... one for each unit written
-  for (token t : parse.unit_tokens())
-    anchors += ^^{ (void)::units::\(t); };
   const units::detail::dims d = parse.result().d;
   const std::meta::info value = std::meta::reflect_constant(parse.result().value);
-  return ^^{ do {
-    \(anchors)
-    do_return ::units::quantity<::units::dim<\(std::meta::tokenize(d.L)), \(std::meta::tokenize(d.M)), \(std::meta::tokenize(d.T))>>{\(value)};
-  } };
+  return ^^{ ::units::quantity<::units::dim<\(std::meta::tokenize(d.L)), \(std::meta::tokenize(d.M)), \(std::meta::tokenize(d.T))>>{\(value)} };
 }
 
 #endif // QTY_H

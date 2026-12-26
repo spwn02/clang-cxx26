@@ -77,5 +77,47 @@
   "label": "completion-in-hole",
   "pre": 300,
   "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 16,
+  "col": 29,
+  "label": "hover-for",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 4,
+  "col": 75,
+  "label": "hover-end-tag",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 5,
+  "col": 23,
+  "label": "hover-failed-tag",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 4,
+  "col": 69,
+  "request": "textDocument/rename",
+  "newName": "linebreak",
+  "label": "rename-tag",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 17,
+  "col": 21,
+  "request": "textDocument/completion",
+  "match": "",
+  "label": "completion-before-attr",
+  "pre": 300,
+  "wait": 500
  }
 ]

@@ -11,3 +11,4 @@ auto in_alias = sql!<^^shop>(SELECT u. FROM users AS u);
 auto in_param = sql!<^^shop>(SELECT name FROM users WHERE age > {min_a});
 #define ID(x) (x)
 auto wrapped = ID(sql!<^^shop>(SELECT email FROM users));
+auto typed = sql!<^^shop>(SELECT name FROM users WHERE age = "x");

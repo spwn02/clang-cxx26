@@ -1,5 +1,6 @@
 # qty!: a unit is a type and each operator an operator, in a valid invocation
-# (the anchor would colour a unit as the variable it names without the role).
+# (the macro's reference would colour a unit as the variable it names without
+# the role).
 semantic-tokens must-contain 3:30:2:type
 semantic-tokens must-contain 3:33:1:operator
 semantic-tokens must-contain 3:39:1:type
@@ -59,3 +60,13 @@ semantic-tokens must-contain 8:29:1:number
 semantic-tokens never-contain 8:29:1:unknown
 semantic-tokens must-contain 10:34:1:number
 semantic-tokens never-contain 10:34:1:unknown
+# A failed invocation keeps its references: hover on a known unit shows the
+# unit's documentation, though another unit of the quantity is unknown.
+hover-km-failed must-contain The kilometre: 1000 metres.
+# The unknown unit's suggestion carries a related note at the suggested unit's
+# declaration.
+diagnostics must-contain Unknown unit 'kmm'; did you mean 'km'? (fix available) [related: Unit 'km' declared here]
+# The macro does not rename a unit through the quantity: renaming from a unit
+# token refuses.
+rename-km must-contain the macro does not rename 'units::km' through this token
+rename-km never-contain edits

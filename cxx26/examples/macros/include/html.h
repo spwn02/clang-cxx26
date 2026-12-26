@@ -22,10 +22,13 @@
 // The fixed markup is escaped while the macro runs and becomes adjacent string
 // literals, which the compiler concatenates into one for each run between
 // holes; the expansion appends these and the holes, in order, to a
-// std::string. Each start tag also gets an anchor, (void)html_lib::tag::<name>,
-// at the user's token, so the editor can show the tag's documentation. A hole
-// is spliced in parentheses, with the user's locations, so ordinary C++
-// completion and highlighting work inside it.
+// std::string. Each known tag name, of a start or an end tag, refers to its
+// object in html_lib::tag, and each known attribute name to its object in
+// html_lib::attr, so the editor can show their documentation (the macro does
+// not rename them through the markup). Completing a tag name inserts the end
+// tag too, when nothing of the start tag follows. A hole is spliced in
+// parentheses, with the user's locations, so ordinary C++ completion and
+// highlighting work inside it.
 
 #ifndef HTML_H
 #define HTML_H
@@ -58,8 +61,8 @@ struct attr_info {
   std::string_view tags;
 };
 
-// One documented object for each tag (the anchors of a valid expansion refer
-// to them).
+// One documented object for each tag (the tag names of an invocation refer to
+// them).
 namespace tag {
 /// The html element: the root of a document.
 inline constexpr tag_info html{"html", "The html element: the root of a document.", false};
@@ -167,35 +170,97 @@ inline constexpr std::array<tag_info, 34> tags{
     tag::em,
     tag::strong};
 
-inline constexpr std::array<attr_info, 28> attrs{{
-    {"class", "A space-separated list of classes.", ""},
-    {"id", "The unique identifier of the element.", ""},
-    {"style", "Inline CSS.", ""},
-    {"title", "Advisory text, shown as a tooltip.", ""},
-    {"lang", "The language of the content.", ""},
-    {"dir", "The text direction: ltr, rtl or auto.", ""},
-    {"hidden", "Hides the element (a boolean attribute).", ""},
-    {"tabindex", "The position of the element in the tab order.", ""},
-    {"href", "The address of the link.", "a link"},
-    {"target", "Where to open the link.", "a"},
-    {"rel", "The relationship of the link to this document.", "a link"},
-    {"src", "The address of the image.", "img"},
-    {"alt", "The text that replaces the image.", "img"},
-    {"width", "The width in pixels.", "img"},
-    {"height", "The height in pixels.", "img"},
-    {"type", "The type of the control.", "input button"},
-    {"name", "The name of the control, or of the metadata.", "input meta"},
-    {"value", "The value of the control.", "input"},
-    {"placeholder", "A hint shown in an empty control.", "input"},
-    {"disabled", "Disables the control (a boolean attribute).", "input button"},
-    {"checked", "Checks the control (a boolean attribute).", "input"},
-    {"action", "The address the form is sent to.", "form"},
-    {"method", "The HTTP method of the form: get or post.", "form"},
-    {"for", "The id of the control the label is for.", "label"},
-    {"charset", "The character encoding of the document.", "meta"},
-    {"content", "The value of the metadata.", "meta"},
-    {"colspan", "The number of columns the cell spans.", "td th"},
-    {"rowspan", "The number of rows the cell spans.", "td th"}}};
+// One documented object for each attribute (the attribute names of an
+// invocation refer to them). A name that is a C++ keyword takes a trailing
+// '_' (class_, for_).
+namespace attr {
+/// The class attribute: a space-separated list of classes.
+inline constexpr attr_info class_{"class", "A space-separated list of classes.", ""};
+/// The id attribute: the unique identifier of the element.
+inline constexpr attr_info id{"id", "The unique identifier of the element.", ""};
+/// The style attribute: inline CSS.
+inline constexpr attr_info style{"style", "Inline CSS.", ""};
+/// The title attribute: advisory text, shown as a tooltip.
+inline constexpr attr_info title{"title", "Advisory text, shown as a tooltip.", ""};
+/// The lang attribute: the language of the content.
+inline constexpr attr_info lang{"lang", "The language of the content.", ""};
+/// The dir attribute: the text direction, ltr, rtl or auto.
+inline constexpr attr_info dir{"dir", "The text direction: ltr, rtl or auto.", ""};
+/// The hidden attribute: hides the element (a boolean attribute).
+inline constexpr attr_info hidden{"hidden", "Hides the element (a boolean attribute).", ""};
+/// The tabindex attribute: the position of the element in the tab order.
+inline constexpr attr_info tabindex{"tabindex", "The position of the element in the tab order.", ""};
+/// The href attribute: the address of the link.
+inline constexpr attr_info href{"href", "The address of the link.", "a link"};
+/// The target attribute: where to open the link.
+inline constexpr attr_info target{"target", "Where to open the link.", "a"};
+/// The rel attribute: the relationship of the link to this document.
+inline constexpr attr_info rel{"rel", "The relationship of the link to this document.", "a link"};
+/// The src attribute: the address of the image.
+inline constexpr attr_info src{"src", "The address of the image.", "img"};
+/// The alt attribute: the text that replaces the image.
+inline constexpr attr_info alt{"alt", "The text that replaces the image.", "img"};
+/// The width attribute: the width in pixels.
+inline constexpr attr_info width{"width", "The width in pixels.", "img"};
+/// The height attribute: the height in pixels.
+inline constexpr attr_info height{"height", "The height in pixels.", "img"};
+/// The type attribute: the type of the control.
+inline constexpr attr_info type{"type", "The type of the control.", "input button"};
+/// The name attribute: the name of the control, or of the metadata.
+inline constexpr attr_info name{"name", "The name of the control, or of the metadata.", "input meta"};
+/// The value attribute: the value of the control.
+inline constexpr attr_info value{"value", "The value of the control.", "input"};
+/// The placeholder attribute: a hint shown in an empty control.
+inline constexpr attr_info placeholder{"placeholder", "A hint shown in an empty control.", "input"};
+/// The disabled attribute: disables the control (a boolean attribute).
+inline constexpr attr_info disabled{"disabled", "Disables the control (a boolean attribute).", "input button"};
+/// The checked attribute: checks the control (a boolean attribute).
+inline constexpr attr_info checked{"checked", "Checks the control (a boolean attribute).", "input"};
+/// The action attribute: the address the form is sent to.
+inline constexpr attr_info action{"action", "The address the form is sent to.", "form"};
+/// The method attribute: the HTTP method of the form, get or post.
+inline constexpr attr_info method{"method", "The HTTP method of the form: get or post.", "form"};
+/// The for attribute: the id of the control the label is for.
+inline constexpr attr_info for_{"for", "The id of the control the label is for.", "label"};
+/// The charset attribute: the character encoding of the document.
+inline constexpr attr_info charset{"charset", "The character encoding of the document.", "meta"};
+/// The content attribute: the value of the metadata.
+inline constexpr attr_info content{"content", "The value of the metadata.", "meta"};
+/// The colspan attribute: the number of columns the cell spans.
+inline constexpr attr_info colspan{"colspan", "The number of columns the cell spans.", "td th"};
+/// The rowspan attribute: the number of rows the cell spans.
+inline constexpr attr_info rowspan{"rowspan", "The number of rows the cell spans.", "td th"};
+} // namespace attr
+
+inline constexpr std::array<attr_info, 28> attrs{
+    attr::class_,
+    attr::id,
+    attr::style,
+    attr::title,
+    attr::lang,
+    attr::dir,
+    attr::hidden,
+    attr::tabindex,
+    attr::href,
+    attr::target,
+    attr::rel,
+    attr::src,
+    attr::alt,
+    attr::width,
+    attr::height,
+    attr::type,
+    attr::name,
+    attr::value,
+    attr::placeholder,
+    attr::disabled,
+    attr::checked,
+    attr::action,
+    attr::method,
+    attr::for_,
+    attr::charset,
+    attr::content,
+    attr::colspan,
+    attr::rowspan};
 
 // text with &, <, >, " and ' replaced by their entities, appended to out.
 // (Runs of ordinary characters are appended whole: a character at a time is
@@ -263,6 +328,24 @@ struct name_index {
 
 inline constexpr name_index<tag_info, tags.size()> tag_index{tags};
 inline constexpr name_index<attr_info, attrs.size()> attr_index{attrs};
+
+// The documented object of each entry of a table (tag::<name>, attr::<name>),
+// at the entry's index: the members of the namespace, matched by the name
+// each object holds. Found once, when the header is compiled.
+template <class Info, std::size_t N>
+consteval std::array<std::meta::info, N> objects_of(std::meta::info ns, const std::array<Info, N>& table,
+                                                    const name_index<Info, N>& index) {
+  std::array<std::meta::info, N> out{};
+  for (std::meta::info m : std::meta::members_of(ns, std::meta::access_context::unchecked()))
+    if (std::meta::is_variable(m) && std::meta::remove_cv(std::meta::type_of(m)) == ^^Info)
+      if (const Info* entry = index.find(table, std::meta::extract<Info>(m).name))
+        out[entry - table.data()] = m;
+  return out;
+}
+
+inline constexpr std::array<std::meta::info, tags.size()> tag_objects = objects_of(^^::html_lib::tag, tags, tag_index);
+inline constexpr std::array<std::meta::info, attrs.size()> attr_objects =
+    objects_of(^^::html_lib::attr, attrs, attr_index);
 
 consteval const tag_info* find_tag(std::string_view name) { return tag_index.find(tags, name); }
 
@@ -348,15 +431,13 @@ public:
   consteval bool completing() const { return cursor_ < n_; }
 
   // The expansion: the string, built by appending the fixed markup and the
-  // holes in order, after one anchor for each start tag.
+  // holes in order.
   consteval token_sequence expansion() {
     flush();
     const token out = out_;
-    const token_sequence anchors = anchors_;
     const token_sequence body = body_;
     return ^^{ do {
       ::std::string \(out);
-      \(anchors)
       \(body)
       do_return ::std::string(::std::move(\(out)));
     } };
@@ -374,7 +455,6 @@ private:
   token_sequence run_;               // string literals of the markup not yet appended
   token_sequence body_;              // the appends, in order
   token_sequence holes_;             // (void)(<hole>); for each hole, in order
-  token_sequence anchors_;           // (void)html_lib::tag::<name>; for each start tag
   bool closed_by_joined_ = false; // the start tag ended in the '>' of a '=>'
   bool failed_ = false;
 
@@ -393,6 +473,16 @@ private:
 
   consteval void role(std::size_t i, mx::__semantic_token_kind kind) { (void)mx::__role(t_[i], kind); }
   consteval void bracket(std::size_t i) { role(i, mx::__semantic_token_kind::bracket); }
+
+  // Token i names the documented object of a known tag or attribute. (Not
+  // renamed through the markup: renaming html_lib::tag::ul does not rewrite
+  // <ul>.)
+  consteval void refers_to(std::size_t i, const tag_info* info) {
+    (void)mx::__refers_to(t_[i], tag_objects[info - tags.data()]);
+  }
+  consteval void refers_to(std::size_t i, const attr_info* info) {
+    (void)mx::__refers_to(t_[i], attr_objects[info - attrs.data()]);
+  }
 
   // ------------------------------------------------------------ the tokens ----
 
@@ -548,7 +638,7 @@ private:
       return n_;
     }
     if (name_at == cursor_) {
-      offer_tags(t_[name_at]);
+      offer_tags(name_at);
       return skip_tag(name_at + 1);
     }
     if (!macro_kit::is_name(t_[name_at])) {
@@ -559,7 +649,7 @@ private:
     const tag_info* info = find_tag(name);
     if (info) {
       role(name_at, mx::__semantic_token_kind::class_);
-      anchors_ += ^^{ (void)::html_lib::tag::\(t_[name_at]); };
+      refers_to(name_at, info);
     } else {
       report_unknown_tag(name_at, name);
     }
@@ -652,18 +742,22 @@ private:
     const std::size_t after = name_end(i);
     const bool dashed = after > i + 1;
     const std::string_view first = spelling(i);
+    const attr_info* a = nullptr; // (a dashed name has no object)
     bool known;
     if (dashed) {
       known = first == "data" || first == "aria";
     } else {
-      const attr_info* a = attr_index.find(attrs, first);
+      a = attr_index.find(attrs, first);
       known = a && belongs(*a, tag_name);
     }
-    if (known)
+    if (known) {
       for (std::size_t k = i; k < after; ++k)
         role(k, mx::__semantic_token_kind::field);
-    else if (check)
+      if (a)
+        refers_to(i, a);
+    } else if (check) {
       report_unknown_attribute(i, after - 1, tag_name);
+    }
 
     if (dashed) {
       run_ += ^^{ " " };
@@ -774,8 +868,10 @@ private:
     const std::string_view name = spelling(name_at);
     const bool matches_top = !open_.empty() && open_.back().name == name;
     const tag_info* info = matches_top ? open_.back().info : find_tag(name);
-    if (info)
+    if (info) {
       role(name_at, mx::__semantic_token_kind::class_);
+      refers_to(name_at, info);
+    }
     const bool has_close = is_gt(name_at + 1);
     if (has_close)
       bracket(name_at + 1);
@@ -834,10 +930,21 @@ private:
 
   // ------------------------------------------------------------ completion ----
 
-  consteval void offer_tags(token at) const {
-    for (const tag_info& t : tags)
-      (void)mx::__complete(at, t.name, t.name, mx::__completion_kind::class_,
-                           t.is_void ? "void element" : "element", t.doc);
+  // Every tag, at the completion token at. When nothing of the start tag
+  // follows (no '>', '/' or attribute name), an element with an end tag is
+  // inserted with it, as a snippet: the cursor goes into the element ($1),
+  // then after the end tag ($0). A void element is its name alone.
+  consteval void offer_tags(std::size_t at) const {
+    const std::size_t next = at + 1;
+    const bool whole = !is_gt(next) && !is_slash(next) && !(next < n_ && macro_kit::is_name(t_[next]));
+    for (const tag_info& t : tags) {
+      const char* detail = t.is_void ? "void element" : "element";
+      if (whole && !t.is_void)
+        (void)mx::__complete(t_[at], t.name, std::string(t.name) + ">$1</" + std::string(t.name) + ">$0",
+                             mx::__completion_kind::class_, detail, t.doc, true);
+      else
+        (void)mx::__complete(t_[at], t.name, t.name, mx::__completion_kind::class_, detail, t.doc);
+    }
   }
 
   // The attributes that may be written in a start tag of tag_name.

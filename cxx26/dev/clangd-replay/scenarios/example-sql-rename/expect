@@ -1,0 +1,7 @@
+# sql!: renaming a table edits the struct and the query tokens that name it,
+# the qualifier of users.name as well as the table after FROM.
+rename-table must-contain 3 edits
+rename-table must-contain 3:25
+rename-table must-contain 4:38
+rename-table must-contain 4:54
+rename-table never-contain would not be updated

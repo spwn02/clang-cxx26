@@ -13,3 +13,5 @@ auto in_hole = html!(<p>{ na }</p>);
 auto wrapped = ID(html!(<p class="w">"x"</p>));
 auto broken_hole = html!(<ul>{ name }</ol>);
 auto good_and_bad = html!(<ul>{ name }{ zz_missing }</ol>);
+auto labelled = html!(<label for="n">"Name"</label>);
+auto retag = html!(<d class="a">"x"</d>);

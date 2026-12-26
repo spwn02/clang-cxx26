@@ -34,7 +34,10 @@
 // the query, built from sql_lib::make_select with the value of each node
 // (sql_lib::eq{...}, sql_lib::and_{...}) deduced from its operands. The type
 // of the query does not remember `*` or an alias, so to_string prints the
-// column list and no alias.
+// column list and no alias. Each table and column token, and a table name
+// written as a qualifier, also refers to its declaration, renamed through the
+// query, so that a query with an error keeps them; a type mismatch has its
+// note at the column's declaration.
 //
 // Made tokens: the type pieces (sql_lib::..., &[:member:]) are spelled in this
 // header and point there; the anchors and each literal or expression are the
@@ -696,9 +699,10 @@ private:
       (void)mx::__error(at, message, fix);
   }
 
-  consteval void note(token at, std::string message) {
+  // A note at a declaration (a column's member).
+  consteval void note(std::meta::info declaration, std::string message) {
     if (!completing())
-      (void)mx::__note(at, message);
+      (void)mx::__note(declaration, message);
   }
 
   // The last token, where an error about something missing at the end of the
@@ -861,6 +865,7 @@ private:
       table_ = t;
       table_known_ = true;
       role(table_at_, mx::__semantic_token_kind::class_);
+      (void)mx::__refers_to(t_[table_at_], t.type, true);
       const token user = t_[table_at_];
       const std::meta::info schema = schema_;
       anchors_ += ^^{ (void)sizeof([:\(schema):]::\(user)); };
@@ -899,9 +904,9 @@ private:
         selected_members_.push_back(c);
   }
 
-  // The index in columns_ of the column a reference names, with its roles and
-  // anchor, or none after the error that says why not. (Resolving is only
-  // asked when the table is known.)
+  // The index in columns_ of the column a reference names, with its roles,
+  // token references and anchor, or none after the error that says why not.
+  // (Resolving is only asked when the table is known.)
   consteval std::size_t resolve(const reference& ref) {
     if (ref.qualifier != none)
       check_qualifier(ref.qualifier);
@@ -910,6 +915,7 @@ private:
       if (columns_[c].name != name)
         continue;
       role(ref.name, mx::__semantic_token_kind::field);
+      (void)mx::__refers_to(t_[ref.name], columns_[c].member, true);
       const std::meta::info table = table_.type;
       const token user = t_[ref.name];
       anchors_ += ^^{ (void)&[:\(table):]::\(user); };
@@ -930,15 +936,18 @@ private:
     return none;
   }
 
-  // A qualifier is the alias, or the table's name when there is no alias.
+  // A qualifier is the alias, or the table's name when there is no alias (it
+  // then refers to the table, as the name after FROM does).
   consteval void check_qualifier(std::size_t q) {
     const bool aliased = alias_at_ != none;
     const std::string_view expected = aliased ? text_[alias_at_] : table_.name;
     if (text_[q] == expected) {
-      if (aliased)
+      if (aliased) {
         role(q, mx::__semantic_token_kind::variable);
-      else
+      } else {
         role(q, mx::__semantic_token_kind::class_);
+        (void)mx::__refers_to(t_[q], table_.type, true);
+      }
       return;
     }
     error(t_[q], "unknown alias '" + std::string(text_[q]) + "'",
@@ -1244,7 +1253,7 @@ private:
         const std::string display = type_name(type);
         error(t_[other.at], "cannot compare column '" + name + "' of type '" + display + "' with " +
                                 (other.kind == operand_kind::number ? "a number" : "a string literal"));
-        note(t_[column.at], "column '" + name + "' declared as '" + display + "'");
+        note(columns_[column.column].member, "column '" + name + "' declared as '" + display + "'");
       }
       return;
     }

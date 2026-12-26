@@ -1,6 +1,6 @@
-// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -Xclang -verify %s
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s --check-prefix=FIXIT --implicit-check-not=fix-it:
-// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -ferror-limit=0 -Xclang -verify %s
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s --check-prefix=FIXIT --implicit-check-not=fix-it:
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_DIAG -ferror-limit=0 -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=WHERE
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -Wmacro-located-diagnostics -DCASE_VALID -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=ROLE --implicit-check-not='remark: macro role'
 // RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Xclang -ast-dump -Xclang -ast-dump-filter=gravity %s 2>&1 | FileCheck %s --check-prefix=AST
 // RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_FAIL -Rmacro-role %s 2>&1 | FileCheck %s --check-prefix=FAILROLE --implicit-check-not='remark: macro role' --implicit-check-not='remark: macro completion'
@@ -18,7 +18,7 @@
 
 #if defined(CASE_DIAG)
 
-auto unknown = qty!(3 mtr); // expected-error {{unknown unit 'mtr'; did you mean 'm'?}}
+auto unknown = qty!(3 mtr); // expected-error {{unknown unit 'mtr'; did you mean 'm'?}} expected-note@qty.h:* {{unit 'm' declared here}}
 auto far_off = qty!(3 parsec); // expected-error {{unknown unit 'parsec'}}
 auto added = qty!(3 km + 2 s); // expected-error {{cannot add length and time}} expected-note {{'3 km' is length}} expected-note {{'2 s' is time}}
 auto subtracted = qty!(3 km - 2 s); // expected-error {{cannot subtract time from length}} expected-note {{'3 km' is length}} expected-note {{'2 s' is time}}
@@ -29,7 +29,7 @@ auto empty = qty!(); // expected-error {{expression macro 'qty' reported an erro
 // More shapes of the same errors.
 auto sum_of_three = qty!(1 m + 2 m + 3 kg); // expected-error {{cannot add length and mass}} expected-note {{'1 m + 2 m' is length}} expected-note {{'3 kg' is mass}}
 auto compound_name = qty!(1 kg*m + 2 N); // expected-error {{cannot add L M and force}} expected-note {{'1 kg*m' is L M}} expected-note {{'2 N' is force}}
-auto two_unknown = qty!(1 mtr + 2 sec); // expected-error {{unknown unit 'mtr'; did you mean 'm'?}} expected-error {{unknown unit 'sec'; did you mean 's'?}}
+auto two_unknown = qty!(1 mtr + 2 sec); // expected-error {{unknown unit 'mtr'; did you mean 'm'?}} expected-error {{unknown unit 'sec'; did you mean 's'?}} expected-note@qty.h:* {{unit 'm' declared here}} expected-note@qty.h:* {{unit 's' declared here}}
 auto dangling_op = qty!(3 m +); // expected-error {{expected a quantity after '+'}}
 auto dangling_div = qty!(3 m/); // expected-error {{expected a unit after '/'}}
 auto not_a_unit = qty!(3 4); // expected-error {{expected a unit}}
@@ -38,7 +38,7 @@ auto huge_exponent = qty!(3 m^100000); // expected-error {{exponent is out of ra
 auto overflow = qty!(1e400 m); // expected-error {{quantity is out of range}}
 auto overflow_unit = qty!(1e308 km); // expected-error {{quantity is out of range}}
 auto overflow_sum = qty!(1e308 m + 1e308 m); // expected-error {{quantity is out of range}}
-
+auto kilo = qty!(3 kmm); // expected-error {{unknown unit 'kmm'; did you mean 'km'?}} expected-note@qty.h:* {{unit 'km' declared here}}
 #elif defined(CASE_VALID)
 
 double gravity() { return qty!(9.81 m/s^2).value; }
@@ -86,14 +86,20 @@ auto after_prefix = qty!(3 k);
 // WHERE: qty.cpp:36:30: error: exponent must be an integer
 // WHERE: qty.cpp:37:31: error: exponent is out of range
 // WHERE: qty.cpp:38:22: error: quantity is out of range
+// An unknown unit with a suggestion has a note at the suggested unit's
+// declaration in namespace units, after the error.
+// WHERE: qty.cpp:41:20: error: unknown unit 'kmm'; did you mean 'km'?
+// WHERE: qty.h:79:23: note: unit 'km' declared here
 
-// The fix-its: replace the unknown unit by the near one, for each of the two.
+// The fix-its: replace the unknown unit by the near one, for each of them.
 // FIXIT: qty.cpp:21:23: error: unknown unit 'mtr'; did you mean 'm'?
 // FIXIT: fix-it:"{{.*}}qty.cpp":{21:23-21:26}:"m"
 // FIXIT: qty.cpp:32:27: error: unknown unit 'mtr'; did you mean 'm'?
 // FIXIT: fix-it:"{{.*}}qty.cpp":{32:27-32:30}:"m"
 // FIXIT: qty.cpp:32:35: error: unknown unit 'sec'; did you mean 's'?
 // FIXIT: fix-it:"{{.*}}qty.cpp":{32:35-32:38}:"s"
+// FIXIT: qty.cpp:41:20: error: unknown unit 'kmm'; did you mean 'km'?
+// FIXIT: fix-it:"{{.*}}qty.cpp":{41:20-41:23}:"km"
 
 // The number of each quantity is a number (25), each unit a type (13), each
 // operator (the '^' too) an operator_ (20).
@@ -115,17 +121,10 @@ auto after_prefix = qty!(3 k);
 // ROLE: qty.cpp:46:43: remark: macro role kind=25 modifiers=0
 // ROLE: qty.cpp:46:45: remark: macro role kind=13 modifiers=0
 
-// The expansion of qty!(9.81 m/s^2): a do expression holding one anchor per
-// unit written (a void cast of the unit's variable, at the user's token) and
-// the quantity of the computed value.
+// The expansion of qty!(9.81 m/s^2): the quantity of the computed value, and
+// nothing else (no do expression: the units are token references, REF below).
 // AST: CXXMacroInvocationExpr {{.*}}:'units::quantity<units::dim<1, 0, -2>>'
-// AST: DoExpr
-// AST: CompoundStmt
-// AST: CStyleCastExpr {{.*}}qty.cpp:44:37> 'void' <ToVoid>
-// AST: DeclRefExpr {{.*}}qty.cpp:44:37> 'const unit' lvalue Var {{.*}} 'm'
-// AST: CStyleCastExpr {{.*}}qty.cpp:44:39> 'void' <ToVoid>
-// AST: DeclRefExpr {{.*}}qty.cpp:44:39> 'const unit' lvalue Var {{.*}} 's'
-// AST: DoReturnStmt
+// AST-NOT: DoExpr
 // AST: InitListExpr {{.*}}:'units::quantity<units::dim<1, 0, -2>>'
 // AST: value: Float 9.810000e+00
 
@@ -159,3 +158,14 @@ auto after_prefix = qty!(3 k);
 // PREFIX: remark: macro completion kind=7 label=kg insert=kg detail=kilogram
 // PREFIX-NOT: unknown unit
 // PREFIX-NOT: error:
+// RUN: %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -DCASE_VALID -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=REF --implicit-check-not='remark: macro reference'
+
+// Each unit written refers to its object in namespace units; the macro does
+// not rename it through the quantity. The number and the operators have no
+// reference (checked over the whole output).
+// REF: qty.cpp:44:37:{44:37-44:38}: remark: macro reference entity='units::m' rename=0 expansion=
+// REF: qty.cpp:44:39:{44:39-44:40}: remark: macro reference entity='units::s' rename=0 expansion=
+// REF: qty.cpp:46:32:{46:32-46:34}: remark: macro reference entity='units::kg' rename=0 expansion=
+// REF: qty.cpp:46:35:{46:35-46:36}: remark: macro reference entity='units::m' rename=0 expansion=
+// REF: qty.cpp:46:37:{46:37-46:38}: remark: macro reference entity='units::s' rename=0 expansion=
+// REF: qty.cpp:46:45:{46:45-46:46}: remark: macro reference entity='units::N' rename=0 expansion=
