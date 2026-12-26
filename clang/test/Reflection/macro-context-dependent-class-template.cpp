@@ -54,3 +54,24 @@ template <class T> constexpr bool in_function_template() {
   return enclosing_is_namespace!();
 }
 static_assert(in_function_template<int>());
+
+// Ordinary constant evaluation in a template, with no macro, asks the same
+// metafunctions about a declaration of the template body whose type is not
+// dependent. Waiting for the instantiation is for the pattern of a class, not
+// for the variable: the evaluation succeeds in the template itself.
+template <auto R> constexpr bool is_variable_v = sm::is_variable(R);
+
+template <class T> bool local_static_is_variable() {
+  static int x = 0;
+  constexpr bool b = sm::extract<bool>(sm::substitute(^^is_variable_v, {sm::reflect_constant(^^x)}));
+  static_assert(b);
+  return b;
+}
+template bool local_static_is_variable<int>();
+
+template <class T> bool local_static_in_never_instantiated_template() {
+  static int y = 0;
+  constexpr bool b = sm::extract<bool>(sm::substitute(^^is_variable_v, {sm::reflect_constant(^^y)}));
+  static_assert(b);
+  return b;
+}

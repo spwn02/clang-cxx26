@@ -5319,8 +5319,20 @@ static bool isDependentReflection(const APValue &RV) {
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Type:
     return RV.getReflectedType()->isDependentType();
-  case ReflectionKind::Declaration:
-    return RV.getReflectedDecl()->isTemplated();
+  case ReflectionKind::Declaration: {
+    const Decl *D = RV.getReflectedDecl();
+    if (!D->isTemplated())
+      return false;
+    // A variable, field or function of a template is known to the evaluation
+    // as long as its type is not dependent: what the metafunctions ask of it
+    // (is_variable, type_of, name_of) does not need the instantiation, so
+    // ordinary constant evaluation in the template must keep working. The
+    // pattern of a class or an enumeration is the entity that has no
+    // specialization to ask about.
+    if (const auto *VD = dyn_cast<ValueDecl>(D))
+      return VD->getType()->isDependentType();
+    return true;
+  }
   case ReflectionKind::Value:
     return isDependentReflection(RV.getReflectedValue());
   default:
