@@ -18123,6 +18123,35 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
     getSema().popCodeSynthesisContext();
   }
 
+    // The function-contract-specifier-seq of the call operator is part of the
+    // lambda-expression, as its body is: substitute it here, in the scope of
+    // the lambda being rebuilt, as the parser did for the pattern. The
+    // specifier names the captures of the lambda and the local variables and
+    // parameters of the function that is being instantiated, which are no
+    // longer known once this substitution is over (a lambda that outlives its
+    // enclosing function template's instantiation, a generic lambda whose call
+    // operator is specialized later), and it can only capture from the
+    // lambda's own scope.
+    if (!Invalid && E->getCallOperator()->hasContracts()) {
+      ContractSpecifierDecl *OldCSD = E->getCallOperator()->getContracts();
+      SmallVector<ContractStmt *, 4> NewContracts;
+      bool ContractsInvalid = false;
+      for (ContractStmt *CS : OldCSD->contracts()) {
+        StmtResult NewStmt = getDerived().TransformContractStmt(CS);
+        if (NewStmt.isInvalid())
+          ContractsInvalid = true;
+        else
+          NewContracts.push_back(cast<ContractStmt>(NewStmt.get()));
+      }
+      NewCallOperator->setContracts(getSema().BuildContractSpecifierDecl(
+          NewContracts, NewCallOperator, OldCSD->getLocation(),
+          ContractsInvalid));
+      if (!NewCallOperator->isDependentContext())
+        getSema().CheckFunctionContracts(NewCallOperator,
+                                         /*IsDefinition=*/false,
+                                         /*IsInstantiation=*/true);
+    }
+
   // ActOnLambda* will pop the function scope for us.
   FuncScopeCleanup.disable();
 

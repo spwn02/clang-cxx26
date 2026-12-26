@@ -867,8 +867,27 @@ void Sema::InstantiateContractSpecifier(
     // and a lambda in the contract would be the outermost function scope, which
     // the capture machinery does not expect (it pairs every function and lambda
     // declaration context with a function scope).
-    Sema::FunctionScopeRAII PopFunctionScope(*this);
-    PushFunctionScope();
+    //
+    // The call operator of a lambda is the exception: its contract can name
+    // the captures of the lambda, and what captures is a lambda scope that
+    // knows them, not a plain function scope. The specialization of a generic
+    // lambda is instantiated in the lambda scope of its definition, which is
+    // still the innermost one (it was pushed by ActOnStartOfFunctionDef); one
+    // that is instantiated on its own, from the point of use of its
+    // declaration, needs a lambda scope pushed for it.
+    std::optional<Sema::LambdaScopeForCallOperatorInstantiationRAII>
+        LambdaScope;
+    std::optional<Sema::FunctionScopeRAII> PopFunctionScope;
+    if (isLambdaCallOperator(Instantiation)) {
+      auto *CurLSI =
+          dyn_cast_if_present<sema::LambdaScopeInfo>(getCurFunction());
+      if (!CurLSI || CurLSI->CallOperator != Instantiation)
+        LambdaScope.emplace(*this, Instantiation, TemplateArgs, Scope,
+                            /*ShouldAddDeclsFromParentScope=*/false);
+    } else {
+      PopFunctionScope.emplace(*this);
+      PushFunctionScope();
+    }
 
     for (auto *CS : PatternCSD->contracts()) {
       StmtResult NewStmt = SubstStmt(CS, TemplateArgs);
