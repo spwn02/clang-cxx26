@@ -2990,6 +2990,14 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
 /// template has it, the condition and the written handler, and the
 /// transformation expands it. Its pattern variables are the interface
 /// declarations of the or-patterns, which no declaration statement declares.
+///
+/// What a lambda in \p S holds is not what \p S holds: the body of a lambda is
+/// the body of a function of its own, that is analyzed as the call operator of
+/// the lambda (the call operator template of a generic lambda, at each of its
+/// instantiations, and the condition in its body is a template's, which no
+/// expansion is waiting for), and the control flow of \p S does not enter it.
+/// Only what the lambda evaluates in \p S, the initializers of its captures, is
+/// part of \p S.
 static bool hasCaseConditionToExpand(const Stmt *S) {
   if (!S)
     return false;
@@ -2997,6 +3005,8 @@ static bool hasCaseConditionToExpand(const Stmt *S) {
       Match && Match->needsCaseInstantiation() &&
       Match->getInstantiations().empty())
     return true;
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
+    return llvm::any_of(Lambda->capture_inits(), hasCaseConditionToExpand);
   return llvm::any_of(S->children(), hasCaseConditionToExpand);
 }
 
