@@ -19,6 +19,12 @@
 // for a scope in front of a nested-name-specifier (`ns::\(T)::member`), for a
 // typename-specifier (`typename ns::\(T)`), and for the global scope.
 //
+// The scope may itself be a spliced type, `\(^^ns::S)::\(^^T)`, which is looked
+// up the same way in every form of type-id and expression. In a class, the name
+// of the class is its constructor and not a type (`ns::S::\(S)`, as for the
+// direct spelling `ns::S::S`), with a warning for the direct spelling when
+// `typename` precedes it.
+//
 // An error in an expansion is reported at the invocation, with an "expanded
 // from macro" note into the body that -verify does not see.
 //
@@ -264,7 +270,20 @@ void scope_in_front_of_function_pointer(void (*p)(int)) {
 
 // `ns::B` names a template, not the specialization `B<int>`.
 void scope_in_front_of_template_specialization(ns::B<int> p) {
-  (void)cast_in_ns!(p); // expected-error {{the spliced type 'ns::B<int>' cannot follow a scope: it is not a plain type name that can be looked up in namespace 'ns'}}
+  (void)cast_in_ns!(p); // expected-error {{the spliced type 'ns::B<int>' cannot follow a scope: a class template specialization is not a plain type name that can be looked up in namespace 'ns'}}
+}
+
+// A name for the specialization, written in the scope, is a plain name.
+namespace ns {
+typedef B<int> BI;
+} // namespace ns
+
+macro scope_in_front_of_name_of_specialization() {
+  return ^^{ static_cast<ns::\(^^ns::BI)*>(nullptr) };
+}
+
+void scope_in_front_of_typedef_of_template_specialization() {
+  static_assert(std::is_same_v<decltype(scope_in_front_of_name_of_specialization!()), ns::B<int> *>);
 }
 
 void scope_in_front_of_unnamed_class(decltype(unnamed_object) p) {
@@ -338,3 +357,250 @@ void reflected_types() {
   static_assert(std::is_same_v<decltype(splice_of_reflected_type!()), ns::S *>);
   (void)splice_of_reflected_absent_type!(); // expected-error {{no type named 'G' in namespace 'ns'}}
 }
+
+// ---------------------------------------------------------------------------
+// A type as the scope in front of the spliced type: `\(^^ns::S)::\(^^T)`. It is
+// looked up in every form of type-id and expression, not only in those that
+// start with a name.
+
+namespace ns {
+struct Outer {
+  struct Mid {
+    struct Deep {
+      int d;
+    };
+  };
+};
+} // namespace ns
+
+struct Holder {
+  struct Inner {
+    int a;
+  };
+};
+
+namespace unrelated {
+struct Inner {
+  int b;
+};
+} // namespace unrelated
+
+macro type_scope_same() {
+  return ^^{ static_cast<\(^^ns::S)::\(^^ns::S::In)*>(nullptr) };
+}
+
+macro type_scope_chain() {
+  return ^^{ static_cast<\(^^ns::Outer)::\(^^ns::Outer::Mid)::\(^^ns::Outer::Mid::Deep)*>(nullptr) };
+}
+
+macro type_scope_mixed_with_names() {
+  return ^^{ static_cast<ns::Outer::\(^^ns::Outer::Mid)::Deep*>(nullptr) };
+}
+
+macro type_scope_then_name_then_type() {
+  return ^^{ static_cast<\(^^ns::Outer)::Mid::\(^^ns::Outer::Mid::Deep)*>(nullptr) };
+}
+
+macro type_scope_nested_name_specifier() {
+  return ^^{ \(^^ns::S)::\(^^ns::S::In)::in_sm };
+}
+
+macro type_scope_declaration() {
+  return ^^{ \(^^ns::S)::\(^^ns::S::In) *pointer = nullptr; };
+}
+
+macro type_scope_functional_cast() {
+  return ^^{ sizeof(\(^^ns::S)::\(^^ns::S::In){}) };
+}
+
+macro type_scope_sizeof() {
+  return ^^{ sizeof(\(^^ns::S)::\(^^ns::S::In)) };
+}
+
+macro type_scope_absent() {
+  return ^^{ static_cast<\(^^ns::S)::\(^^G)*>(nullptr) };
+}
+
+macro type_scope_int() {
+  return ^^{ static_cast<\(^^ns::S)::\(^^int)*>(nullptr) };
+}
+
+macro type_scope_other_type() {
+  return ^^{ static_cast<\(^^Holder)::\(^^unrelated::Inner)*>(nullptr) };
+}
+
+macro type_scope_specialization() {
+  return ^^{ static_cast<\(^^ns::S)::\(^^ns::B<int>)*>(nullptr) };
+}
+
+macro type_scope_absent_in_typename() {
+  return ^^{ static_cast<typename \(^^ns::S)::\(^^G)*>(nullptr) };
+}
+
+macro type_scope_absent_in_sizeof() {
+  return ^^{ sizeof(\(^^ns::S)::\(^^G)) };
+}
+
+macro type_scope_absent_in_declaration() {
+  return ^^{ \(^^ns::S)::\(^^G) *pointer = nullptr; };
+}
+
+macro type_scope_absent_in_functional_cast() {
+  return ^^{ \(^^ns::S)::\(^^G)() };
+}
+
+macro type_scope_absent_in_new() {
+  return ^^{ new \(^^ns::S)::\(^^G) };
+}
+
+macro type_scope_absent_in_chain() {
+  return ^^{ static_cast<\(^^ns::Outer)::\(^^ns::Outer::Mid)::\(^^G)*>(nullptr) };
+}
+
+macro type_scope_absent_before_nested_name() {
+  return ^^{ static_cast<\(^^ns::Outer)::\(^^G)::\(^^ns::Outer::Mid::Deep)*>(nullptr) };
+}
+
+macro type_scope_absent_after_name() {
+  return ^^{ static_cast<\(^^ns::Outer)::Mid::\(^^G)*>(nullptr) };
+}
+
+macro type_scope_absent_in_alias() {
+  return ^^{ using Alias = \(^^ns::S)::\(^^G); };
+}
+
+macro type_scope_absent_in_parameter() {
+  return ^^{ void function(\(^^ns::S)::\(^^G) parameter); };
+}
+
+macro type_scope_absent_in_catch() {
+  return ^^{ try {} catch (\(^^ns::S)::\(^^G) &) {} };
+}
+
+void type_scope_accepted() {
+  static_assert(std::is_same_v<decltype(type_scope_same!()), ns::S::In *>);
+  static_assert(std::is_same_v<decltype(type_scope_chain!()), ns::Outer::Mid::Deep *>);
+  static_assert(std::is_same_v<decltype(type_scope_mixed_with_names!()), ns::Outer::Mid::Deep *>);
+  static_assert(std::is_same_v<decltype(type_scope_then_name_then_type!()), ns::Outer::Mid::Deep *>);
+  static_assert(std::is_same_v<decltype(type_scope_nested_name_specifier!()), int>);
+  static_assert(type_scope_functional_cast!() == sizeof(ns::S::In));
+  static_assert(type_scope_sizeof!() == sizeof(ns::S::In));
+  type_scope_declaration!();
+}
+
+void type_scope_absent_type() {
+  (void)type_scope_absent!(); // expected-error {{no type named 'G' in 'ns::S'}}
+}
+
+void type_scope_int_type() {
+  (void)type_scope_int!(); // expected-error {{the spliced type 'int' cannot follow a scope: it is not a plain type name that can be looked up in 'ns::S'}}
+}
+
+void type_scope_other_type_of_the_name() {
+  (void)type_scope_other_type!(); // expected-error {{'Inner' in 'Holder' denotes the type 'Holder::Inner', not the spliced type 'unrelated::Inner'}}
+}
+
+void type_scope_specialization_type() {
+  (void)type_scope_specialization!(); // expected-error {{the spliced type 'ns::B<int>' cannot follow a scope: a class template specialization is not a plain type name that can be looked up in 'ns::S'}}
+}
+
+// The same diagnostic in every form that used to accept the scope silently or
+// to reject the declaration.
+void type_scope_absent_everywhere() {
+  (void)type_scope_absent_in_typename!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  (void)type_scope_absent_in_sizeof!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  type_scope_absent_in_declaration!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  (void)type_scope_absent_in_functional_cast!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  (void)type_scope_absent_in_new!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  (void)type_scope_absent_in_chain!(); // expected-error {{no type named 'G' in 'ns::Outer::Mid'}}
+  (void)type_scope_absent_before_nested_name!(); // expected-error {{no type named 'G' in 'ns::Outer'}}
+  (void)type_scope_absent_after_name!(); // expected-error {{no type named 'G' in 'ns::Outer::Mid'}}
+  type_scope_absent_in_alias!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  type_scope_absent_in_parameter!(); // expected-error {{no type named 'G' in 'ns::S'}}
+  type_scope_absent_in_catch!(); // expected-error {{no type named 'G' in 'ns::S'}}
+}
+
+// ---------------------------------------------------------------------------
+// The name of a class, looked up in the class, is its constructor and not a
+// type: `ns::S::S` does not name a type either.
+
+namespace ns {
+struct Derived : S {};
+} // namespace ns
+
+struct Plain {
+  int p;
+};
+
+struct DerivedOfS : ns::S {};
+
+template <class T>
+macro constructor_name_in_class(T &&value) {
+  return ^^{ static_cast<ns::S::\(type_of(value))*>(nullptr) };
+}
+
+template <class T>
+macro constructor_name_in_plain_class(T &&value) {
+  return ^^{ static_cast<Plain::\(type_of(value))*>(nullptr) };
+}
+
+template <class T>
+macro constructor_name_in_derived_class(T &&value) {
+  return ^^{ static_cast<DerivedOfS::\(type_of(value))*>(nullptr) };
+}
+
+template <class T>
+macro constructor_name_of_base_in_derived_class(T &&value) {
+  return ^^{ static_cast<ns::Derived::\(type_of(value))*>(nullptr) };
+}
+
+template <class T>
+macro constructor_name_after_typename(T &&value) {
+  return ^^{ static_cast<typename ns::S::\(type_of(value))*>(nullptr) };
+}
+
+void constructor_name_of_the_class(ns::S p) {
+  (void)constructor_name_in_class!(p); // expected-error {{qualified reference to 'S' is a constructor name rather than a type in this context}}
+}
+
+void constructor_name_of_plain_class(Plain p) {
+  (void)constructor_name_in_plain_class!(p); // expected-error {{qualified reference to 'Plain' is a constructor name rather than a type in this context}}
+}
+
+void constructor_name_of_derived_class(DerivedOfS p) {
+  (void)constructor_name_in_derived_class!(p); // expected-error {{qualified reference to 'DerivedOfS' is a constructor name rather than a type in this context}}
+}
+
+// The injected-class-name of the base is a type in the derived class.
+void name_of_the_base_class(ns::S p) {
+  static_assert(std::is_same_v<decltype(constructor_name_of_base_in_derived_class!(p)), ns::S *>);
+  static_assert(std::is_same_v<decltype(constructor_name_in_derived_class!(p)), ns::S *>);
+}
+
+// As for `typename ns::S::S`, only a warning.
+void constructor_name_after_typename_keyword(ns::S p) {
+  (void)constructor_name_after_typename!(p); // expected-warning {{ISO C++ specifies that qualified reference to 'S' is a constructor name rather than a type in this context, despite preceding 'typename' keyword}}
+}
+
+// ---------------------------------------------------------------------------
+// A scope that depends on a template parameter: a macro that names the
+// parameter of the template it is invoked in expands when that template is
+// defined, with the type already fixed, so the scope cannot be looked up at an
+// instantiation and the combination is diagnosed.
+
+template <class T>
+macro dependent_scope(T &&value) {
+  return ^^{ static_cast<typename U::\(type_of(value))*>(nullptr) };
+}
+
+template <class U>
+void dependent_scope_in_function_template(ns::S p) {
+  (void)dependent_scope!(p); // expected-error {{the spliced type 'ns::S' cannot follow a scope that depends on a template parameter}}
+}
+
+template <class U>
+struct DependentScopeInClassTemplate {
+  void member(ns::S p) {
+    (void)dependent_scope!(p); // expected-error {{the spliced type 'ns::S' cannot follow a scope that depends on a template parameter}}
+  }
+};

@@ -3769,9 +3769,24 @@ public:
   /// the same type. A scope that does not hold up is diagnosed; the parser
   /// goes on with the type alone either way.
   ///
+  /// The type must not name the constructor of the class that is the scope
+  /// ([class.qual]p2), as `ns::S::S` does not name a type; with a preceding
+  /// \p AfterTypename that is only a warning, as it is for `typename ns::S::S`.
+  ///
   /// \returns true if the scope was diagnosed.
   bool DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
-                                      SourceLocation TypeNameLoc);
+                                      SourceLocation TypeNameLoc,
+                                      bool AfterTypename = false);
+
+  /// The same for a scope written in front of an annotated template name (a
+  /// template designated by a reflection interpolated into an injected token
+  /// sequence: `ns::\(T)<int>`): the template must be named by a plain
+  /// identifier that names, in the scope, the same template.
+  ///
+  /// \returns true if the scope was diagnosed.
+  bool DiagnoseScopeBeforeSplicedTemplate(CXXScopeSpec &SS,
+                                          TemplateName Template,
+                                          SourceLocation TemplateNameLoc);
 
   /// IsInvalidUnlessNestedName - This method is used for error recovery
   /// purposes to determine whether the specified identifier is only valid as

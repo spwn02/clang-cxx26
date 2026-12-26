@@ -14422,4 +14422,17 @@ def err_spliced_type_scope_other_type : Error<
 def err_spliced_type_scope_dependent : Error<
   "the spliced type %0 cannot follow a scope that depends on a template "
   "parameter">;
+def err_spliced_type_scope_specialization : Error<
+  "the spliced type %0 cannot follow a scope: a class template specialization "
+  "is not a plain type name that can be looked up in %1">;
+// The same for a template that a macro splices in, as in `ns::\(^^ns::B)<int>`;
+// a name that is not found uses err_no_member_template.
+def err_spliced_template_scope_not_a_name : Error<
+  "the spliced template %0 cannot follow a scope: it is not a plain template "
+  "name that can be looked up in %1">;
+def err_spliced_template_scope_other_template : Error<
+  "%0 in %1 denotes the template %2, not the spliced template %3">;
+def err_spliced_template_scope_dependent : Error<
+  "the spliced template %0 cannot follow a scope that depends on a template "
+  "parameter">;
 } // end of sema component.

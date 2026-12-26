@@ -1391,17 +1391,15 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
     // An already-annotated type followed by '::' -- e.g. a type reflection
     // interpolated into an injected token sequence -- begins a qualified-id.
     if (getLangOpts().CPlusPlus && NextToken().is(tok::coloncolon)) {
-      TypeResult T = getTypeAnnotation(Tok);
-      SourceLocation TypeNameLoc = Tok.getLocation();
-      ConsumeAnnotationToken();
-
+      // The scope specifier is parsed as any other one, for a spliced type
+      // that follows it is looked up in it.
       CXXScopeSpec SS;
-      if (T.isInvalid() ||
-          Actions.ActOnCXXNestedNameSpecifierTypeAnnotation(
-              SS, T.get(), TypeNameLoc, Tok.getLocation()))
+      if (ParseOptionalCXXScopeSpecifier(
+              SS, /*ObjectType=*/nullptr, /*ObjectHasErrors=*/false,
+              /*EnteringContext=*/false))
         return ExprError();
-      ConsumeToken();
-      AnnotateScopeToken(SS, /*IsNewAnnotation=*/true);
+      if (SS.isNotEmpty())
+        AnnotateScopeToken(SS, /*IsNewAnnotation=*/true);
 
       return ParseCastExpression(ParseKind, isAddressOfOperand, NotCastExpr,
                                  CorrectionBehavior, isVectorLiteral,

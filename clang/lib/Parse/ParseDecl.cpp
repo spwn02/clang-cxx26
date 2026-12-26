@@ -3913,20 +3913,17 @@ void Parser::ParseDeclarationSpecifiers(
         if (DS.hasTypeSpecifier())
           goto DoneWithDeclSpec;
 
-        TypeResult T = getTypeAnnotation(Tok);
-        SourceLocation TypeNameLoc = Tok.getLocation();
-        ConsumeAnnotationToken();
-
+        // The scope specifier is parsed as any other one, for a spliced type
+        // that follows it is looked up in it.
         CXXScopeSpec SS;
-        if (T.isInvalid() ||
-            Actions.ActOnCXXNestedNameSpecifierTypeAnnotation(
-                SS, T.get(), TypeNameLoc, Tok.getLocation())) {
-          ConsumeToken();
+        if (ParseOptionalCXXScopeSpecifier(
+                SS, /*ObjectType=*/nullptr, /*ObjectHasErrors=*/false,
+                /*EnteringContext=*/false)) {
           DS.SetTypeSpecError();
           goto DoneWithDeclSpec;
         }
-        ConsumeToken();
-        AnnotateScopeToken(SS, /*IsNewAnnotation=*/true);
+        if (SS.isNotEmpty())
+          AnnotateScopeToken(SS, /*IsNewAnnotation=*/true);
         continue;
       }
 

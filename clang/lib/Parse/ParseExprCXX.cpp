@@ -370,6 +370,11 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
     }
   }
 
+  // Whether the scope in front of the template-id that comes next has been
+  // diagnosed (see below): names are not looked up in a template that is not
+  // the one written.
+  bool SplicedTemplateScopeDiagnosed = false;
+
   // Preferred type might change when parsing qualifiers, we need the original.
   auto SavedType = PreferredType;
   while (true) {
@@ -417,7 +422,7 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
           T = Actions.GetTypeFromParser(Annotation.get(), &TSI);
         if (!T.isNull() && !TSI) {
           bool Diagnosed = Actions.DiagnoseScopeBeforeSplicedType(
-              SS, T, Tok.getLocation());
+              SS, T, Tok.getLocation(), IsTypename);
           Tok.setLocation(SS.getBeginLoc());
           PP.AnnotateCachedTokens(Tok);
           SS.clear();
@@ -431,6 +436,23 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
           HasScopeSpecifier = true;
           continue;
         }
+      }
+
+      // The same for a scope written in front of a template that an
+      // interpolated reflection designates, as in `ns::\(T)<int>`: the name of
+      // the template is looked up in the scope, which is then replaced by the
+      // template name alone.
+      if (Tok.is(tok::annot_template_name) && SS.isNotEmpty()) {
+        TemplateName Template =
+            TemplateName::getFromVoidPointer(Tok.getAnnotationValue());
+        SplicedTemplateScopeDiagnosed =
+            Actions.DiagnoseScopeBeforeSplicedTemplate(SS, Template,
+                                                       Tok.getLocation());
+        Tok.setLocation(SS.getBeginLoc());
+        PP.AnnotateCachedTokens(Tok);
+        SS.clear();
+        HasScopeSpecifier = false;
+        continue;
       }
     }
 
@@ -538,7 +560,9 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
       ASTTemplateArgsPtr TemplateArgsPtr(TemplateId->getTemplateArgs(),
                                          TemplateId->NumArgs);
 
-      if (TemplateId->isInvalid() ||
+      bool ScopeDiagnosed = SplicedTemplateScopeDiagnosed;
+      SplicedTemplateScopeDiagnosed = false;
+      if (ScopeDiagnosed || TemplateId->isInvalid() ||
           Actions.ActOnCXXNestedNameSpecifier(getCurScope(),
                                               SS,
                                               TemplateId->TemplateKWLoc,

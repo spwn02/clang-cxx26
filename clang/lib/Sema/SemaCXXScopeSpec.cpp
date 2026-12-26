@@ -979,8 +979,12 @@ bool Sema::ActOnCXXNestedNameSpecifierTypeAnnotation(
 
 /// The identifier by which a spliced type is looked up in a scope, or null if
 /// the type is not named by a plain identifier: a builtin, a pointer, a
-/// function type, a template specialization, an unnamed class.
-static const IdentifierInfo *getSplicedTypeLookupName(QualType T) {
+/// function type, a template specialization, an unnamed class. \p
+/// IsSpecialization is set if that is because the type is a class template
+/// specialization.
+static const IdentifierInfo *getSplicedTypeLookupName(QualType T,
+                                                      bool &IsSpecialization) {
+  IsSpecialization = false;
   const Type *Ty = T.getTypePtr();
   // The substitution of a template argument is not part of the name the type
   // has where it is written.
@@ -990,8 +994,10 @@ static const IdentifierInfo *getSplicedTypeLookupName(QualType T) {
   if (const auto *TT = dyn_cast<TagType>(Ty)) {
     const TagDecl *D = TT->getDecl();
     // `ns::B` names a template, not the specialization `B<int>`.
-    if (isa<ClassTemplateSpecializationDecl>(D))
+    if (isa<ClassTemplateSpecializationDecl>(D)) {
+      IsSpecialization = true;
       return nullptr;
+    }
     if (const IdentifierInfo *II = D->getIdentifier())
       return II;
     if (const TypedefNameDecl *TND = D->getTypedefNameForAnonDecl())
@@ -1006,7 +1012,8 @@ static const IdentifierInfo *getSplicedTypeLookupName(QualType T) {
 }
 
 bool Sema::DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
-                                          SourceLocation TypeNameLoc) {
+                                          SourceLocation TypeNameLoc,
+                                          bool AfterTypename) {
   // A scope that is not valid has been diagnosed.
   if (SS.isInvalid() || SS.isEmpty() || Type.isNull())
     return false;
@@ -1023,9 +1030,13 @@ bool Sema::DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
   }
 
   QualType Unqualified = Type.getUnqualifiedType();
-  const IdentifierInfo *II = getSplicedTypeLookupName(Unqualified);
+  bool IsSpecialization;
+  const IdentifierInfo *II =
+      getSplicedTypeLookupName(Unqualified, IsSpecialization);
   if (!II) {
-    Diag(TypeNameLoc, diag::err_spliced_type_scope_not_a_name)
+    Diag(TypeNameLoc, IsSpecialization
+                          ? diag::err_spliced_type_scope_specialization
+                          : diag::err_spliced_type_scope_not_a_name)
         << Type << DC << SS.getRange();
     return true;
   }
@@ -1045,8 +1056,23 @@ bool Sema::DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
     if (!TD)
       continue;
     QualType FoundType = Context.getTypeDeclType(TD);
-    if (Context.hasSameUnqualifiedType(FoundType, Unqualified))
+    if (Context.hasSameUnqualifiedType(FoundType, Unqualified)) {
+      // [class.qual]p2: the name of a class, looked up in the class, is its
+      // constructor and not its injected-class-name when a type is wanted, as
+      // in `ns::S::S`.
+      auto *RD = dyn_cast<CXXRecordDecl>(TD);
+      auto *ScopeRD = dyn_cast<CXXRecordDecl>(DC);
+      if (RD && ScopeRD && RD->isInjectedClassName() &&
+          declaresSameEntity(ScopeRD, cast<Decl>(RD->getParent()))) {
+        Diag(TypeNameLoc,
+             AfterTypename
+                 ? diag::ext_out_of_line_qualified_id_type_names_constructor
+                 : diag::err_out_of_line_qualified_id_type_names_constructor)
+            << II << /*Type=*/1 << /*'typename'=*/0 << SS.getRange();
+        return !AfterTypename;
+      }
       return false;
+    }
     if (OtherType.isNull())
       OtherType = FoundType;
   }
@@ -1057,6 +1083,58 @@ bool Sema::DiagnoseScopeBeforeSplicedType(CXXScopeSpec &SS, QualType Type,
   else
     Diag(TypeNameLoc, diag::err_spliced_type_scope_other_type)
         << II << DC << OtherType << Type << SS.getRange();
+  return true;
+}
+
+bool Sema::DiagnoseScopeBeforeSplicedTemplate(CXXScopeSpec &SS,
+                                              TemplateName Template,
+                                              SourceLocation TemplateNameLoc) {
+  // A scope that is not valid has been diagnosed.
+  if (SS.isInvalid() || SS.isEmpty() || Template.isNull())
+    return false;
+
+  DeclContext *DC = computeDeclContext(SS, /*EnteringContext=*/false);
+  if (!DC) {
+    if (!isDependentScopeSpecifier(SS))
+      return false;
+    Diag(TemplateNameLoc, diag::err_spliced_template_scope_dependent)
+        << Template << SS.getRange();
+    return true;
+  }
+
+  TemplateDecl *TD = Template.getAsTemplateDecl();
+  const IdentifierInfo *II = TD ? TD->getIdentifier() : nullptr;
+  if (!II) {
+    Diag(TemplateNameLoc, diag::err_spliced_template_scope_not_a_name)
+        << Template << DC << SS.getRange();
+    return true;
+  }
+
+  if (!DC->isDependentContext() && RequireCompleteDeclContext(SS, DC))
+    return true;
+
+  // As for a type, the name is only looked up.
+  LookupResult Found(*this, II, TemplateNameLoc, LookupOrdinaryName);
+  Found.suppressDiagnostics();
+  LookupQualifiedName(Found, DC);
+  TemplateDecl *OtherTemplate = nullptr;
+  for (NamedDecl *D : Found) {
+    auto *FoundTD = dyn_cast<TemplateDecl>(D->getUnderlyingDecl());
+    if (!FoundTD)
+      continue;
+    if (declaresSameEntity(FoundTD, TD))
+      return false;
+    if (!OtherTemplate)
+      OtherTemplate = FoundTD;
+  }
+
+  if (!OtherTemplate)
+    Diag(TemplateNameLoc, diag::err_no_member_template)
+        << II << DC << SS.getRange();
+  else
+    Diag(TemplateNameLoc, diag::err_spliced_template_scope_other_template)
+        << II << DC << TemplateName(OtherTemplate) << Template
+        << SS.getRange();
   return true;
 }
 
