@@ -100,8 +100,13 @@ static bool consumesOperand(const Stmt *Parent, const Expr *Operand) {
   // discarded (`#pragma omp critical` followed by `v.empty();`).
   if (const auto *OMP = dyn_cast<OMPExecutableDirective>(Parent))
     return !OMP->hasAssociatedStmt() || OMP->getAssociatedStmt() != Operand;
-  if (const auto *ACC = dyn_cast<OpenACCConstructStmt>(Parent))
-    return !llvm::is_contained(ACC->children(), Operand);
+  // The associated statement of an OpenACC construct is its only child; a
+  // clause is not a child, so the operand of one is not in the list. The
+  // children are asked of the statement: OpenACCConstructStmt::children() is not
+  // virtual and is empty, and dyn_cast to the class that has the statement is
+  // always null (its classof says no).
+  if (isa<OpenACCConstructStmt>(Parent))
+    return !llvm::is_contained(Parent->children(), Operand);
 
   return false;
 }

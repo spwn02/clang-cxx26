@@ -37,3 +37,16 @@ void discarded() {
   vec.empty();
   // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: ignoring the result of 'empty()' [bugprone-standalone-empty]
 }
+
+// The statement a construct applies to is not an operand when it is the
+// expression statement itself, without braces.
+void discarded_without_braces() {
+  std::vector<int> vec;
+  int n = 0;
+#pragma acc serial
+  vec.empty();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: ignoring the result of 'empty()' [bugprone-standalone-empty]
+#pragma acc data copy(n) if (vec.empty())
+  vec.empty();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: ignoring the result of 'empty()' [bugprone-standalone-empty]
+}
