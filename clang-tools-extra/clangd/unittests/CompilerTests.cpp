@@ -108,6 +108,19 @@ TEST(BuildCompilerInvocation, DropsPlugins) {
   EXPECT_TRUE(Opts.ActionName.empty());
 }
 
+TEST(BuildCompilerInvocation, DropsDiagnosticsFiles) {
+  MockFS FS;
+  IgnoreDiagnostics Diags;
+  TestTU TU;
+
+  TU.ExtraArgs = {"--serialize-diagnostics", "file.dia", "-Xclang",
+                  "-diagnostic-log-file",    "-Xclang",  "file.log"};
+  auto Opts =
+      buildCompilerInvocation(TU.inputs(FS), Diags)->getDiagnosticOpts();
+  EXPECT_THAT(Opts.DiagnosticSerializationFile, IsEmpty());
+  EXPECT_THAT(Opts.DiagnosticLogFile, IsEmpty());
+}
+
 TEST(BuildCompilerInvocation, EmptyArgs) {
   MockFS FS;
   IgnoreDiagnostics Diags;

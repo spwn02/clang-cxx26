@@ -58,6 +58,12 @@ void disableUnsupportedOptions(CompilerInvocation &CI) {
   CI.getDiagnosticOpts().VerifyDiagnostics = false;
   CI.getDiagnosticOpts().ShowColors = false;
 
+  // Nor the files of diagnostics: they are outputs of the build. (A serialized
+  // diagnostics file that is written for the preamble and for the main file at
+  // the same time leads to an assertion failure, too.)
+  CI.getDiagnosticOpts().DiagnosticSerializationFile.clear();
+  CI.getDiagnosticOpts().DiagnosticLogFile.clear();
+
   // Disable any dependency outputting, we don't want to generate files or write
   // to stdout/stderr.
   CI.getDependencyOutputOpts().ShowIncludesDest = ShowIncludesDestination::None;
