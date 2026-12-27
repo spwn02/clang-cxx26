@@ -38,6 +38,13 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace clang::clangd {
 namespace {
@@ -1602,6 +1609,159 @@ void func() {
   EXPECT_EQ(Result.signatures[0].label, "printA(int a) -> void");
   EXPECT_EQ(Result.signatures[0].parameters[0].labelString, "int a");
 }
+
+#if defined(__linux__)
+// What clangd has in the temporary directory for the module files it builds.
+class ModuleFilesDirectoryTests : public PrerequisiteModulesTests {
+protected:
+  void SetUp() override {
+    PrerequisiteModulesTests::SetUp();
+    if (const char *Old = ::getenv("TMPDIR"))
+      OldTemporary = Old;
+    std::string Temporary = (TestDir + "/tmp").str();
+    ::setenv("TMPDIR", Temporary.c_str(), /*overwrite=*/1);
+    Root = Temporary + "/clangd/module_files";
+    ASSERT_FALSE(llvm::sys::fs::create_directories(Root));
+  }
+
+  void TearDown() override {
+    if (OldTemporary)
+      ::setenv("TMPDIR", OldTemporary->c_str(), /*overwrite=*/1);
+    else
+      ::unsetenv("TMPDIR");
+    PrerequisiteModulesTests::TearDown();
+  }
+
+  void addToRoot(llvm::StringRef Path, llvm::StringRef Contents = "") {
+    std::string File = Root + "/" + Path.str();
+    ASSERT_FALSE(
+        llvm::sys::fs::create_directories(llvm::sys::path::parent_path(File)));
+    std::error_code EC;
+    llvm::raw_fd_ostream(File, EC) << Contents;
+    ASSERT_FALSE(EC);
+  }
+
+  bool isInRoot(llvm::StringRef Path) {
+    return llvm::sys::fs::exists(Root + "/" + Path);
+  }
+
+  // The entries of the directory, or all that is below it.
+  std::vector<std::string> entries(llvm::StringRef Extension = "") {
+    std::vector<std::string> Result;
+    std::error_code EC;
+    for (llvm::sys::fs::recursive_directory_iterator It(Root, EC), End;
+         !EC && It != End; It.increment(EC))
+      if (llvm::StringRef(It->path()).ends_with(Extension))
+        Result.push_back(It->path());
+    return Result;
+  }
+
+  // Another process, that has locked a file until it is killed.
+  pid_t lockInAnotherProcess(llvm::StringRef Path) {
+    std::string File = Root + "/" + Path.str();
+    int Ready[2];
+    if (::pipe(Ready))
+      return -1;
+    pid_t Child = ::fork();
+    if (Child == 0) {
+      struct flock Lock = {};
+      Lock.l_type = F_WRLCK;
+      Lock.l_whence = SEEK_SET;
+      int FD = ::open(File.c_str(), O_RDWR);
+      if (FD < 0 || ::fcntl(FD, F_SETLK, &Lock) ||
+          ::write(Ready[1], "x", 1) != 1)
+        ::_exit(1);
+      while (true)
+        ::pause();
+    }
+    ::close(Ready[1]);
+    char Byte;
+    bool Locked = ::read(Ready[0], &Byte, 1) == 1;
+    ::close(Ready[0]);
+    return Locked ? Child : -1;
+  }
+
+  std::string Root;
+  std::optional<std::string> OldTemporary;
+};
+
+TEST_F(ModuleFilesDirectoryTests, NothingIsLeft) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("M.cppm", "export module M;\n");
+  CDB.addFile("N.cppm", "export module N;\nimport M;\n");
+  CDB.addFile("Bad.cppm", "export module Bad;\nint Error = ;\n");
+  CDB.addFile("Use.cpp", "import N;\n");
+  CDB.addFile("UseBad.cpp", "import Bad;\n");
+  {
+    ModulesBuilder Builder(CDB);
+    // The module that does not compile has no file and no directory.
+    auto Bad =
+        Builder.buildPrerequisiteModulesFor(getFullPath("UseBad.cpp"), FS);
+    EXPECT_THAT(entries(), testing::SizeIs(2)) << "a directory and its lock";
+    {
+      auto Info =
+          Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+      EXPECT_THAT(entries(".pcm"), testing::SizeIs(2));
+      EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+
+      // Another builder of this process does not take the files for abandoned.
+      ModulesBuilder Other(CDB);
+      auto OtherInfo =
+          Other.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+      EXPECT_THAT(entries(".pcm"), testing::SizeIs(4));
+      EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+    }
+    // The directory of a module file goes with the file.
+    EXPECT_THAT(entries(), testing::SizeIs(2)) << "a directory and its lock";
+  }
+  EXPECT_THAT(entries(), testing::IsEmpty());
+}
+
+TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("M.cppm", "export module M;\n");
+  CDB.addFile("Use.cpp", "import M;\n");
+
+  // The process has ended.
+  addToRoot("ended.lock");
+  addToRoot("ended/M.cppm123-01/M.pcm", "content");
+  addToRoot("ended-without-directory.lock");
+  // The process is running.
+  addToRoot("running.lock");
+  addToRoot("running/M.cppm123-01/M.pcm", "content");
+  pid_t Running = lockInAnotherProcess("running.lock");
+  ASSERT_GT(Running, 0);
+  // Nothing tells whether the process is running.
+  addToRoot("without-lock/M.pcm", "content");
+  // Not a directory that clangd has created.
+  addToRoot("../precious/file", "content");
+  addToRoot("link.lock");
+  ASSERT_FALSE(
+      llvm::sys::fs::create_link(Root + "/../precious", Root + "/link"));
+
+  {
+    ModulesBuilder Builder(CDB);
+    auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+    EXPECT_FALSE(isInRoot("ended"));
+    EXPECT_FALSE(isInRoot("ended.lock"));
+    EXPECT_FALSE(isInRoot("ended-without-directory.lock"));
+    EXPECT_TRUE(isInRoot("running/M.cppm123-01/M.pcm"));
+    EXPECT_TRUE(isInRoot("running.lock"));
+    EXPECT_TRUE(isInRoot("without-lock/M.pcm"));
+    EXPECT_TRUE(isInRoot("../precious/file"));
+  }
+
+  // The system unlocks the file of a process that is killed.
+  ::kill(Running, SIGKILL);
+  int Status;
+  ASSERT_EQ(Running, ::waitpid(Running, &Status, 0));
+  ModulesBuilder Builder(CDB);
+  auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  EXPECT_FALSE(isInRoot("running"));
+  EXPECT_FALSE(isInRoot("running.lock"));
+  EXPECT_THAT(entries(".pcm"), testing::SizeIs(2)) << "M and without-lock";
+}
+#endif
 
 TEST_F(PrerequisiteModulesTests, ReusablePrerequisiteModulesTest) {
   MockDirectoryCompilationDatabase CDB(TestDir, FS);

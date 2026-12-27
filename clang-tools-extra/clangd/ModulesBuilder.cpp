@@ -6,9 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "ModulesActivity.h"
 #include "ModulesBuilder.h"
 #include "Compiler.h"
+#include "ModulesActivity.h"
 #include "support/Logger.h"
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/FrontendActions.h"
@@ -19,6 +19,8 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/xxhash.h"
 
 #include <mutex>
@@ -36,45 +38,169 @@ llvm::cl::opt<bool> DebugModulesBuilder(
                    "Remember to remove them later after debugging."),
     llvm::cl::init(false));
 
-// Create a path to store module files. Generally it should be:
-//
-//   {TEMP_DIRS}/clangd/module_files/{hashed-file-name}-%%-%%-%%-%%-%%-%%/.
-//
-// {TEMP_DIRS} is the temporary directory for the system, e.g., "/var/tmp"
-// or "C:/TEMP".
-//
-// '%%' means random value to make the generated path unique.
-//
-// \param MainFile is used to get the root of the project from global
-// compilation database.
-//
-// TODO: Move these module fils out of the temporary directory if the module
-// files are persistent.
-llvm::SmallString<256> getUniqueModuleFilesPath(PathRef MainFile) {
-  llvm::SmallString<128> HashedPrefix = llvm::sys::path::filename(MainFile);
-  // There might be multiple files with the same name in a project. So appending
-  // the hash value of the full path to make sure they won't conflict.
-  HashedPrefix += std::to_string(llvm::hash_value(MainFile));
+/// The directory that holds the module files which this process builds:
+///
+///   {TEMP_DIRS}/clangd/module_files/{unique name}/
+///
+/// {TEMP_DIRS} is the temporary directory for the system, e.g., "/var/tmp"
+/// or "C:/TEMP". The directory exists as long as a module file or a modules
+/// builder uses it.
+///
+/// A process that crashes or is killed cannot remove its directory, and module
+/// files are large. So there is a file "{unique name}.lock" next to the
+/// directory, which the process keeps locked: the system unlocks it when the
+/// process ends, whatever ends it. The next process that builds module files
+/// removes the directories whose lock files it can lock.
+///
+/// TODO: Move these module files out of the temporary directory if the module
+/// files are persistent.
+class ModuleFilesDirectory {
+  struct CtorTag {};
 
-  llvm::SmallString<256> ResultPattern;
+public:
+  /// The directory of this process; it is created if there is none.
+  static std::shared_ptr<ModuleFilesDirectory> get() {
+    static std::mutex Mutex;
+    static std::weak_ptr<ModuleFilesDirectory> Current;
+    std::lock_guard<std::mutex> Lock(Mutex);
+    std::shared_ptr<ModuleFilesDirectory> Result = Current.lock();
+    if (!Result) {
+      Result = std::make_shared<ModuleFilesDirectory>(CtorTag{});
+      Current = Result;
+    }
+    return Result;
+  }
 
-  llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true,
-                                         ResultPattern);
+  explicit ModuleFilesDirectory(CtorTag) {
+    llvm::SmallString<256> Root;
+    llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true, Root);
+    llvm::sys::path::append(Root, "clangd", "module_files");
+    llvm::sys::fs::create_directories(Root);
 
-  llvm::sys::path::append(ResultPattern, "clangd");
-  llvm::sys::path::append(ResultPattern, "module_files");
+    // What is kept for debugging has no lock file, and is never removed.
+    if (!DebugModulesBuilder && createLocked(Root))
+      removeAbandoned(Root);
+    else
+      createUnlocked(Root);
+  }
 
-  llvm::sys::path::append(ResultPattern, HashedPrefix);
+  ~ModuleFilesDirectory() {
+    if (!DebugModulesBuilder)
+      llvm::sys::fs::remove_directories(Path);
+    if (LockFD) {
+      llvm::sys::fs::remove(llvm::Twine(Path) + LockExtension);
+      llvm::sys::Process::SafelyCloseFileDescriptor(*LockFD);
+    }
+  }
 
-  ResultPattern.append("-%%-%%-%%-%%-%%-%%");
+  ModuleFilesDirectory(const ModuleFilesDirectory &) = delete;
+  ModuleFilesDirectory &operator=(const ModuleFilesDirectory &) = delete;
 
-  llvm::SmallString<256> Result;
-  llvm::sys::fs::createUniquePath(ResultPattern, Result,
-                                  /*MakeAbsolute=*/false);
+  /// Creates a directory for the module file of \p ModuleUnit, with the path
+  ///
+  ///   {this directory}/{file name}{hash of the path}-%%-%%-%%-%%-%%-%%/
+  ///
+  /// where '%%' means random value: the module file is built again when the
+  /// module unit changes, while the old one may be in use.
+  llvm::SmallString<256> createSubdirectory(PathRef ModuleUnit) const {
+    llvm::SmallString<256> Pattern(Path);
+    // There might be multiple files with the same name in a project. So
+    // appending the hash value of the full path to make sure they won't
+    // conflict.
+    llvm::sys::path::append(Pattern,
+                            llvm::sys::path::filename(ModuleUnit) +
+                                std::to_string(llvm::hash_value(ModuleUnit)) +
+                                "-%%-%%-%%-%%-%%-%%");
+    llvm::SmallString<256> Result;
+    llvm::sys::fs::createUniquePath(Pattern, Result, /*MakeAbsolute=*/false);
+    llvm::sys::fs::create_directories(Result);
+    return Result;
+  }
 
-  llvm::sys::fs::create_directories(Result);
-  return Result;
-}
+private:
+  static constexpr llvm::StringLiteral LockExtension = ".lock";
+
+  void createUnlocked(PathRef Root) {
+    llvm::SmallString<256> Result;
+    llvm::sys::fs::createUniquePath(Root + "/%%-%%-%%-%%-%%-%%", Result,
+                                    /*MakeAbsolute=*/false);
+    Path = Result.str().str();
+    llvm::sys::fs::create_directories(Path);
+  }
+
+  bool createLocked(PathRef Root) {
+    // The file gets the name that others look for when it is locked already.
+    llvm::SmallString<256> NewFile;
+    int FD;
+    if (llvm::sys::fs::createUniqueFile(Root + "/%%-%%-%%-%%-%%-%%.new", FD,
+                                        NewFile))
+      return false;
+    llvm::SmallString<256> Directory = NewFile;
+    llvm::sys::path::replace_extension(Directory, "");
+    // (Not every file system has locks.)
+    if (llvm::sys::fs::tryLockFile(FD) ||
+        llvm::sys::fs::rename(NewFile, Directory + LockExtension)) {
+      llvm::sys::fs::remove(NewFile);
+      llvm::sys::Process::SafelyCloseFileDescriptor(FD);
+      return false;
+    }
+    LockFD = FD;
+    Path = Directory.str().str();
+    llvm::sys::fs::create_directories(Path);
+    return true;
+  }
+
+  /// Removes the directories in \p Root of processes that have ended.
+  void removeAbandoned(PathRef Root) const {
+    llvm::sys::fs::file_status Own, RootStatus;
+    if (llvm::sys::fs::status(Path, Own) ||
+        llvm::sys::fs::status(Root, RootStatus) ||
+        // The temporary directory is shared by the users of the system: what
+        // is in a directory of another user can change at any time.
+        RootStatus.getUser() != Own.getUser())
+      return;
+
+    std::error_code EC;
+    for (llvm::sys::fs::directory_iterator It(Root, EC, /*follow=*/false), End;
+         !EC && It != End; It.increment(EC)) {
+      PathRef LockFile = It->path();
+      if (!LockFile.ends_with(LockExtension))
+        continue;
+      PathRef Directory = LockFile.drop_back(LockExtension.size());
+      // A lock file of this process must not even be opened: on POSIX, closing
+      // it would unlock it.
+      if (Directory == Path)
+        continue;
+
+      int FD;
+      if (llvm::sys::fs::openFile(LockFile, FD, llvm::sys::fs::CD_OpenExisting,
+                                  llvm::sys::fs::FA_Read |
+                                      llvm::sys::fs::FA_Write,
+                                  llvm::sys::fs::OF_None))
+        continue;
+      if (!llvm::sys::fs::tryLockFile(FD)) {
+        llvm::sys::fs::file_status Status;
+        std::error_code StatusEC =
+            llvm::sys::fs::status(Directory, Status, /*follow=*/false);
+        bool IsOwnDirectory = !StatusEC &&
+                              llvm::sys::fs::is_directory(Status) &&
+                              Status.getUser() == Own.getUser();
+        if (IsOwnDirectory) {
+          log("Removing the module files of a clangd that has ended: {0}",
+              Directory);
+          llvm::sys::fs::remove_directories(Directory);
+        }
+        if (IsOwnDirectory || StatusEC == std::errc::no_such_file_or_directory)
+          llvm::sys::fs::remove(LockFile);
+      }
+      llvm::sys::Process::SafelyCloseFileDescriptor(FD);
+    }
+  }
+
+  std::string Path;
+  /// The open lock file. None if the directory has none.
+  std::optional<int> LockFD;
+};
 
 // Get a unique module file path under \param ModuleFilesPrefix.
 std::string getModuleFilePath(llvm::StringRef ModuleName,
@@ -210,21 +336,30 @@ private:
   struct CtorTag {};
 
 public:
-  BuiltModuleFile(StringRef ModuleName, PathRef ModuleFilePath, CtorTag)
-      : ModuleFile(ModuleName, ModuleFilePath) {}
+  BuiltModuleFile(StringRef ModuleName, PathRef ModuleFilePath,
+                  std::shared_ptr<ModuleFilesDirectory> Directory, CtorTag)
+      : ModuleFile(ModuleName, ModuleFilePath),
+        Directory(std::move(Directory)) {}
 
-  static std::shared_ptr<BuiltModuleFile> make(StringRef ModuleName,
-                                               PathRef ModuleFilePath) {
+  /// \p ModuleFilePath is in a directory of its own in \p Directory.
+  static std::shared_ptr<BuiltModuleFile>
+  make(StringRef ModuleName, PathRef ModuleFilePath,
+       std::shared_ptr<ModuleFilesDirectory> Directory) {
     return std::make_shared<BuiltModuleFile>(ModuleName, ModuleFilePath,
-                                             CtorTag{});
+                                             std::move(Directory), CtorTag{});
   }
 
   void setImports(ImportList List) { Imports = std::move(List); }
 
   virtual ~BuiltModuleFile() {
-    if (!ModuleFilePath.empty() && !DebugModulesBuilder)
+    if (!ModuleFilePath.empty() && !DebugModulesBuilder) {
       llvm::sys::fs::remove(ModuleFilePath);
+      llvm::sys::fs::remove(llvm::sys::path::parent_path(ModuleFilePath));
+    }
   }
+
+private:
+  std::shared_ptr<ModuleFilesDirectory> Directory;
 };
 
 // ReusablePrerequisiteModules - stands for PrerequisiteModules for which all
@@ -516,12 +651,12 @@ bool IsModuleFilesUpToDate(
 
 /// Build a module file for module with `ModuleName`. The information of built
 /// module file are stored in \param BuiltModuleFiles.
-llvm::Expected<std::shared_ptr<BuiltModuleFile>>
-buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
-                const GlobalCompilationDatabase &CDB, const ThreadsafeFS &TFS,
-                const ReusablePrerequisiteModules &BuiltModuleFiles,
-                std::optional<tooling::CompileCommand> CommandOverride =
-                    std::nullopt) {
+llvm::Expected<std::shared_ptr<BuiltModuleFile>> buildModuleFile(
+    llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
+    const GlobalCompilationDatabase &CDB, const ThreadsafeFS &TFS,
+    const ReusablePrerequisiteModules &BuiltModuleFiles,
+    std::shared_ptr<ModuleFilesDirectory> Directory,
+    std::optional<tooling::CompileCommand> CommandOverride = std::nullopt) {
   // Try cheap operation earlier to boil-out cheaply if there are problems.
   auto Cmd = CommandOverride ? std::move(CommandOverride)
                              : CDB.getCompileCommand(ModuleUnitFileName);
@@ -530,7 +665,12 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
         llvm::formatv("No compile command for {0}", ModuleUnitFileName));
 
   llvm::SmallString<256> ModuleFilesPrefix =
-      getUniqueModuleFilesPath(ModuleUnitFileName);
+      Directory->createSubdirectory(ModuleUnitFileName);
+  // A module that does not compile leaves nothing behind.
+  llvm::scope_exit RemovePrefix([&] {
+    if (!DebugModulesBuilder)
+      llvm::sys::fs::remove_directories(ModuleFilesPrefix);
+  });
 
   Cmd->Output = getModuleFilePath(ModuleName, ModuleFilesPrefix);
 
@@ -598,7 +738,9 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
                       ModuleUnitFileName));
   }
 
-  return BuiltModuleFile::make(ModuleName, Inputs.CompileCommand.Output);
+  RemovePrefix.release();
+  return BuiltModuleFile::make(ModuleName, Inputs.CompileCommand.Output,
+                               std::move(Directory));
 }
 
 bool ReusablePrerequisiteModules::canReuse(
@@ -857,6 +999,15 @@ public:
   }
   const GlobalCompilationDatabase &getCDB() const { return Cache.getCDB(); }
 
+  /// The directory for the module files, which is kept from the first module
+  /// file that is built.
+  std::shared_ptr<ModuleFilesDirectory> getDirectory() {
+    std::lock_guard<std::mutex> Lock(DirectoryMutex);
+    if (!Directory)
+      Directory = ModuleFilesDirectory::get();
+    return Directory;
+  }
+
   llvm::Error
   getOrBuildModuleFile(PathRef RequiredSource, StringRef ModuleName,
                        const ThreadsafeFS &TFS, CachingProjectModules &MDB,
@@ -872,6 +1023,8 @@ private:
   ModuleFileCache Cache;
   ModuleNameToSourceCache ProjectModulesCache;
   std::shared_ptr<ModulesActivity> Activity;
+  std::mutex DirectoryMutex;
+  std::shared_ptr<ModuleFilesDirectory> Directory;
 };
 
 void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
@@ -1014,6 +1167,7 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
     Progress.begin(ReqModuleName);
     llvm::Expected<std::shared_ptr<BuiltModuleFile>> MF = buildModuleFile(
         ReqModuleName, ReqFileName, getCDB(), TFS, BuiltModuleFiles,
+        getDirectory(),
         IsStdModule ? std::move(ReqCmd)
                     : MDB.getCompileCommandForSource(ReqFileName));
     if (llvm::Error Err = MF.takeError())
