@@ -8,6 +8,7 @@
 
 #include "FunctionSizeCheck.h"
 #include "clang/AST/ExpandedCaseCondition.h"
+#include "clang/AST/MatchPattern.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "llvm/ADT/BitVector.h"
@@ -25,16 +26,32 @@ public:
   bool VisitVarDecl(VarDecl *VD) {
     // Do not count function params.
     // Do not count decomposition declarations (C++17's structured bindings).
-    if (StructNesting == 0 &&
+    if (StructNesting == 0 && AlternativeNesting == 0 &&
         !(isa<ParmVarDecl>(VD) || isa<DecompositionDecl>(VD)))
       ++Info.Variables;
     return true;
   }
   bool VisitBindingDecl(BindingDecl *BD) {
     // Do count each of the bindings (in the decomposition declaration).
-    if (StructNesting == 0)
+    if (StructNesting == 0 && AlternativeNesting == 0)
       ++Info.Variables;
     return true;
+  }
+
+  bool TraverseMatchPattern(MatchPattern *P) {
+    const auto *Or = dyn_cast_or_null<OrPattern>(P);
+    if (!Or)
+      return Base::TraverseMatchPattern(P);
+    // Every alternative of an or-pattern declares the variables that the
+    // pattern binds (`[0, int a] or [int a, 0]` binds one variable `a`, and
+    // each alternative has a declaration of its own for it): they count once,
+    // as the variable of a pattern with a single alternative does.
+    if (StructNesting == 0 && AlternativeNesting == 0)
+      Info.Variables += Or->bindings().size();
+    ++AlternativeNesting;
+    const bool Result = Base::TraverseMatchPattern(P);
+    --AlternativeNesting;
+    return Result;
   }
 
   bool TraverseStmt(Stmt *Node) {
@@ -147,6 +164,7 @@ public:
   llvm::BitVector TrackedParent;
   llvm::SmallPtrSet<const Stmt *, 4> ExpandedContinuations;
   unsigned StructNesting = 0;
+  unsigned AlternativeNesting = 0;
   unsigned CurrentNestingLevel = 0;
   bool CountMemberInitAsStmt;
 };

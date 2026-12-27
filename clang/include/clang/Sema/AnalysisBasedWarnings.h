@@ -16,7 +16,9 @@
 #include "clang/AST/Decl.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeStats.h"
 #include "clang/Sema/ScopeInfo.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include <memory>
 
 namespace clang {
@@ -68,6 +70,14 @@ private:
   /// expansion of a case condition transforms them and analyzes each
   /// transformation (see FunctionScopeInfo::InCaseExpansionHandler).
   llvm::SmallPtrSet<const Decl *, 4> LambdasAnalyzedByExpansion;
+
+  /// What such a lambda queued as it was parsed (the division by a literal
+  /// zero, the shift by a literal count): the transformation that is made for
+  /// a candidate keeps the parts of the lambda that no candidate changes (the
+  /// literal and what is made of literals), and does not queue what was queued
+  /// for them.
+  llvm::DenseMap<const Decl *, SmallVector<PossiblyUnreachableDiag, 4>>
+      DiagsOfLambdasAnalyzedByExpansion;
 
   Policy PolicyOverrides;
   void clearOverrides();

@@ -78,6 +78,31 @@ CASE(22, [] { enum E { A }; return A == 0; }())
 CASE(23, [] { enum E { A }; return A == 0; }())
 CASE(24, [] { enum E { A = 0 }; return A == A; }())
 
+// What a local class holds besides its members: a class and an enumeration,
+// the ref-qualifier and the exception specification that are written, whether a
+// constructor is explicit, a conversion function, a using-declaration.
+CASE(30, [] { struct L { struct N { int a = 1; }; }; return L::N{}.a > 0; }())
+CASE(31, [] { struct L { enum E { A = 1 }; }; return L::A > 0; }())
+CASE(32, [] { struct L { bool f() { return true; } }; return L{}.f(); }())
+CASE(33, [] { struct L { ~L() {} }; return true; }())
+CASE(34, [] { struct L { ~L() noexcept {} }; return true; }())
+CASE(35, [] { struct L { L(int) {} }; return true; }())
+CASE(36, [] { struct L { explicit(true) L(int) {} }; return true; }())
+CASE(37, [] { struct L { operator bool() { return true; } }; return bool(L{}); }())
+CASE(44, [] { struct B { void f() {} void h() {} }; struct L : B { using B::f; }; return true; }())
+// The function that a lambda declares, the type of what it declares: the
+// exception specification.
+CASE(38, [] { void g38() noexcept; return true; }())
+CASE(39, [] { void (*p)() noexcept = nullptr; return p == nullptr; }())
+// A statement: the string and the clobbers of an asm statement, the attributes
+// of a call, the pragma of a loop.
+CASE(40, [] { asm(""); return true; }())
+CASE(41, [] { asm("nop" ::: "memory"); return true; }())
+CASE(42, [] { void g42(); [[clang::nomerge]] g42(); return true; }())
+CASE(43, [] { _Pragma("unroll 2") for (int i = 0; i < 2; ++i) {} return true; }())
+// An attribute with arguments that are expressions.
+CASE(45, [] () __attribute__((requires_capability("x"))) { return true; }())
+
 // The same in the requires-clause (the lambdas of these are constant
 // expressions).
 CASE_REQ(25, []<class U> requires (sizeof(U) == 4) (U) { return true; }(1))
@@ -115,6 +140,23 @@ CASE(22, [] { enum E : char { A }; return A == 0; }())
 CASE(23, [] { enum E { A, B }; return A == 0; }())
 CASE(24, [] { enum E { A = 1 }; return A == A; }())
 
+CASE(30, [] { struct L { struct N { int a = 2; }; }; return L::N{}.a > 0; }())
+CASE(31, [] { struct L { enum E { A = 2 }; }; return L::A > 0; }())
+CASE(32, [] { struct L { bool f() && { return true; } }; return L{}.f(); }())
+CASE(33, [] { struct L { ~L() noexcept(false) {} }; return true; }())
+CASE(34, [] { struct L { ~L() noexcept(false) {} }; return true; }())
+CASE(35, [] { struct L { explicit L(int) {} }; return true; }())
+CASE(36, [] { struct L { explicit(false) L(int) {} }; return true; }())
+CASE(37, [] { struct L { operator bool() { return false; } }; return bool(L{}); }())
+CASE(44, [] { struct B { void f() {} void h() {} }; struct L : B { using B::h; }; return true; }())
+CASE(38, [] { void g38(); return true; }())
+CASE(39, [] { void (*p)() = nullptr; return p == nullptr; }())
+CASE(40, [] { asm("nop"); return true; }())
+CASE(41, [] { asm("nop" ::: "cc"); return true; }())
+CASE(42, [] { void g42(); [[clang::noinline]] g42(); return true; }())
+CASE(43, [] { _Pragma("unroll 4") for (int i = 0; i < 2; ++i) {} return true; }())
+CASE(45, [] () __attribute__((requires_capability("y"))) { return true; }())
+
 CASE_REQ(25, []<class U> requires (sizeof(U) >= 1) (U) { return true; }(1))
 CASE_REQ(26, []<class U> requires (sizeof(U) >= 1) (U) { return true; }(1))
 CASE_REQ(27, []<auto N> () { return true; }.template operator()<1>())
@@ -125,7 +167,8 @@ CASE_REQ(29, [] { enum E : char { A }; return A == 0; }())
 #define CASES(X)                                                               \
   X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14)   \
   X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26)     \
-  X(27) X(28) X(29)
+  X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(34) X(35) X(36) X(37) X(38) \
+  X(39) X(40) X(41) X(42) X(43) X(44) X(45)
 #define DECLARE(N) int a_##N(); int b_##N();
 CASES(DECLARE)
 #define CHECK(N) if (a_##N() != 1 || b_##N() != 2) return N;

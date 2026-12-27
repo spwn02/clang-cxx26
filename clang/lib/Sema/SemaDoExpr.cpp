@@ -17,12 +17,14 @@
 
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/ReachableCode.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Initialization.h"
 #include "clang/Sema/ScopeInfo.h"
@@ -368,6 +370,35 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
   // It is never added to the class's lookup, so the value is immaterial.
   if (S.CurContext->isRecord())
     SyntheticFD->setAccess(AS_public);
+
+  // Every body has this name and type, and what a body declares (a local
+  // class, a variable with static storage duration in a local class) is named
+  // by the function that it is in: two bodies in the same context would
+  // declare entities with one name. The number that the body has among those
+  // of the context tells them apart (the mangler writes it after the name; the
+  // first body has none).
+  //
+  // The function is also not inline, and what its body declares has no linkage
+  // for that. Where the body is the same code in each translation unit (the
+  // initializer of an inline or templated variable, a default argument, a
+  // default member initializer), what it declares is one entity for all of
+  // them, as it is when the function is inline: the body is, in the way that
+  // matters for the linkage, the body of an inline function. (The body that an
+  // instantiation makes is another: its number is the one that the order of
+  // the instantiations in the translation unit gives it, and is not the same in
+  // each; what it declares has no linkage, as in a function that is not
+  // inline.)
+  if (!Context.getTargetInfo().getCXXABI().isMicrosoft()) {
+    if (!S.inTemplateInstantiation() &&
+        std::get<0>(S.getCurrentMangleNumberContext(S.CurContext)))
+      SyntheticFD->setImplicitlyInline();
+    // (Counted with the blocks of the context, which only has them numbered
+    // differently from a context without a do-expression, as it is.)
+    Context.setManglingNumber(
+        SyntheticFD,
+        Context.getManglingNumberContext(S.CurContext->getPrimaryContext())
+            .getManglingNumber(static_cast<const BlockDecl *>(nullptr)));
+  }
   return SyntheticFD;
 }
 

@@ -728,6 +728,21 @@ static void EmitAvailabilityWarning(Sema &S, AvailabilityResult AR,
                                     bool ObjCPropertyAccess) {
   // Delay if we're currently parsing a declaration.
   if (S.DelayedDiagnostics.shouldDelayDiagnostics()) {
+    // What is delayed is told when the declaration is complete, when the
+    // copies that a case condition makes of its handler (a lambda that is
+    // the initializer of a variable holds one) are complete, and what they
+    // tell is not told once for them then (see Sema::CaseCodeDiagnostics): the
+    // copy does not queue what the original queued, for the same use of the
+    // same declaration at the same place.
+    if (!Locs.empty() && ReferringDecl) {
+      std::string Key = ReferringDecl->getQualifiedNameAsString();
+      Key += '|';
+      Key += Message;
+      if (S.isRepeatedCaseCodeDiagnostic(Locs.front(),
+                                         0x10000 + static_cast<unsigned>(AR),
+                                         Key))
+        return;
+    }
     S.DelayedDiagnostics.add(
         DelayedDiagnostic::makeAvailability(
             AR, Locs, ReferringDecl, OffendingDecl, UnknownObjCClass,

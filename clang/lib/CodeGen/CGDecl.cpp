@@ -262,6 +262,51 @@ static std::string getStaticDeclName(CodeGenModule &CGM, const VarDecl &D) {
   return ContextName;
 }
 
+bool CodeGenModule::getStaticLocalGroupKey(const VarDecl &D,
+                                           StaticLocalGroupKey &Key) {
+  // The Microsoft mangler numbers the variables of a function by itself, and
+  // the copies' variables keep a name each.
+  if (!getLangOpts().CPlusPlus || getTarget().getCXXABI().isMicrosoft() ||
+      !D.isStaticLocal())
+    return false;
+  // The variables of the copies have a number of their own, that is the same
+  // for the ones that are one variable (Sema::numberStaticLocalOfCaseCopy).
+  unsigned Number = getContext().getManglingNumber(&D);
+  if (Number < 2)
+    return false;
+  Key = {D.getDeclContext(), D.getIdentifier(),
+         D.getLocation().getRawEncoding(), Number};
+  return true;
+}
+
+const VarDecl *CodeGenModule::getStaticLocalGroupPrimary(const VarDecl *D) {
+  auto Known = StaticLocalPrimaries.find(D);
+  if (Known != StaticLocalPrimaries.end())
+    return Known->second;
+  StaticLocalGroupKey Key;
+  if (!getStaticLocalGroupKey(*D, Key))
+    return D;
+  const VarDecl *Primary = StaticLocalGroups.try_emplace(Key, D).first->second;
+  if (!getContext().hasSameType(Primary->getType(), D->getType()))
+    Primary = D;
+  StaticLocalPrimaries[D] = Primary;
+  return Primary;
+}
+
+bool CodeGenModule::staticLocalHasCopies(const VarDecl &D) {
+  StaticLocalGroupKey Key;
+  if (!getStaticLocalGroupKey(D, Key))
+    return false;
+  for (const Decl *Other : D.getDeclContext()->decls()) {
+    const auto *V = dyn_cast<VarDecl>(Other);
+    StaticLocalGroupKey OtherKey;
+    if (V && V != &D && getStaticLocalGroupKey(*V, OtherKey) &&
+        OtherKey == Key && getContext().hasSameType(V->getType(), D.getType()))
+      return true;
+  }
+  return false;
+}
+
 llvm::Constant *CodeGenModule::getOrCreateStaticVarDecl(
     const VarDecl &D, llvm::GlobalValue::LinkageTypes Linkage) {
   // In general, we don't always emit static var decls once before we reference
@@ -270,6 +315,14 @@ llvm::Constant *CodeGenModule::getOrCreateStaticVarDecl(
   // times.
   if (llvm::Constant *ExistingGV = StaticLocalDeclMap[&D])
     return ExistingGV;
+
+  // The copies of a handler that declare the same variable are one.
+  if (const VarDecl *Primary = getStaticLocalGroupPrimary(&D);
+      Primary != &D && StaticLocalDeclMap.lookup(Primary)) {
+    llvm::Constant *Shared = StaticLocalDeclMap[Primary];
+    setStaticLocalDeclAddress(&D, Shared);
+    return Shared;
+  }
 
   QualType Ty = D.getType();
   assert(Ty->isConstantSizeType() && "VLAs can't be static");
@@ -362,7 +415,11 @@ llvm::GlobalVariable *
 CodeGenFunction::AddInitializerToStaticVarDecl(const VarDecl &D,
                                                llvm::GlobalVariable *GV) {
   ConstantEmitter emitter(*this);
-  llvm::Constant *Init = emitter.tryEmitForInitializer(D);
+  // The copies of a handler that declare the variable have each an initializer
+  // of their own: the one of the copy that is reached first is the variable's,
+  // and it is not a constant that one of them could make of it.
+  llvm::Constant *Init =
+      CGM.staticLocalHasCopies(D) ? nullptr : emitter.tryEmitForInitializer(D);
 
   // If constant emission failed, then this should be a C++ static
   // initializer.
@@ -495,9 +552,11 @@ void CodeGenFunction::EmitStaticVarDecl(const VarDecl &D,
 
   CGM.getSanitizerMetadata()->reportGlobal(var, D);
 
-  // Emit global variable debug descriptor for static vars.
+  // Emit global variable debug descriptor for static vars (once for the
+  // variable that the copies of a handler share).
   CGDebugInfo *DI = getDebugInfo();
-  if (DI && CGM.getCodeGenOpts().hasReducedDebugInfo()) {
+  if (DI && CGM.getCodeGenOpts().hasReducedDebugInfo() &&
+      CGM.getStaticLocalGroupPrimary(&D) == &D) {
     DI->setLocation(D.getLocation());
     DI->EmitGlobalVariable(var, &D);
   }

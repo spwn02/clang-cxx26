@@ -1370,8 +1370,21 @@ public:
     }
 
     // We don't want to traverse local type declarations. We analyze their
-    // methods separately.
-    bool TraverseDecl(Decl *D) override { return true; }
+    // methods separately. The code of an expansion statement is the function's
+    // own: the control flow graph holds its instantiations (not the pattern
+    // that they are made from), with the switch statements and the annotations
+    // that the analysis looks for.
+    bool TraverseDecl(Decl *D) override {
+      if (const auto *Expansion = dyn_cast_or_null<ExpansionStmtDecl>(D))
+        if (const CXXExpansionStmt *Stmt = Expansion->getStmt()) {
+          if (Stmt->hasDependentSize())
+            return TraverseStmt(const_cast<CXXExpansionStmt *>(Stmt));
+          for (unsigned I = 0, N = Stmt->getNumInstantiations(); I != N; ++I)
+            if (!TraverseStmt(Stmt->getInstantiation(I)))
+              return false;
+        }
+      return true;
+    }
 
     // We analyze lambda bodies separately. Skip them here.
     bool TraverseLambdaExpr(LambdaExpr *LE) override {
@@ -2787,11 +2800,12 @@ static void flushDiagnostics(Sema &S, const sema::FunctionScopeInfo *fscope) {
 }
 
 template <typename Iterator>
-static void emitPossiblyUnreachableDiags(Sema &S, AnalysisDeclContext &AC,
-                                         std::pair<Iterator, Iterator> PUDs,
-                                         bool HasDiagsOfCopies = false) {
+static void emitPossiblyUnreachableDiags(
+    Sema &S, AnalysisDeclContext &AC, std::pair<Iterator, Iterator> PUDs,
+    bool HasDiagsOfCopies = false,
+    ArrayRef<const sema::PossiblyUnreachableDiag *> OfPattern = {}) {
 
-  if (PUDs.first == PUDs.second)
+  if (PUDs.first == PUDs.second && OfPattern.empty())
     return;
 
   // The copies that a case condition makes of its handler (C++29, P2688) queue
@@ -2805,10 +2819,26 @@ static void emitPossiblyUnreachableDiags(Sema &S, AnalysisDeclContext &AC,
     for (const Stmt *S : I->Stmts)
       AC.registerForcedBlockExpression(S);
   }
+  for (const sema::PossiblyUnreachableDiag *D : OfPattern)
+    for (const Stmt *S : D->Stmts)
+      AC.registerForcedBlockExpression(S);
 
   if (AC.getCFG()) {
     CFGReverseBlockReachabilityAnalysis *Analysis =
         AC.getCFGReachablityAnalysis();
+
+    // What the lambda that the copy was made from queued, for the parts of it
+    // that the copy has: the statement is in the control flow of the copy if
+    // the copy has it. A statement that the copy built again has the
+    // diagnostic that the copy queued for it.
+    for (const sema::PossiblyUnreachableDiag *D : OfPattern) {
+      if (llvm::all_of(D->Stmts, [&](const Stmt *St) {
+            const CFGBlock *Block = AC.getBlockForRegisteredExpression(St);
+            return Block && Analysis &&
+                   Analysis->isReachable(&AC.getCFG()->getEntry(), Block);
+          }))
+        S.Diag(D->Loc, D->PD);
+    }
 
     for (auto I = PUDs.first; I != PUDs.second; ++I) {
       const auto &D = *I;
@@ -3078,7 +3108,7 @@ static bool hasCaseConditionToExpand(const Stmt *S) {
 static bool isCandidateOfSkippedLambda(
     Sema &S,
     const llvm::SmallPtrSetImpl<const Decl *> &LambdasAnalyzedByExpansion,
-    const FunctionDecl *Function) {
+    const FunctionDecl *Function, const FunctionDecl **PatternOut = nullptr) {
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
   if (!Method || !Method->getParent()->isLambda() ||
       !Method->isTemplateInstantiation())
@@ -3100,6 +3130,8 @@ static bool isCandidateOfSkippedLambda(
   // that were expanded where they are written go back to the form that the
   // transformation starts from), which is the form IssueWarnings saw.
   const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern();
+  if (PatternOut)
+    *PatternOut = Pattern;
   return Pattern && (LambdasAnalyzedByExpansion.contains(Pattern) ||
                      hasCaseConditionToExpand(Pattern->getBody()));
 }
@@ -3134,9 +3166,38 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
        S.SourceMgr.isInSystemHeader(D->getLocation())))
     return;
 
+  // A lambda that a case condition expands later is transformed once per
+  // candidate, and each transformation is analyzed at its own instantiation:
+  // the form parsed here is only the pattern of those transformations. It is
+  // one whether or not it depends on something (the type of a variable of a
+  // pattern that is `auto` does), and the transformations are what is analyzed
+  // in each case, as the code of a candidate.
+  auto IsPatternOfCaseExpansion = [&] {
+    const auto *Method = dyn_cast<CXXMethodDecl>(D);
+    if (!Method || !Method->getParent()->isLambda() || !Method->hasBody())
+      return false;
+    if (!fscope->InCaseExpansionHandler &&
+        !hasCaseConditionToExpand(Method->getBody()))
+      return false;
+    LambdasAnalyzedByExpansion.insert(D);
+    if (!fscope->PossiblyUnreachableDiags.empty())
+      DiagsOfLambdasAnalyzedByExpansion[D] =
+          std::move(fscope->PossiblyUnreachableDiags);
+    return true;
+  };
+
   // For code in dependent contexts, we'll do this at instantiation time.
-  if (cast<DeclContext>(D)->isDependentContext())
+  if (cast<DeclContext>(D)->isDependentContext()) {
+    // A lambda that depends on something (the type of a variable that the
+    // pattern of a match binds, which is `auto`) is parsed before the match
+    // knows that its arms are copied, and is the pattern of the copies when
+    // they are: nothing else analyzes them.
+    if (!IsPatternOfCaseExpansion())
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
+          Method && Method->getParent()->isLambda())
+        LambdasAnalyzedByExpansion.insert(D);
     return;
+  }
 
   if (S.hasUncompilableErrorOccurred()) {
     // Flush out any possibly unreachable diagnostics.
@@ -3147,15 +3208,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   const Stmt *Body = D->getBody();
   assert(Body);
 
-  // A lambda that a case condition expands later is transformed once per
-  // candidate, and each transformation is analyzed at its own instantiation:
-  // the form parsed here is only the pattern of those transformations.
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
-      Method && Method->getParent()->isLambda() &&
-      (fscope->InCaseExpansionHandler || hasCaseConditionToExpand(Body))) {
-    LambdasAnalyzedByExpansion.insert(D);
+  if (IsPatternOfCaseExpansion())
     return;
-  }
 
   // Construct the analysis context with the specified CFG build options.
   AnalysisDeclContext AC(/* AnalysisDeclContextManager */ nullptr, D);
@@ -3208,8 +3262,18 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
 
   // Emit delayed diagnostics.
   auto &PUDs = fscope->PossiblyUnreachableDiags;
+  SmallVector<const PossiblyUnreachableDiag *, 4> OfPattern;
+  if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
+    const FunctionDecl *Pattern = nullptr;
+    if (isCandidateOfSkippedLambda(S, LambdasAnalyzedByExpansion, Function,
+                                   &Pattern))
+      if (auto It = DiagsOfLambdasAnalyzedByExpansion.find(Pattern);
+          It != DiagsOfLambdasAnalyzedByExpansion.end())
+        for (const PossiblyUnreachableDiag &PUD : It->second)
+          OfPattern.push_back(&PUD);
+  }
   emitPossiblyUnreachableDiags(S, AC, std::make_pair(PUDs.begin(), PUDs.end()),
-                               fscope->HasCopiesOfCaseCode);
+                               fscope->HasCopiesOfCaseCode, OfPattern);
 
   // Warning: check missing 'return'
   if (P.enableCheckFallThrough) {

@@ -302,19 +302,27 @@ LinkageInfo LinkageComputer::getLVForTemplateParameterList(
 
 static const Decl *getOutermostFuncOrBlockContext(const Decl *D) {
   const Decl *Ret = nullptr;
+  const Decl *Hidden = nullptr;
   const DeclContext *DC = D->getDeclContext();
   while (DC->getDeclKind() != Decl::TranslationUnit) {
     // The hidden function of a do-expression or match body is not a function of
-    // the program (see FunctionDecl::isDoExprBody): it is not inline and has no
-    // linkage, and a static local variable or a local class of a lambda in the
-    // initializer that holds the body takes its linkage from that lambda, as it
-    // does in an initializer without the body.
-    if ((isa<FunctionDecl>(DC) && !isDoExprBodyContext(DC)) ||
-        isa<BlockDecl>(DC))
+    // the program (see FunctionDecl::isDoExprBody): it has no linkage, and a
+    // static local variable or a local class of a lambda in the initializer
+    // that holds the body takes its linkage from that lambda, as it does in an
+    // initializer without the body.
+    if (isDoExprBodyContext(DC)) {
+      // It is inline where the body is the same code in each translation unit
+      // (an inline variable's initializer, a default argument): what the body
+      // declares is then one entity, as it is in an inline function. That is
+      // for what the body declares itself, with no function in between.
+      if (cast<FunctionDecl>(DC)->isInlined())
+        Hidden = cast<Decl>(DC);
+    } else if (isa<FunctionDecl>(DC) || isa<BlockDecl>(DC)) {
       Ret = cast<Decl>(DC);
+    }
     DC = DC->getParent();
   }
-  return Ret;
+  return Ret ? Ret : Hidden;
 }
 
 /// Get the most restrictive linkage for the types and
@@ -1583,6 +1591,31 @@ LinkageInfo LinkageComputer::computeLVForDecl(const NamedDecl *D,
   return LinkageInfo::none();
 }
 
+namespace {
+/// The closure types whose linkage is being computed (see getLVForDecl).
+class ClosureLinkageInProgress {
+  static llvm::SmallPtrSet<const CXXRecordDecl *, 4> &closures() {
+    static thread_local llvm::SmallPtrSet<const CXXRecordDecl *, 4> Closures;
+    return Closures;
+  }
+
+  const CXXRecordDecl *Closure;
+  bool Inserted;
+
+public:
+  explicit ClosureLinkageInProgress(const CXXRecordDecl *Closure)
+      : Closure(Closure), Inserted(closures().insert(Closure).second) {}
+  ~ClosureLinkageInProgress() {
+    if (Inserted)
+      closures().erase(Closure);
+  }
+
+  /// Whether the linkage of the closure type is being computed further up (the
+  /// object that is made is not the one that is computing it).
+  bool isReentered() const { return !Inserted; }
+};
+} // namespace
+
 /// getLVForDecl - Get the linkage and visibility for the given declaration.
 LinkageInfo LinkageComputer::getLVForDecl(const NamedDecl *D,
                                           LVComputationKind computation) {
@@ -1595,6 +1628,24 @@ LinkageInfo LinkageComputer::getLVForDecl(const NamedDecl *D,
 
   if (std::optional<LinkageInfo> LI = lookup(D, computation))
     return *LI;
+
+  // The closure type of a lambda-expression in the declaration of the call
+  // operator of a lambda (its trailing return type, say) has the call operator
+  // for context, and the type of the call operator as written names the
+  // closure type: the linkage of the closure type is the one of the call
+  // operator, which is the one of its type, which holds the linkage of the
+  // closure type. The closure type is not one that makes the linkage of the
+  // type it is in less than what the rest of the type makes it (it is what the
+  // linkage of the call operator makes it), so the query that is made for it
+  // while its linkage is being computed is answered with the linkage that does
+  // not lower any other.
+  std::optional<ClosureLinkageInProgress> InProgress;
+  if (const auto *Closure = dyn_cast<CXXRecordDecl>(D);
+      Closure && Closure->isLambda()) {
+    InProgress.emplace(Closure);
+    if (InProgress->isReentered())
+      return LinkageInfo::external();
+  }
 
   LinkageInfo LV = computeLVForDecl(D, computation);
   if (D->hasCachedLinkage())

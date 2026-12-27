@@ -1495,10 +1495,17 @@ namespace {
     llvm::DenseMap<const VarDecl *, SmallVector<VarDecl *, 2>>
         SharedStaticLocals;
 
-    /// Whether the copies of a handler share the variable \p Var, which
-    /// declares a variable with static storage duration in the code that is
-    /// copied for each candidate of a case condition: there is one variable
-    /// however many copies of the statement are made.
+    /// Whether \p Var declares a variable with static storage duration in the
+    /// code that is copied for each candidate of a case condition, and is the
+    /// declaration of one variable ([stmt.dcl]) however many copies of the
+    /// statement are made (not a declaration that other instantiations have
+    /// each a variable for: the iterations of an expansion statement, the
+    /// specializations of a generic lambda).
+    bool copiesStaticLocal(const VarDecl *Var);
+
+    /// Whether the copies of a handler share the variable \p Var (see
+    /// copiesStaticLocal): the same declaration of the variable is in each of
+    /// them, which its initializer allows when it is the same code in each.
     bool sharesStaticLocal(const VarDecl *Var);
 
     /// Whether the code that is transformed is a copy of the handler of a case
@@ -2467,6 +2474,33 @@ Decl *TemplateInstantiator::TransformDecl(SourceLocation Loc, Decl *D) {
     return true;
   };
 
+  // The closure type that a specialization of a function template declares
+  // (its return type is deduced: `twice(l)` returns the closure type of a
+  // lambda that `twice` has) is another one in the specialization of the copy
+  // of a handler, when the specialization is for a closure type of the handler
+  // (`twice(twice(l))` names it: the type that the inner call has in the copy
+  // is the argument of the outer one). It is the closure type of the same
+  // lambda-expression in that specialization.
+  if (copiesCaseCode())
+    if (auto *Closure = dyn_cast<CXXRecordDecl>(D);
+        Closure && Closure->isLambda())
+      if (auto *Old = dyn_cast<FunctionDecl>(Closure->getDeclContext());
+          Old && Old->isTemplateInstantiation() &&
+          (specializationNamesLocalType(Old) ||
+           memberOfClassNamingLocalType(Old)))
+        if (auto *New = dyn_cast_or_null<FunctionDecl>(TransformDecl(Loc, Old));
+            New && New != Old) {
+          if (New->getReturnType()->isUndeducedType())
+            SemaRef.DeduceReturnType(New, Loc, /*Diagnose=*/false);
+          else
+            SemaRef.InstantiateFunctionDefinition(Loc, New);
+          for (Decl *Member : New->decls())
+            if (auto *Other = dyn_cast<CXXRecordDecl>(Member);
+                Other && Other->isLambda() &&
+                Other->getLocation() == Closure->getLocation())
+              return Other;
+        }
+
   // A non-dependent expression can bind a reference template parameter to a
   // local static in a template. The resulting specialization still depends on
   // the identity of that local, even though its enclosing context does not.
@@ -2773,16 +2807,20 @@ bool TemplateInstantiator::transformsArgumentsBeforeCallee(const CallExpr *E) {
   return FD && specializationNamesLocalType(FD);
 }
 
-bool TemplateInstantiator::sharesStaticLocal(const VarDecl *Var) {
+bool TemplateInstantiator::copiesStaticLocal(const VarDecl *Var) {
   // Not a copy of a handler; not a declaration whose copies are different
   // variables (the iterations of an expansion statement and the elements of a
   // pack each have their own; the code of a generic lambda is instantiated per
-  // specialization of its call operator); not a variable whose initializer is
-  // not the same code in each copy.
-  if (!CaseCopyDepth || SemaRef.ArgPackSubstIndex ||
-      SemaRef.isSynthesizingExpansionStmt() ||
-      SemaRef.CurContext->isDependentContext() || !Var->isStaticLocal() ||
-      Var->isInvalidDecl() || isa<DecompositionDecl>(Var))
+  // specialization of its call operator).
+  return CaseCopyDepth && !SemaRef.ArgPackSubstIndex &&
+         !SemaRef.isSynthesizingExpansionStmt() &&
+         !SemaRef.CurContext->isDependentContext() && Var->isStaticLocal() &&
+         !Var->isInvalidDecl() && !isa<DecompositionDecl>(Var);
+}
+
+bool TemplateInstantiator::sharesStaticLocal(const VarDecl *Var) {
+  // Not a variable whose initializer is not the same code in each copy.
+  if (!copiesStaticLocal(Var))
     return false;
   if (const Expr *Init = Var->getInit()) {
     StaticInitializerIsCopyIndependent Check;
@@ -2843,6 +2881,10 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   getSema().CurrentInstantiationScope->InstantiatedLocal(D, Inst);
   if (Shares)
     SharedStaticLocals[Var].push_back(cast<VarDecl>(Inst));
+  // The variables that the copies declare for the declaration are one entity
+  // when their type is the same, and another when it is not.
+  if (Var && copiesStaticLocal(Var))
+    getSema().numberStaticLocalOfCaseCopy(cast<VarDecl>(Inst));
   return Inst;
 }
 

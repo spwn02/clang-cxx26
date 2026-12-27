@@ -45,7 +45,7 @@ void expanded_with_an_else(P p) {
     data = v;
     mu.unlock();
   } else {
-    data = 2; // expected-warning 1+ {{writing variable 'data' requires holding mutex 'mu' exclusively}}
+    data = 2; // expected-warning {{writing variable 'data' requires holding mutex 'mu' exclusively}}
   }
 }
 
@@ -74,16 +74,16 @@ void plain_not_released(P p) {
 } // expected-warning {{mutex 'mu' is not held on every path through here}}
 
 void expanded_not_released(P p) {
-  if (case [0, int v] or [int v, 0] = p and mu.try_lock()) { // expected-note 1+ {{mutex acquired here}}
+  if (case [0, int v] or [int v, 0] = p and mu.try_lock()) { // expected-note {{mutex acquired here}}
     data = v;
   }
-} // expected-warning 1+ {{mutex 'mu' is not held on every path through here}}
+} // expected-warning {{mutex 'mu' is not held on every path through here}}
 
 // The lock is not held where the pattern does not match.
 
 void expanded_without_a_try_lock(P p) {
   if (case [0, int v] or [int v, 0] = p) {
-    data = v; // expected-warning 1+ {{writing variable 'data' requires holding mutex 'mu' exclusively}}
+    data = v; // expected-warning {{writing variable 'data' requires holding mutex 'mu' exclusively}}
   }
 }
 
@@ -95,8 +95,8 @@ void plain_try_lock_before_the_case_condition(P p) {
 } // expected-warning {{mutex 'mu' is not held on every path through here}}
 
 void expanded_try_lock_before_the_case_condition(P p) {
-  if (mu.try_lock() and case [0, int v] or [int v, 0] = p) { // expected-note 1+ {{mutex acquired here}}
+  if (mu.try_lock() and case [0, int v] or [int v, 0] = p) { // expected-note {{mutex acquired here}}
     data = v;
     mu.unlock();
   }
-} // expected-warning 1+ {{mutex 'mu' is not held on every path through here}}
+} // expected-warning {{mutex 'mu' is not held on every path through here}}

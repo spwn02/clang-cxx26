@@ -7021,9 +7021,33 @@ void Sema::InstantiateVariableInitializer(
 
   ContextRAII SwitchContext(*this, Var->getDeclContext());
 
+  // A variable that the body of a do-expression declares in an operand that is
+  // not evaluated (`decltype(do { auto l = [] { return 1; }; do_return l(); })`
+  // in the trailing return type of a function template) or that is a constant
+  // expression (the do-expression of a requires-clause) has its initializer
+  // parsed there, and the initializer is in the context of the operand: a
+  // lambda-expression in it is told apart from one that is evaluated by that (a
+  // closure type that does not depend on the template arguments is not made
+  // dependent by the declaration that it is substituted in, see
+  // TemplateInstantiator::TransformLambdaExpr). Instantiated as an evaluated
+  // initializer, the closure type depended on the template parameters, and the
+  // variable stayed an `auto` that no initializer had deduced: the type of the
+  // do-expression, and the return type of the function, were a dependent
+  // decltype that code generation cannot emit, and the requirement `l() == 3`
+  // was satisfied. (Not the initializer of any other variable that is
+  // instantiated while such an operand is being transformed: that one is
+  // instantiated for its own sake.)
+  const ExpressionEvaluationContext OperandContext =
+      currentEvaluationContext().Context;
+  const bool InOperand =
+      Var->isLocalVarDecl() && !DoExprStack.empty() &&
+      (isUnevaluatedContext() ||
+       OperandContext == ExpressionEvaluationContext::ConstantEvaluated);
   EnterExpressionEvaluationContext Evaluated(
-      *this, Sema::ExpressionEvaluationContext::PotentiallyEvaluated, Var,
-      ExpressionEvaluationContextRecord::EK_VariableInit);
+      *this,
+      InOperand ? OperandContext
+                : Sema::ExpressionEvaluationContext::PotentiallyEvaluated,
+      Var, ExpressionEvaluationContextRecord::EK_VariableInit);
   currentEvaluationContext().InLifetimeExtendingContext =
       parentEvaluationContext().InLifetimeExtendingContext;
   currentEvaluationContext().RebuildDefaultArgOrDefaultInit =
@@ -7035,8 +7059,9 @@ void Sema::InstantiateVariableInitializer(
 
   if (OldVar->getInit()) {
     ExpressionEvaluationContext Ctx =
-        ExpressionEvaluationContext::PotentiallyEvaluated;
-    if (getLangOpts().CPlusPlus23 &&
+        InOperand ? OperandContext
+                  : ExpressionEvaluationContext::PotentiallyEvaluated;
+    if (getLangOpts().CPlusPlus23 && !InOperand &&
         (OldVar->isConstexpr() ||
          (OldVar->hasAttr<ConstInitAttr>() &&
           OldVar->getAttr<ConstInitAttr>()->isConstinit())))

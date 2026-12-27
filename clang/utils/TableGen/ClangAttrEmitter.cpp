@@ -1324,6 +1324,13 @@ namespace {
     VariadicExprArgument(StringRef ArgName, StringRef Attr)
         : VariadicArgument(ArgName, Attr, "Expr *") {}
 
+    // The arguments are expressions (the single ExprArgument prints one as
+    // such): printing the pointer made the text of the attribute differ from
+    // one run to the next, 'requires_capability(0x5566...)'.
+    void writeValueImpl(raw_ostream &OS) const override {
+      OS << "    Val->printPretty(OS, nullptr, Policy);\n";
+    }
+
     void writeASTVisitorTraversal(raw_ostream &OS) const override {
       OS << "  {\n";
       OS << "    " << getType() << " *I = A->" << getLowerName()

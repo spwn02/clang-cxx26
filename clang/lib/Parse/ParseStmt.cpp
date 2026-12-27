@@ -1624,9 +1624,32 @@ bool Parser::isParsingCaseStatementHandler() const {
                                   Actions.CurContext);
 }
 
+/// Whether the code that is being parsed is the code of a template, to be
+/// instantiated before it is run: the context it is in is dependent, or it is
+/// in the declaration of a template (the trailing return type, the
+/// requires-clause or the default template argument of one, the initializer of
+/// a variable template, an alias template, a concept), where the context is not
+/// (the body of a do-expression or of a lambda that is written there is a
+/// context of its own, whose parents are not templates). A case condition in it
+/// is instantiated with the arguments: it is left as it is written, the way it
+/// is in a dependent context, as the expansion of a condition that was expanded
+/// here would be transformed again (and its handler dropped). The scope of a
+/// template that is explicitly specialized (`template <>`) declares nothing: the
+/// code in it is not instantiated.
+static bool isTemplateCode(Sema &Actions, const Scope *S) {
+  if (Actions.CurContext->isDependentContext())
+    return true;
+  for (const Scope *Params = S ? S->getTemplateParamParent() : nullptr; Params;
+       Params = Params->getParent() ? Params->getParent()->getTemplateParamParent()
+                                    : nullptr)
+    if (!Params->decl_empty())
+      return true;
+  return false;
+}
+
 bool Parser::willExpandCaseCondition(
     const Sema::ConditionResult &Condition) const {
-  if (Condition.isInvalid() || Actions.CurContext->isDependentContext())
+  if (Condition.isInvalid() || isTemplateCode(Actions, getCurScope()))
     return false;
   Expr *ConditionExpr = Condition.get().second;
   if (!ConditionExpr)
@@ -1647,7 +1670,7 @@ Parser::CaseConditionPreparation Parser::PrepareCaseCondition(
   Expr *ConditionExpr = Condition.get().second;
   auto *Match = dyn_cast_if_present<CaseConditionExpr>(
       MatchTestExpr::findInCondition(ConditionExpr));
-  if (Actions.CurContext->isDependentContext())
+  if (isTemplateCode(Actions, getCurScope()))
     return CaseConditionPreparation::Ready;
 
   if (Match && !Match->needsCaseInstantiation()) {

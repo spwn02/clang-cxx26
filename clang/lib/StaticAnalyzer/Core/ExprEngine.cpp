@@ -2824,6 +2824,11 @@ static const Stmt *getRightmostLeaf(const Stmt *Condition) {
   return nullptr;
 }
 
+static bool isLogicalOperator(const Stmt *S) {
+  const auto *BO = dyn_cast<BinaryOperator>(S);
+  return BO && BO->isLogicalOp();
+}
+
 // Whether `Operand` is `Condition` or one of the operands that are the right
 // operand of a logical operator of `Condition`, at any depth.
 static bool isOnRightmostSpine(const Stmt *Condition, const Stmt *Operand) {
@@ -2924,16 +2929,23 @@ static const Stmt *ResolveCondition(const Stmt *Condition,
     if (!CS)
       continue;
     const Stmt *LastStmt = CS->getStmt();
-    // The rest of a condition that holds a case condition (`case P = e and
-    // (a or b)`) is not sunk into the blocks of its logical operators the way
-    // the operands of a plain condition are: the block that ends in the
-    // statement evaluates the right operand of the `and` as a whole, the `||`
-    // that merges the values of `a` and `b`, so the last statement of the block
-    // is that operand and not its rightmost leaf.
+    // An operand of a condition that holds a case condition (`case P = e and
+    // (a or b)`, `x and (a or b) and case P = e`) is not sunk into the blocks
+    // of its logical operators the way the operands of a plain condition are:
+    // the block that evaluates it ends in the `and` that joins it to the rest
+    // of the chain, and evaluates the operand as a whole, the `||` that merges
+    // the values of `a` and `b`, so the last statement of the block is that
+    // operand and not its rightmost leaf. The condition of the branch need not
+    // contain the case condition itself (`x and (a or b)` is the left operand
+    // of the `and` that joins it to `and y and case P = e`): what tells such a
+    // block is its last statement, a logical operator that is evaluated as a
+    // value, which the blocks of a plain condition never end in.
     assert(LastStmt == Condition ||
            (IsCaseConditionChain
                 ? isOnRightmostSpine(Condition, LastStmt)
-                : LastStmt == getRightmostLeaf(Condition)));
+                : (LastStmt == getRightmostLeaf(Condition) ||
+                   (isLogicalOperator(LastStmt) &&
+                    isOnRightmostSpine(Condition, LastStmt)))));
     return LastStmt;
   }
   llvm_unreachable("could not resolve condition");

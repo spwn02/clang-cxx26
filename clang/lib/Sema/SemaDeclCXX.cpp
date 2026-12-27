@@ -20546,6 +20546,7 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
   // member function would declare the implicit ones, and none is static.
   const UnqualifiedId &Id = D.getName();
   DeclarationName Name;
+  bool NamesATemplate = false;
   switch (Id.getKind()) {
   case UnqualifiedIdKind::IK_Identifier:
     Name = Id.Identifier;
@@ -20556,6 +20557,20 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
     Name = Context.DeclarationNames.getCXXOperatorName(
         Id.OperatorFunctionId.Operator);
     break;
+  case UnqualifiedIdKind::IK_TemplateId: {
+    // An explicit specialization of a function template ('template <> auto
+    // C::f<int>(int)'): the specialization is a function, of the template that
+    // the name is of.
+    const TemplateIdAnnotation *TemplateId = Id.TemplateId;
+    if (TemplateId->Name)
+      Name = TemplateId->Name;
+    else if (TemplateId->Operator != OO_None && TemplateId->Operator != OO_Equal)
+      Name = Context.DeclarationNames.getCXXOperatorName(TemplateId->Operator);
+    else
+      return false;
+    NamesATemplate = true;
+    break;
+  }
   default:
     return false;
   }
@@ -20572,7 +20587,6 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
   // own nor a function by one that has.
   SmallVector<QualType, 8> ParamTypes;
   bool ParamsKnown = Params.has_value();
-  bool InventedParams = false;
   for (const DeclaratorChunk::ParamInfo &Param :
        Params.value_or(ArrayRef<DeclaratorChunk::ParamInfo>())) {
     const auto *PVD = dyn_cast_or_null<ParmVarDecl>(Param.Param);
@@ -20581,11 +20595,6 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
       break;
     }
     ParamTypes.push_back(PVD->getType());
-    // 'auto' in the parameter-declaration-clause makes a function template of
-    // a declarator that has no template-head of its own.
-    const auto *TTP =
-        PVD->getType().getNonReferenceType()->getAs<TemplateTypeParmType>();
-    InventedParams |= TTP && TTP->getDecl() && TTP->getDecl()->isImplicit();
   }
   if (ParamsKnown && ParamTypes.size() == 1 && !HasEllipsis &&
       ParamTypes[0]->isVoidType())
@@ -20614,6 +20623,14 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
     if (Known && Heads.size() >= ScopeHeads)
       OwnHead = Heads.size() == ScopeHeads ? NoHead : TemplateHead;
   }
+  // A parameter that has 'auto' (or a placeholder for a deduced type that a
+  // concept constrains) in its type is a template parameter of a function
+  // template that the declarator declares, whatever template-heads it has: the
+  // parameters are invented before the trailing return type is parsed.
+  if (!InventedParameterInfos.empty() &&
+      InventedParameterInfos.back().TemplateParams.size() >
+          InventedParameterInfos.back().NumExplicitTemplateParams)
+    OwnHead = TemplateHead;
 
   bool FoundStatic = false;
   for (const NamedDecl *ND : Found) {
@@ -20625,9 +20642,12 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
       return false;
 
     bool CanRedeclare = true;
+    const bool IsTemplate = isa<FunctionTemplateDecl>(ND->getUnderlyingDecl());
+    // The name of a specialization is of a function template.
+    if (NamesATemplate && !IsTemplate)
+      CanRedeclare = false;
     if (ParamsKnown) {
-      const bool IsTemplate = isa<FunctionTemplateDecl>(ND->getUnderlyingDecl());
-      if (IsTemplate && OwnHead == NoHead && !InventedParams)
+      if (IsTemplate && OwnHead == NoHead && !NamesATemplate)
         CanRedeclare = false;
       else if (!IsTemplate && OwnHead == TemplateHead)
         CanRedeclare = false;
@@ -20642,13 +20662,19 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
             MD->getNumParams() != ParamTypes.size()) {
           CanRedeclare = false;
         } else {
-          for (unsigned I = 0, N = ParamTypes.size(); I != N; ++I) {
+          // The parameter types of the specialization that a template-id names
+          // are not the ones of the template.
+          for (unsigned I = 0, N = NamesATemplate ? 0 : ParamTypes.size();
+               I != N; ++I) {
             QualType Old = MD->getParamDecl(I)->getType();
-            // A type that depends on a template parameter is not known to
-            // differ from the other.
-            if (Old->isDependentType() || ParamTypes[I]->isDependentType())
-              continue;
-            if (!Context.hasSameUnqualifiedType(Old, ParamTypes[I])) {
+            // A type that depends on a template parameter is not the type that
+            // does not (a member of a class template and its declaration
+            // outside of the class have the same template parameters), and is
+            // not known to differ from another one that depends on one, unless
+            // they are the same type.
+            if (Old->isDependentType() != ParamTypes[I]->isDependentType() ||
+                (!Old->isDependentType() &&
+                 !Context.hasSameUnqualifiedType(Old, ParamTypes[I]))) {
               CanRedeclare = false;
               break;
             }

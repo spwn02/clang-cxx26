@@ -7954,12 +7954,29 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
   assert(!S.isUnevaluatedContext());
   assert(S.CurContext->isDependentContext());
   DeclContext *DC = S.CurContext;
-  while (isa_and_nonnull<CapturedDecl>(DC))
+  // The body of an expansion statement is the context of its code (the
+  // ExpansionStmtDecl, which is dependent), and the lambda it is in is the
+  // current one: the full expression is in the call operator, as
+  // ActOnFinishFullExpr, which got here, finds it. Taking the declaration of
+  // the expansion statement for the context left the potential captures of
+  // the body, which this walk resets, to the next full expression of the
+  // lambda (the capture of `a` in `template for (...) { s += a; } return s;`
+  // asserted there, in a context that is not dependent).
+  while (isa_and_nonnull<CapturedDecl>(DC) ||
+         isa_and_nonnull<ExpansionStmtDecl>(DC))
     DC = DC->getParent();
-  // Expansion statements can leave the current lambda scope on the
-  // FunctionScopes stack while CurContext refers to the enclosing expansion
-  // context. In that case the potential-capture walk below is not valid: it
-  // assumes that the lambda call operator and CurContext are synchronized.
+  // The code of an expansion statement is written once and made again for each
+  // element, and what is wrong with it (a variable that the lambda cannot
+  // capture) is told in the copies, where the notes say which statement they
+  // are of; the capture is made here (a generic lambda is not given another
+  // when it is specialized), and is not told twice.
+  bool InExpansionStmtPattern = false;
+  for (DeclContext *C = S.CurContext; C && C != DC; C = C->getParent())
+    InExpansionStmtPattern |= isa<ExpansionStmtDecl>(C);
+  // The current lambda scope can still be on the FunctionScopes stack while
+  // CurContext refers to another context (#169). In that case the
+  // potential-capture walk below is not valid: it assumes that the lambda call
+  // operator and CurContext are synchronized.
   if (CurrentLSI->AfterParameterList && CurrentLSI->CallOperator != DC)
     return;
 #ifndef NDEBUG
@@ -8035,7 +8052,8 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
     const bool IsVarNeverAConstantExpression =
         IsResultName ||
         VariableCanNeverBeAConstantExpression(UnderlyingVar, S.Context);
-    if (!IsFullExprInstantiationDependent || IsVarNeverAConstantExpression) {
+    if (!InExpansionStmtPattern &&
+        (!IsFullExprInstantiationDependent || IsVarNeverAConstantExpression)) {
       // This full expression is not instantiation dependent or the variable
       // can not be used in a constant expression - which means
       // this variable must be odr-used here, so diagnose a

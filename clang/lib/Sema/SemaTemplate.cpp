@@ -11776,7 +11776,17 @@ bool Sema::IsInsideALocalClassWithinATemplateFunction() {
   while (DC) {
     if (CXXRecordDecl *RD = dyn_cast<CXXRecordDecl>(CurContext)) {
       const FunctionDecl *FD = RD->isLocalClass();
-      return (FD && FD->getTemplatedKind() != FunctionDecl::TK_NonTemplate);
+      // The function that the class is local to is a template, or is in a
+      // template without being one (the call operator of a lambda in a
+      // function template, a member function of a class template). What the
+      // members of the class name is what is local to that function, and the
+      // bodies that are parsed at the end of the translation unit do not find
+      // it. The structural hash that the name of a match in the signature of a
+      // function template is made from (ODRHash) has the bodies of the members
+      // of a local class of a lambda there, and a body that is parsed later is
+      // not in it.
+      return (FD && (FD->getTemplatedKind() != FunctionDecl::TK_NonTemplate ||
+                     FD->isDependentContext()));
     } else if (DC->isTranslationUnit() || DC->isNamespace())
       return false;
 

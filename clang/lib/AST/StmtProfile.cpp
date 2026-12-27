@@ -40,6 +40,15 @@ namespace {
     bool Structural;
 
   public:
+    /// Profile what is written, not the form that it is built in (Structural):
+    /// the implicit conversions are what the types of the operands say, and the
+    /// call of a member function is a call when the class of the object is
+    /// dependent. A type that the predicate declares is dependent where the
+    /// function is a template and the specifier is parsed with it, and is not
+    /// where it is parsed before the function is made, so that the same text is
+    /// built in the one form and in the other (see hasSameContractPredicate).
+    bool Textual = false;
+
     StmtProfiler(llvm::FoldingSetNodeID &ID, bool Canonical,
                  bool ProfileLambdaExpr, bool Structural = false)
         : ID(ID), Canonical(Canonical), ProfileLambdaExpr(ProfileLambdaExpr),
@@ -47,15 +56,14 @@ namespace {
 
     virtual ~StmtProfiler() {}
 
-    /// Whether the profile covers what the candidates of a case condition that
-    /// was expanded hold (see VisitMatchTestExpr()).
-    virtual bool profilesCaseConditionCandidates() const { return true; }
-
     void VisitStmt(const Stmt *S);
     void VisitMatchPattern(const MatchPattern *P);
 
     void VisitStmtNoChildren(const Stmt *S) {
-      HandleStmtClass(S->getStmtClass());
+      Stmt::StmtClass SC = S->getStmtClass();
+      if (Textual && SC == Stmt::CXXMemberCallExprClass)
+        SC = Stmt::CallExprClass;
+      HandleStmtClass(SC);
     }
 
     virtual void HandleStmtClass(Stmt::StmtClass SC) = 0;
@@ -90,6 +98,10 @@ namespace {
     /// Visit a template name that occurs within an expression or
     /// statement.
     virtual void VisitTemplateName(TemplateName Name) = 0;
+
+    /// The source range of the code that is hashed, as the ODR hash that the
+    /// profile is made for has it (see ODRHash::setWrittenRange).
+    virtual SourceRange getWrittenRange() const { return SourceRange(); }
 
     /// Visit template arguments that occur within an expression or
     /// statement.
@@ -131,10 +143,17 @@ namespace {
   }
 
   /// Whether \p D is declared in the code of a lambda or of a do-expression
-  /// (or in a class that is), not outside the predicate.
+  /// (or in a class that is), not outside the predicate. A do-expression that
+  /// is parsed with the function that its specifier is of (the specifier of a
+  /// member function that is declared in its class is parsed when the function
+  /// is) declares in that function: the hidden function that holds the body of
+  /// a do-expression in the specifier of a declaration that is made after it
+  /// is not there. What a function declares in the predicate that is written
+  /// on it is what the predicate declares, whichever of the two it is.
   bool isDeclaredByPredicateCode(const Decl *D) {
     for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
-      if (isLambdaCallOperator(DC) || isDoExprBodyContext(DC))
+      if (isLambdaCallOperator(DC) || isDoExprBodyContext(DC) ||
+          isa<FunctionDecl>(DC))
         return true;
     return false;
   }
@@ -159,6 +178,32 @@ namespace {
 
     void VisitDecl(const Decl *D) override {
       ID.AddInteger(D ? D->getKind() : 0);
+
+      // A variable that a do-expression or a match declares where it is
+      // written in a declaration (the trailing return type of a function
+      // template, a default argument) is not named by its address: each
+      // declaration of the template declares one of its own, and the
+      // declarations that have the same text are the same declaration
+      // ([temp.over.link]). It is named by the order its code declares it in,
+      // as the code of a predicate is (see below).
+      if (Canonical && !Structural && D) {
+        const auto *Var = dyn_cast<VarDecl>(D);
+        if (const auto *Binding = dyn_cast<BindingDecl>(D))
+          Var = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+        if (Var && !isa<ParmVarDecl>(Var) &&
+            isDoExprBodyContext(Var->getDeclContext())) {
+          auto [Pos, IsNew] = DeclaredLocals.try_emplace(
+              D->getCanonicalDecl(), DeclaredLocals.size());
+          ID.AddInteger(Pos->second);
+          if (IsNew) {
+            VisitType(cast<ValueDecl>(D)->getType());
+            if (const auto *Decomposition = dyn_cast<DecompositionDecl>(D))
+              for (const BindingDecl *B : Decomposition->bindings())
+                VisitDecl(B);
+          }
+          return;
+        }
+      }
 
       if (Structural && D) {
         // An automatic variable (a binding included) is declared by the
@@ -212,6 +257,7 @@ namespace {
               // enumerators and their values.
               ODRHash TagHash;
               TagHash.setHashLambdaBodies();
+              TagHash.setWrittenRange(getWrittenRange());
               if (const auto *Enum = dyn_cast<EnumDecl>(Tag);
                   Enum && Enum->isCompleteDefinition())
                 TagHash.AddEnumDecl(Enum->getDefinition());
@@ -343,6 +389,14 @@ namespace {
     void VisitNestedNameSpecifier(NestedNameSpecifier NNS) override {
       if (Canonical)
         NNS = NNS.getCanonical();
+      // A type that the statement declares ('E::B' of a local enumeration) is
+      // the one that each declaration declares, and is named by what it holds.
+      if (Structural && NNS.getKind() == NestedNameSpecifier::Kind::Type &&
+          typeHasStructureOfItsOwn(QualType(NNS.getAsType(), 0))) {
+        ID.AddInteger(llvm::to_underlying(NNS.getKind()));
+        VisitType(QualType(NNS.getAsType(), 0));
+        return;
+      }
       NNS.Profile(ID);
     }
 
@@ -362,13 +416,11 @@ namespace {
                        /*Structural=*/Hash.hashesLambdaBodies()),
           Hash(Hash) {}
 
-  private:
-    // The ODR hash is what the mangling of a match expression in a signature
-    // and the check of the definitions of a declaration across modules are made
-    // of: it keeps the value it had for the statements that it does not tell
-    // apart by the candidates of an expanded case condition.
-    bool profilesCaseConditionCandidates() const override { return false; }
+    SourceRange getWrittenRange() const override {
+      return Hash.getWrittenRange();
+    }
 
+  private:
     void HandleStmtClass(Stmt::StmtClass SC) override {
       if (SC == Stmt::UnresolvedLookupExprClass) {
         // Pretend that the name looked up is a Decl due to how templates
@@ -418,6 +470,15 @@ namespace {
               ID.AddBoolean(Var->isConstexpr());
               Hash.AddAttributes(Var);
             }
+          } else if (const auto *Fn = dyn_cast<FunctionDecl>(D);
+                     Fn && Fn->getDeclContext()->isFunctionOrMethod() &&
+                     !isa<CXXMethodDecl>(Fn)) {
+            // A function that the lambda declares (a declaration in a block):
+            // its type, with the exception specification that it is written
+            // with, and what it is declared with.
+            Hash.AddQualType(Fn->getType());
+            ID.AddInteger(Fn->getStorageClass());
+            Hash.AddAttributes(Fn);
           } else if (const auto *Enum = dyn_cast<EnumDecl>(D);
                      Enum && Enum->getDeclContext()->isFunctionOrMethod() &&
                      Enum->isCompleteDefinition()) {
@@ -425,6 +486,7 @@ namespace {
             // values and its underlying type.
             ODRHash EnumHash;
             EnumHash.setHashLambdaBodies();
+            EnumHash.setWrittenRange(getWrittenRange());
             EnumHash.AddEnumDecl(Enum->getDefinition());
             ID.AddInteger(EnumHash.CalculateHash());
           } else if (const auto *Class = dyn_cast<CXXRecordDecl>(D);
@@ -434,6 +496,7 @@ namespace {
             // well, whose bodies the hash of a name is not.
             ODRHash ClassHash;
             ClassHash.setHashLambdaBodies();
+            ClassHash.setWrittenRange(getWrittenRange());
             ClassHash.AddCXXRecordDecl(Class->getDefinition());
             ID.AddInteger(ClassHash.CalculateHash());
           }
@@ -486,7 +549,14 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
     VisitMatchPattern(static_cast<const ParenPattern *>(P)->getSubPattern());
     return;
   case MatchPattern::DeclarationPatternClass:
-    if (Structural)
+    // (A declaration that is named by the order it is declared in, see
+    // VisitDecl(), is profiled where it is declared: what names it later is
+    // told apart from the declaration that comes after it by the order.)
+    if (Structural ||
+        (Canonical && isDoExprBodyContext(
+                          static_cast<const DeclarationPattern *>(P)
+                              ->getDeclaration()
+                              ->getDeclContext())))
       VisitDecl(static_cast<const DeclarationPattern *>(P)->getDeclaration());
     VisitType(static_cast<const DeclarationPattern *>(P)
                   ->getDeclaration()
@@ -565,7 +635,7 @@ void StmtProfiler::VisitAttributedStmt(const AttributedStmt *S) {
     ID.AddInteger(A->getKind());
   if (Structural) {
     ODRHash Attrs;
-    Attrs.AddAttributes(S->getAttrs());
+    Attrs.AddAttributes(S->getAttrs(), /*SM=*/nullptr, /*IncludeImplicit=*/true);
     ID.AddInteger(Attrs.CalculateHash());
   }
 }
@@ -632,20 +702,22 @@ void StmtProfiler::VisitGCCAsmStmt(const GCCAsmStmt *S) {
   VisitStmt(S);
   ID.AddBoolean(S->isVolatile());
   ID.AddBoolean(S->isSimple());
-  VisitExpr(S->getAsmStringExpr());
+  // The strings are what the statement is: 'asm("")' is not 'asm("nop")'
+  // (VisitExpr does not profile the bytes of a string literal, Visit does).
+  Visit(S->getAsmStringExpr());
   ID.AddInteger(S->getNumOutputs());
   for (unsigned I = 0, N = S->getNumOutputs(); I != N; ++I) {
     ID.AddString(S->getOutputName(I));
-    VisitExpr(S->getOutputConstraintExpr(I));
+    Visit(S->getOutputConstraintExpr(I));
   }
   ID.AddInteger(S->getNumInputs());
   for (unsigned I = 0, N = S->getNumInputs(); I != N; ++I) {
     ID.AddString(S->getInputName(I));
-    VisitExpr(S->getInputConstraintExpr(I));
+    Visit(S->getInputConstraintExpr(I));
   }
   ID.AddInteger(S->getNumClobbers());
   for (unsigned I = 0, N = S->getNumClobbers(); I != N; ++I)
-    VisitExpr(S->getClobberExpr(I));
+    Visit(S->getClobberExpr(I));
   ID.AddInteger(S->getNumLabels());
   for (auto *L : S->labels())
     VisitDecl(L->getLabel());
@@ -1690,6 +1762,18 @@ void StmtProfiler::VisitConstantExpr(const ConstantExpr *S) {
 }
 
 void StmtProfiler::VisitDeclRefExpr(const DeclRefExpr *S) {
+  // An enumerator that the predicate declares, named with the enumeration
+  // ('E::B'): a name that depends on the enumeration (which is, where the
+  // function is a template and the specifier is parsed with it) is not looked
+  // up yet, and is the name that is written, with what it is written in.
+  if (Textual && S->hasQualifier() && isa<EnumConstantDecl>(S->getDecl()) &&
+      isDeclaredByPredicateCode(S->getDecl())) {
+    HandleStmtClass(Stmt::DependentScopeDeclRefExprClass);
+    VisitName(S->getDecl()->getDeclName());
+    VisitNestedNameSpecifier(S->getQualifier());
+    ID.AddBoolean(false);
+    return;
+  }
   VisitExpr(S);
   if (!Canonical)
     VisitNestedNameSpecifier(S->getQualifier());
@@ -1858,6 +1942,10 @@ void StmtProfiler::VisitCastExpr(const CastExpr *S) {
 }
 
 void StmtProfiler::VisitImplicitCastExpr(const ImplicitCastExpr *S) {
+  if (Textual) {
+    Visit(S->getSubExpr());
+    return;
+  }
   VisitCastExpr(S);
   ID.AddInteger(S->getValueKind());
 }
@@ -2464,14 +2552,24 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
     ID.AddBoolean(S->hasExplicitParameters());
     ID.AddBoolean(S->hasExplicitResultType());
     const CXXRecordDecl *Lambda = S->getLambdaClass();
+    // What the captures are is what the lambda says (the capture default and
+    // the captures that are written, with what they are initialized with), not
+    // what it is made of when it is complete: an implicit capture is derived
+    // from the body, and whether it is recorded depends on where the lambda is
+    // parsed (the specifier of a member function template that is declared in
+    // its class has none, the one of its out-of-line declaration has the
+    // capture of the parameter), not on the text. Taking it into the profile
+    // made the same text two predicates.
     for (const auto &Capture : Lambda->captures()) {
+      if (Capture.isImplicit())
+        continue;
       ID.AddInteger(Capture.getCaptureKind());
-      ID.AddBoolean(Capture.isImplicit());
       if (Capture.capturesVariable())
         VisitDecl(Capture.getCapturedVar());
     }
     ODRHash Hasher;
     Hasher.setHashLambdaBodies();
+    Hasher.setWrittenRange(getWrittenRange());
     for (auto *SubDecl : Lambda->decls()) {
       FunctionDecl *Call = nullptr;
       if (auto *FTD = dyn_cast<FunctionTemplateDecl>(SubDecl)) {
@@ -2502,12 +2600,19 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
       }
     }
     ID.AddInteger(Hasher.CalculateHash());
-    for (const Stmt *Child : S->children()) {
+    // The initializers of the captures that are written, and the body (the last
+    // of the children).
+    auto Init = S->capture_init_begin();
+    for (const LambdaCapture &Capture : S->captures()) {
+      const Stmt *Child = *Init++;
+      if (Capture.isImplicit())
+        continue;
       if (Child)
         Visit(Child);
       else
         ID.AddInteger(0);
     }
+    Visit(S->getBody());
     return;
   }
 
@@ -3133,9 +3238,9 @@ void StmtProfiler::VisitMatchTestExpr(const MatchTestExpr *S) {
   // the condition after its `and`, the handler and the increment of a for
   // statement are not children of the statement that holds the condition (the
   // statement keeps an empty compound statement where the handler was written),
-  // and two statements that differ in them are not the same statement.
-  if (!profilesCaseConditionCandidates())
-    return;
+  // and two statements that differ in them are not the same statement (for
+  // the ODR hash as well: two definitions of a function that differ in the
+  // handler of an or-pattern are not the same definition).
   ID.AddInteger(S->getInstantiations().size());
   for (const MatchTestInstantiation &Instantiation : S->getInstantiations()) {
     ID.AddBoolean(Instantiation.Condition);
@@ -3562,12 +3667,14 @@ bool clang::hasSameContractPredicate(const ASTContext &Context, const Expr *X,
   if (!X || !Y)
     return false;
   llvm::FoldingSetNodeID IDX, IDY;
-  StmtProfilerWithPointers(IDX, Context, /*Canonical=*/true,
-                           /*ProfileLambdaExpr=*/false, /*Structural=*/true)
-      .Visit(X);
-  StmtProfilerWithPointers(IDY, Context, /*Canonical=*/true,
-                           /*ProfileLambdaExpr=*/false, /*Structural=*/true)
-      .Visit(Y);
+  for (auto [ID, E] : {std::pair<llvm::FoldingSetNodeID &, const Expr *>(IDX, X),
+                       std::pair<llvm::FoldingSetNodeID &, const Expr *>(IDY, Y)}) {
+    StmtProfilerWithPointers Profiler(ID, Context, /*Canonical=*/true,
+                                      /*ProfileLambdaExpr=*/false,
+                                      /*Structural=*/true);
+    Profiler.Textual = true;
+    Profiler.Visit(E);
+  }
   return IDX == IDY;
 }
 

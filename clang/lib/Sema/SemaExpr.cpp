@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CheckExprLifetime.h"
+#include "InstantiationContexts.h"
 #include "StdLookup.h"
 #include "TreeTransform.h"
 #include "UsedDeclVisitor.h"
@@ -3684,7 +3685,10 @@ ExprResult Sema::BuildDeclarationNameExpr(
   const ContractConstification Constification = getContractConstification(VD);
   bool ApplyConstification = Constification == CC_ApplyConst;
 
-  if (ApplyConstification)
+  // (A type that is const already, whatever the way: the type of the result of
+  // a function that returns a reference to const is the deduced 'const int', and
+  // is not written 'const const int' in a diagnostic.)
+  if (ApplyConstification && !type.isConstQualified())
     type = type.withConst();
   // Inside an expression-macro body a parameter names the reflection of the
   // argument expression bound to it (or the raw token sequence), not a value
@@ -14490,7 +14494,7 @@ static void diagnoseTautologicalComparison(Sema &S, SourceLocation Loc,
   QualType RHSType = RHS->getType();
   if (LHSType->hasFloatingRepresentation() ||
       (LHSType->isBlockPointerType() && !BinaryOperator::isEqualityOp(Opc)) ||
-      S.inTemplateInstantiation())
+      inTemplateInstantiationOutsideExpansionStmt(S))
     return;
 
   // WebAssembly Tables cannot be compared, therefore shouldn't emit
@@ -22672,9 +22676,12 @@ bool Sema::tryCaptureVariable(
     unsigned FSIndex = FunctionScopes.size() - 1;
     // When we're parsing the lambda parameter list, the current DeclContext is
     // NOT the lambda but its parent. So move away the current LSI before
-    // aligning DC and FunctionScopeIndexToStopAt.
+    // aligning DC and FunctionScopeIndexToStopAt. (An expansion statement is
+    // in the body: the parameter list is behind the scope, as the flag of a
+    // specialization of a generic lambda, which is not set, does not say.)
     if (auto *LSI = dyn_cast<LambdaScopeInfo>(FunctionScopes[FSIndex]);
-        FSIndex && LSI && !LSI->AfterParameterList)
+        FSIndex && LSI && !LSI->AfterParameterList &&
+        !isa<ExpansionStmtDecl>(CurContext))
       --FSIndex;
     assert(MaxFunctionScopesIndex <= FSIndex &&
            "FunctionScopeIndexToStopAt should be no greater than FSIndex into "

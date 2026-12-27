@@ -236,6 +236,20 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
   DelayTemplateIdDestructionRAII DontDestroyTemplateIds(
       *this, /*DelayTemplateIdDestruction=*/true);
 
+  // The parameters that the 'auto' of the parameters of the function are
+  // ('int f(const auto q) pre(...)') are the template parameters of a level of
+  // their own, which the parse of the predicate is in: the lambdas that are
+  // written in it ('[&](auto a) {...}') have their template parameters one
+  // level further in, or they are the parameters of the same level ('a' and
+  // 'q' would be the same type), and what the call of one is called with is not
+  // deduced. A function that is declared in its class is not affected: its
+  // specifiers are parsed after the function is, with the level in place.
+  TemplateParameterDepthRAII TerseTemplateDepth(TemplateParameterDepth);
+  if (const TemplateParameterList *Terse =
+          DeclarationInfo.getInventedTemplateParameterList();
+      Terse && TemplateParameterDepth <= Terse->getDepth())
+    TerseTemplateDepth.addDepth(Terse->getDepth() + 1 - TemplateParameterDepth);
+
   std::optional<QualType> CachedType;
   auto ReturnTypeResolver = [&]() {
     if (!CachedType) {

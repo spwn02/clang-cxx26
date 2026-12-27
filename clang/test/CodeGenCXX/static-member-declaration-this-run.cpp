@@ -168,6 +168,49 @@ template <class T> auto OvT<T>::j(long) -> decltype((m)) { return m; }
 static_assert(Same<decltype(OvT<char>::j(1)), char>::value);
 static_assert(Same<decltype(OvT<char>{}.j(1L)), char &>::value);
 
+// The overloads are templates (written, deduced from 'auto'), the definition is
+// the specialization that a template-id names, or the parameter types of the
+// class are dependent.
+struct Tpl {
+  int m;
+  template <class U> static auto h(U) -> decltype((m));
+  template <class U> static auto i(U) -> decltype((m));
+  auto i(long) -> decltype((m));
+  static auto f(auto) -> decltype((m));
+  auto f(long) -> decltype((m));
+  static auto g(auto *) -> decltype((m));
+  auto g(long) -> decltype((m));
+  static auto r(auto &&) -> decltype((m));
+  auto r(long) -> decltype((m));
+};
+template <> auto Tpl::h<char>(char) -> decltype((m)) { static int s = 21; return s; }
+template <> auto Tpl::i<char>(char) -> decltype((m)) { static int s = 22; return s; }
+template <class U> auto Tpl::i(U) -> decltype((m)) { static int s = 23; return s; }
+auto Tpl::i(long) -> decltype((m)) { return m; }
+auto Tpl::f(auto) -> decltype((m)) { static int s = 24; return s; }
+auto Tpl::f(long) -> decltype((m)) { return m; }
+auto Tpl::g(auto *) -> decltype((m)) { static int s = 25; return s; }
+auto Tpl::g(long) -> decltype((m)) { return m; }
+auto Tpl::r(auto &&) -> decltype((m)) { static int s = 26; return s; }
+auto Tpl::r(long) -> decltype((m)) { return m; }
+static_assert(Same<decltype(Tpl::h<char>('a')), int &>::value);
+static_assert(Same<decltype(Tpl::f(1)), int &>::value);
+static_assert(Same<decltype(Tpl{}.f(1L)), int &>::value);
+
+template <class T> struct Dep {
+  T m;
+  static auto i(T) -> decltype((m));
+  auto i(long) -> decltype((m));
+  static auto j(T *) -> T;
+  auto j(int) -> decltype(m);
+};
+template <class T> auto Dep<T>::i(T) -> decltype((m)) { static T s = T(31); return s; }
+template <class T> auto Dep<T>::i(long) -> decltype((m)) { return m; }
+template <class T> auto Dep<T>::j(T *) -> T { return T(32); }
+template <class T> auto Dep<T>::j(int) -> decltype(m) { return m; }
+static_assert(Same<decltype(Dep<char>::i('a')), char &>::value);
+static_assert(Same<decltype(Dep<char>{}.i(1L)), char &>::value);
+
 int main() {
   Init i;
   if (i.d != 20 + 2 * int(sizeof(int)))
@@ -193,5 +236,16 @@ int main() {
   OvT<char> ot{9};
   if (OvT<char>::j(1) != 7 || ot.j(1L) != 9)
     return 9;
+  Tpl t{4};
+  int *ip = nullptr;
+  if (Tpl::h<char>('a') != 21 || Tpl::i<char>('a') != 22 || Tpl::i<int>(1) != 23 ||
+      t.i(1L) != 4)
+    return 10;
+  if (Tpl::f(1) != 24 || t.f(1L) != 4 || Tpl::g(ip) != 25 || t.g(1L) != 4 ||
+      Tpl::r(1) != 26 || t.r(1L) != 4)
+    return 11;
+  Dep<int> d{6};
+  if (Dep<int>::i(1) != 31 || d.i(1L) != 6 || Dep<int>::j(ip) != 32 || d.j(1) != 6)
+    return 12;
   return 0;
 }

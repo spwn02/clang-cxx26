@@ -33,6 +33,7 @@
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/Thunk.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
@@ -864,6 +865,31 @@ void CXXNameMangler::mangle(GlobalDecl GD) {
     llvm_unreachable("unexpected kind of global decl");
 }
 
+namespace {
+/// The closure types whose names are being mangled (see mangleType(QualType)).
+class ClosureTypeInMangling {
+  static llvm::SmallPtrSet<const CXXRecordDecl *, 4> &closures() {
+    static thread_local llvm::SmallPtrSet<const CXXRecordDecl *, 4> Closures;
+    return Closures;
+  }
+
+  const CXXRecordDecl *RD;
+  bool Inserted;
+
+public:
+  explicit ClosureTypeInMangling(const CXXRecordDecl *RD)
+      : RD(RD), Inserted(closures().insert(RD).second) {}
+  ~ClosureTypeInMangling() {
+    if (Inserted)
+      closures().erase(RD);
+  }
+
+  static bool isInMangling(const CXXRecordDecl *RD) {
+    return RD->isLambda() && closures().contains(RD);
+  }
+};
+} // namespace
+
 void CXXNameMangler::mangleFunctionEncoding(GlobalDecl GD) {
   const FunctionDecl *FD = cast<FunctionDecl>(GD.getDecl());
   // <encoding> ::= <function name> <bare-function-type>
@@ -1634,7 +1660,19 @@ void CXXNameMangler::mangleUnqualifiedName(
         mangleOCLDeviceStubName(II);
       else if (IsRegCall)
         mangleRegCallName(II);
-      else
+      else if (FD && FD->isDoExprBody() &&
+               getASTContext().getManglingNumber(FD, Context.isAux()) > 1) {
+        // The body of a do-expression, or of a match expression, that is not
+        // in a function is not an entity, and each of them has this name: what
+        // a body declares has the number of the body in its name, so that two
+        // bodies do not declare two entities with the same one.
+        std::string Name =
+            (II->getName() + "_" +
+             llvm::Twine(getASTContext().getManglingNumber(FD, Context.isAux()) -
+                         2))
+                .str();
+        Out << Name.size() << Name;
+      } else
         mangleSourceName(II);
 
       writeAbiTags(ND, AdditionalAbiTags);
@@ -3149,6 +3187,19 @@ void CXXNameMangler::mangleType(QualType T) {
   if (isSubstitutable && mangleSubstitution(T))
     return;
 
+  // The closure type of a lambda-expression in the declaration of the function
+  // that its name is local to (the trailing requires-clause of the call
+  // operator of a generic lambda) is named by the encoding of that function,
+  // which holds the lambda-expression again. What is met again is the closure
+  // type that is being named: it is named by what is local to the function,
+  // and it is not substituted twice.
+  if (!quals)
+    if (const auto *RD = dyn_cast_or_null<CXXRecordDecl>(ty->getAsTagDecl()))
+      if (ClosureTypeInMangling::isInMangling(RD)) {
+        mangleUnqualifiedName(RD, Context.getEffectiveDeclContext(RD), nullptr);
+        return;
+      }
+
   // If we're mangling a qualified array type, push the qualifiers to
   // the element type.
   if (quals && isa<ArrayType>(T)) {
@@ -3971,7 +4022,13 @@ void CXXNameMangler::mangleType(const RecordType *T) {
   mangleType(static_cast<const TagType*>(T));
 }
 void CXXNameMangler::mangleType(const TagType *T) {
-  mangleName(T->getDecl()->getDefinitionOrSelf());
+  const TagDecl *TD = T->getDecl()->getDefinitionOrSelf();
+  if (const auto *RD = dyn_cast<CXXRecordDecl>(TD); RD && RD->isLambda()) {
+    ClosureTypeInMangling InMangling(RD);
+    mangleName(RD);
+    return;
+  }
+  mangleName(TD);
 }
 
 // <type>       ::= <array-type>
@@ -5463,11 +5520,27 @@ void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
       break;
     }
 
-    case Decl::NonTypeTemplateParm:
+    case Decl::NonTypeTemplateParm: {
       NotPrimaryExpr();
       const NonTypeTemplateParmDecl *PD = cast<NonTypeTemplateParmDecl>(D);
       mangleTemplateParameter(PD->getDepth(), PD->getIndex());
       break;
+    }
+
+    case Decl::ResultName: {
+      // The result of a postcondition ('post(r : ...)') is not an entity with
+      // a name of its own (it is not a variable, and the context that it is
+      // declared in is not the function that has the postcondition until the
+      // function is made): a lambda in the postcondition names it in the return
+      // type of its call operator ('-> decltype(x + r)'), which is part of the
+      // name of the call operator. It is named by the identifier that it is
+      // declared with, in a vendor extended expression (the predicates that
+      // are the same name it the same).
+      NotPrimaryExpr();
+      std::string Name = ("__result_" + D->getName()).str();
+      Out << 'u' << Name.size() << Name << 'E';
+      break;
+    }
     }
   };
 

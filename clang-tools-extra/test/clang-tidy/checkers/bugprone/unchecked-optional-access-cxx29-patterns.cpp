@@ -517,3 +517,114 @@ void else_of_alternatives_joined(Pair p, const absl::optional<int> &opt) {
     // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
   }
 }
+
+// Several operands before the case condition. The chain `a and b and case ...`
+// is `a and (b and case ...)`: the block that tests a pattern evaluates the
+// condition of the statement, and with it every `and` on the way to the case
+// condition, each of them to a value of its own. Those values left the block
+// too, and the states of two alternatives disagreed about them where the
+// statement ends.
+
+bool condition2();
+
+void two_operands_before_the_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (condition() and condition2() and case [0, int a60] or [int a60, 0] = p and (condition() or condition2())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void three_operands_before_the_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (condition() and condition2() and condition() and case [0, int a61] or [int a61, 0] = p and (condition() or condition2())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void two_operands_and_a_case_condition_in_the_rest(Pair p, int r, const absl::optional<int> &opt) {
+  if (condition() and condition2() and case [0, int a62] or [int a62, 0] = p and case 7 = r) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void two_operands_and_alternatives_in_the_rest(Pair p, Pair q, const absl::optional<int> &opt) {
+  if (condition() and condition2() and case [0, int a63] or [int a63, 0] = p and case [0, int b63] or [int b63, 0] = q) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void two_operands_and_a_conditional_in_the_rest(Pair p, const absl::optional<int> &opt) {
+  if (condition() and condition2() and case [0, int a64] or [int a64, 0] = p and (condition() ? condition2() : condition())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void a_plain_case_condition_then_alternatives(Pair p, Pair q, const absl::optional<int> &opt) {
+  if (case [0, int a65] = p and case [0, int b65] or [int b65, 0] = q) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void two_operands_in_a_while(Pair p, const absl::optional<int> &opt) {
+  while (condition() and condition2() and case [0, int a66] or [int a66, 0] = p and (condition() or condition2())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void two_operands_in_a_for(Pair p, const absl::optional<int> &opt) {
+  for (int i = 0; condition() and condition2() and case [0, int a67] or [int a67, 0] = p and (condition() or condition2()); ++i) {
+    sink(i);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void operands_that_check_the_value(Pair p, const absl::optional<int> &opt) {
+  if (opt.has_value() and condition() and case [0, int a68] or [int a68, 0] = p and (condition() or condition2())) {
+    sink(*opt);
+  }
+  sink(*opt);
+  // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void operand_after_a_check_of_the_value(Pair p, const absl::optional<int> &opt) {
+  if (condition() and opt.has_value() and case [0, int a69] or [int a69, 0] = p and (condition() or condition2())) {
+    sink(*opt);
+  }
+}
+
+void negated_check_before_the_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (!opt.has_value() and condition() and case [0, int a70] or [int a70, 0] = p and (condition() or condition2())) {
+    return;
+  }
+  sink(*opt);
+  // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void a_group_of_operands_before_the_alternatives(Pair p, const absl::optional<int> &opt) {
+  if ((condition() or condition2()) and condition() and case [0, int a71] or [int a71, 0] = p and (condition() or condition2())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void a_group_after_an_operand_before_the_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (condition() and (condition() or condition2()) and case [0, int a72] or [int a72, 0] = p and (condition() or condition2())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}

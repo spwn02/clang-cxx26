@@ -285,6 +285,29 @@ static bool isExpandedCaseConditionTest(const CFGBlock &Block,
   return Expanded.Handler != nullptr || !Expanded.Continuations.empty();
 }
 
+/// Clears the values that the block that tests the pattern of an expanded case
+/// condition (see `isExpandedCaseConditionTest()`) gave to the condition of the
+/// statement: the condition itself, the case condition, and every `&&` of the
+/// chain that holds a case condition (`x and y and case P = e` is `x and (y and
+/// case P = e)`: evaluating the condition in the block evaluates the `and` of
+/// `y` too, and gives it a value of its own, as the case condition has).
+static void clearCaseConditionValues(const Expr *E, Environment &Env) {
+  E = MatchTestExpr::getConditionSubExpr(E);
+  if (E == nullptr)
+    return;
+  if (isa<MatchTestExpr>(E)) {
+    Env.clearValue(*E);
+    return;
+  }
+  const auto *BO = dyn_cast<BinaryOperator>(E);
+  if (BO == nullptr || BO->getOpcode() != BO_LAnd ||
+      !MatchTestExpr::containsCaseCondition(E))
+    return;
+  Env.clearValue(*E);
+  clearCaseConditionValues(BO->getLHS(), Env);
+  clearCaseConditionValues(BO->getRHS(), Env);
+}
+
 /// Computes the input state for a given basic block by joining the output
 /// states of its predecessors.
 ///
@@ -391,12 +414,8 @@ computeBlockInputState(const CFGBlock &Block, AnalysisContext &AC) {
     // of two alternatives meet where the statement ends, when one of the
     // blocks before it has an expression that is consumed in another block)
     // needs the values of an expression to agree.
-    if (isExpandedCaseConditionTest(*Pred, Cond)) {
-      Copy.Env.clearValue(*Cond);
-      if (const Expr *Case = getRightmostCaseCondition(Cond);
-          Case != nullptr && Case != Cond)
-        Copy.Env.clearValue(*Case);
-    }
+    if (isExpandedCaseConditionTest(*Pred, Cond))
+      clearCaseConditionValues(Cond, Copy.Env);
     Builder.addOwned(std::move(Copy));
   }
   return std::move(Builder).take();

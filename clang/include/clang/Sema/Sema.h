@@ -17087,6 +17087,21 @@ public:
   /// instantiated from) and return true. Otherwise, return false.
   bool assignExpansionLocalManglingNumber(NamedDecl *D);
 
+  /// \p Var is a variable with static storage duration that a copy of the
+  /// handler of a case condition declares, and the other copies declare
+  /// variables for the same declaration (the copies that give it another type
+  /// declare another variable; those with an initializer of their own, the
+  /// same type). A mangled name is the name of one entity, and the variables of
+  /// the copies of a declaration had the one of the declaration: the ones with
+  /// the same type are one entity ([stmt.dcl]: the handler is one statement;
+  /// the code generator makes them one variable, with one guard, which the copy
+  /// that is reached first initializes), and the ones of another type another
+  /// entity, with a name that every translation unit that has the function
+  /// gives it, as it does the variables that a function declares in more than
+  /// one of its blocks. Gives \p Var the number that makes it so (the number
+  /// of the copies that it is the same variable as, or a new one).
+  void numberStaticLocalOfCaseCopy(VarDecl *Var);
+
   class ExpansionStmtSynthesisRAII {
     Sema &S;
     bool OldValue;

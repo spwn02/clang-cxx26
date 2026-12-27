@@ -199,9 +199,14 @@ AST_MATCHER(CXXTypeidExpr, isPotentiallyEvaluated) {
 
 // Whether a pattern (C++29, P2688) binds a variable to a part of the subject by
 // a reference to non-const (`[int &a, 0]`, `{auto &v}`): the subject has to be
-// mutable for the pattern to apply to it.
-static bool bindsNonConstReference(const MatchPattern *Pattern) {
+// mutable for the pattern to apply to it. What is bound behind an alternative
+// (`{int &v}` of a pointer subject is the pointee) is not the subject itself
+// when \p BehindAlternatives is false.
+static bool bindsNonConstReference(const MatchPattern *Pattern,
+                                   bool BehindAlternatives) {
   if (Pattern == nullptr)
+    return false;
+  if (!BehindAlternatives && isa<AlternativePattern>(Pattern))
     return false;
   if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
     if (const VarDecl *Var = Declaration->getDeclaration()) {
@@ -210,36 +215,41 @@ static bool bindsNonConstReference(const MatchPattern *Pattern) {
           !T.getNonReferenceType().isConstQualified())
         return true;
     }
-  return llvm::any_of(Pattern->children(), bindsNonConstReference);
+  return llvm::any_of(Pattern->children(), [&](const MatchPattern *Child) {
+    return bindsNonConstReference(Child, BehindAlternatives);
+  });
 }
 
 // Matches a match test or a pattern condition, or a match selection with a case
 // whose pattern binds a variable to a part of the subject by a reference to
 // non-const.
-AST_POLYMORPHIC_MATCHER(patternBindsNonConstReference,
-                        AST_POLYMORPHIC_SUPPORTED_TYPES(MatchTestExpr,
-                                                        MatchSelectExpr)) {
+AST_POLYMORPHIC_MATCHER_P(patternBindsNonConstReference,
+                          AST_POLYMORPHIC_SUPPORTED_TYPES(MatchTestExpr,
+                                                          MatchSelectExpr),
+                          bool, BehindAlternatives) {
   if constexpr (std::is_same_v<NodeType, MatchSelectExpr>) {
     for (const MatchCase &Case : Node.getCases())
-      if (bindsNonConstReference(Case.Pattern))
+      if (bindsNonConstReference(Case.Pattern, BehindAlternatives))
         return true;
     return false;
   } else {
-    return bindsNonConstReference(Node.getPattern());
+    return bindsNonConstReference(Node.getPattern(), BehindAlternatives);
   }
 }
 
 // The first match test, pattern condition or match selection in \p Stm whose
 // subject is matched by \p Subject and that has a pattern that binds a
-// reference to non-const to a part of it.
+// reference to non-const to a part of it (see bindsNonConstReference()).
 static const Stmt *findPatternReferenceBinding(
     const ast_matchers::internal::Matcher<Expr> &Subject, const Stmt &Stm,
-    ASTContext &Context) {
+    ASTContext &Context, bool BehindAlternatives = true) {
   const auto Matches = match(
       findAll(expr(anyOf(matchTestExpr(hasMatchSubject(Subject),
-                                       patternBindsNonConstReference()),
+                                       patternBindsNonConstReference(
+                                           BehindAlternatives)),
                          matchSelectExpr(hasMatchSubject(Subject),
-                                         patternBindsNonConstReference())))
+                                         patternBindsNonConstReference(
+                                             BehindAlternatives))))
                   .bind("stmt")),
       Stm, Context);
   return selectFirst<Stmt>("stmt", Matches);
@@ -695,8 +705,16 @@ ExprMutationAnalyzer::Analyzer::findReferenceMutation(const Expr *Exp) {
   // The subject of a pattern that binds a reference to non-const to a part of
   // it (`if (case [int &a, 0] = s)`): the variable that the pattern declares is
   // not in a declaration statement, and what is done with it is not followed.
-  if (const Stmt *Bound =
-          findPatternReferenceBinding(canResolveToExpr(Exp), Stm, Context))
+  // What a pattern binds behind an alternative of a subject that is a pointer
+  // (`{int &v}`) is what it points to, not the pointer: that is a mutation of
+  // the pointee (see findPointeeToNonConst()), and the pointer can be const.
+  const auto IsPointer = hasType(hasUnqualifiedDesugaredType(pointerType()));
+  if (const Stmt *Bound = findPatternReferenceBinding(
+          expr(canResolveToExpr(Exp), unless(IsPointer)), Stm, Context))
+    return Bound;
+  if (const Stmt *Bound = findPatternReferenceBinding(
+          expr(canResolveToExpr(Exp), IsPointer), Stm, Context,
+          /*BehindAlternatives=*/false))
     return Bound;
 
   // Follow non-const reference returned by `operator*()` of move-only classes.

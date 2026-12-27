@@ -14,12 +14,14 @@
 
 #include "clang/AST/ODRHash.h"
 
+#include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclVisitor.h"
 #include "clang/AST/NestedNameSpecifier.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/TypeVisitor.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -27,6 +29,9 @@ using namespace clang;
 
 void ODRHash::AddStmt(const Stmt *S) {
   assert(S && "Expecting non-null pointer.");
+  // The code that is hashed is the first statement that is added.
+  if (HashLambdaBodies && WrittenRange.isInvalid())
+    WrittenRange = S->getSourceRange();
   S->ProcessODRHash(ID, *this);
 }
 
@@ -341,6 +346,7 @@ public:
   unsigned getStructuralFunctionHash(const FunctionDecl *D) {
     ODRHash FunctionHash;
     FunctionHash.setHashLambdaBodies();
+    FunctionHash.setWrittenRange(Hash.getWrittenRange());
     FunctionHash.AddFunctionDecl(D);
     FunctionHash.AddFunctionSpecifiers(D);
     return FunctionHash.CalculateHash();
@@ -429,6 +435,20 @@ public:
     // Handled by the ODRHash for FunctionDecl
 
     Inherited::VisitCXXMethodDecl(D);
+  }
+
+  // A using-declaration of a member of a class that a lambda-expression
+  // defines: what it names ('using A::f;' is not 'using B::f;').
+  void VisitUsingDecl(const UsingDecl *D) {
+    Hash.AddNestedNameSpecifier(D->getQualifier());
+    Hash.AddDeclarationNameInfo(D->getNameInfo());
+    Hash.AddBoolean(D->hasTypename());
+    Inherited::VisitUsingDecl(D);
+  }
+
+  void VisitUsingEnumDecl(const UsingEnumDecl *D) {
+    Hash.AddDecl(D->getEnumDecl());
+    Inherited::VisitUsingEnumDecl(D);
   }
 
   void VisitObjCMethodDecl(const ObjCMethodDecl *Method) {
@@ -658,6 +678,36 @@ void ODRHash::AddCXXRecordDecl(const CXXRecordDecl *Record) {
     AddSubDecl(SubDecl);
   }
 
+  // What the members of a class that a lambda-expression defines are, that the
+  // hash of a class does not take (it is the one that the ODR check of a class
+  // needs, whose members are the ones above): the conversion functions, the
+  // classes and the enumerations that it defines (each with its members), and
+  // the using-declarations.
+  if (HashLambdaBodies) {
+    llvm::SmallVector<const Decl *, 4> Others;
+    for (const Decl *SubDecl : Record->decls()) {
+      if (SubDecl->isImplicit() || SubDecl->getDeclContext() != Record)
+        continue;
+      if (isa<CXXConversionDecl>(SubDecl) || isa<UsingDecl>(SubDecl) ||
+          isa<UsingEnumDecl>(SubDecl) ||
+          (isa<CXXRecordDecl>(SubDecl) &&
+           cast<CXXRecordDecl>(SubDecl)->isThisDeclarationADefinition()) ||
+          (isa<EnumDecl>(SubDecl) &&
+           cast<EnumDecl>(SubDecl)->isCompleteDefinition()))
+        Others.push_back(SubDecl);
+    }
+    ID.AddInteger(Others.size());
+    for (const Decl *SubDecl : Others) {
+      ID.AddInteger(SubDecl->getKind());
+      if (const auto *Nested = dyn_cast<CXXRecordDecl>(SubDecl))
+        AddCXXRecordDecl(Nested);
+      else if (const auto *Enum = dyn_cast<EnumDecl>(SubDecl))
+        AddEnumDecl(Enum);
+      else
+        AddSubDecl(SubDecl);
+    }
+  }
+
   const ClassTemplateDecl *TD = Record->getDescribedClassTemplate();
   AddBoolean(TD);
   if (TD) {
@@ -811,15 +861,25 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   }
 }
 
-void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs) {
+void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs,
+                            const SourceManager *SM, bool IncludeImplicit) {
   // The implicit attributes are what the language or the build adds (a
   // calling convention, the CUDA target, a pragma), the same code can have
   // them in one translation unit and not in another.
   SmallVector<const Attr *, 4> Written;
-  for (const Attr *A : Attrs)
-    if (!A->isImplicit() && !A->isInherited())
-      Written.push_back(A);
-  ID.AddInteger(Written.size());
+  for (const Attr *A : Attrs) {
+    if ((A->isImplicit() && !IncludeImplicit) || A->isInherited())
+      continue;
+    // A pragma applies the attribute to the declaration (the text of the
+    // pragma is not in the code that is hashed): it is not part of the code.
+    if (SM && WrittenRange.isValid() && A->getLocation().isValid() &&
+        !SM->isPointWithin(A->getLocation(), WrittenRange.getBegin(),
+                           WrittenRange.getEnd()))
+      continue;
+    Written.push_back(A);
+  }
+  // As many words as the attributes of a declaration that has none are.
+  ID.AddInteger(static_cast<unsigned>(Written.size()));
   if (Written.empty())
     return;
 
@@ -841,7 +901,8 @@ void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs) {
 void ODRHash::AddAttributes(const Decl *D) {
   if (D->hasAttrs())
     AddAttributes(ArrayRef<const Attr *>(D->getAttrs().begin(),
-                                          D->getAttrs().end()));
+                                          D->getAttrs().end()),
+                  &D->getASTContext().getSourceManager());
   else
     ID.AddInteger(0);
 }
@@ -862,7 +923,25 @@ void ODRHash::AddFunctionSpecifiers(const FunctionDecl *Function) {
       if (const Expr *Noexcept = FPT->getNoexceptExpr())
         AddStmt(Noexcept);
     }
+  } else if (Function->getExceptionSpecSourceRange().isValid()) {
+    // The exception specification that is written is part of the code ('~L()
+    // noexcept(false)' is not '~L()'): the one that is not is what the
+    // declaration has once it is worked out.
+    if (const auto *FPT = Function->getType()->getAs<FunctionProtoType>()) {
+      ID.AddInteger(FPT->getExceptionSpecType());
+      if (const Expr *Noexcept = FPT->getNoexceptExpr())
+        AddStmt(Noexcept);
+    }
   }
+  if (const auto *FPT = Function->getType()->getAs<FunctionProtoType>())
+    ID.AddInteger(FPT->getRefQualifier());
+  // Whether a constructor or a conversion function is explicit is not in its
+  // type: 'explicit L(int)' and 'explicit(false) L(int)' are told, while
+  // 'explicit' and 'explicit(true)' are the same.
+  const ExplicitSpecifier Explicit = ExplicitSpecifier::getFromDecl(Function);
+  ID.AddInteger(llvm::to_underlying(Explicit.getKind()));
+  if (Explicit.getKind() == ExplicitSpecKind::Unresolved)
+    AddStmt(Explicit.getExpr());
   AddAttributes(Function);
 }
 
@@ -1163,6 +1242,25 @@ public:
     ID.AddInteger(T->getNumParams());
     for (auto ParamType : T->getParamTypes())
       AddQualType(ParamType);
+
+    // The code of a lambda-expression is told by what its types are, and
+    // 'void (*)() noexcept' and 'void (&)() &' are not 'void (*)()' (the hash
+    // of a type is the one of the types that the ODR check of a declaration
+    // needs: it does not tell them).
+    if (Hash.hashesLambdaBodies()) {
+      ID.AddInteger(T->getRefQualifier());
+      // An exception specification that is not worked out yet is the one the
+      // type has until it is (see AddFunctionSpecifiers).
+      const ExceptionSpecificationType EST = T->getExceptionSpecType();
+      ID.AddInteger(isUnresolvedExceptionSpec(EST) ? EST_None : EST);
+      if (EST == EST_DependentNoexcept)
+        AddStmt(T->getNoexceptExpr());
+      else if (EST == EST_Dynamic) {
+        ID.AddInteger(T->getNumExceptions());
+        for (QualType Exception : T->exceptions())
+          AddQualType(Exception);
+      }
+    }
 
     VisitFunctionType(T);
   }

@@ -962,7 +962,8 @@ public:
   /// of that type. It does when a capture of it is by copy (a capture that
   /// names it, or an init-capture that is initialized with it), and when the
   /// lambda has the capture default that copies and names it (a use of it that
-  /// is captured when the lambda is substituted).
+  /// is captured when the lambda is substituted). Or, for a generic lambda,
+  /// names it at all (see below).
   bool copiesPlaceholderResult(LambdaExpr *E) {
     struct Finder : RecursiveASTVisitor<Finder> {
       TreeTransform &Self;
@@ -988,7 +989,12 @@ public:
       if (C.getCaptureKind() == LCK_ByCopy && Init)
         Search.TraverseStmt(Init);
     }
-    if (!Search.Found && E->getCaptureDefault() == LCD_ByCopy) {
+    // A generic lambda that names it (by reference as well) is not complete
+    // either: a call of it would make a specialization of its call operator
+    // for the arguments, with the result as it is now (a placeholder for its
+    // type) in its body, that stays when the contract is built again.
+    if (!Search.Found && (E->getCaptureDefault() == LCD_ByCopy ||
+                          E->getLambdaClass()->isGenericLambda())) {
       Search.TraverseStmt(E->getBody());
       if (ContractSpecifierDecl *Contracts =
               E->getCallOperator()->getContracts())
@@ -1019,11 +1025,19 @@ public:
     // outer one is) has a member of the type that the variable has when it is:
     // the closure type cannot be laid out before then, as it was not when the
     // lambda was parsed (see isInScopeOfUnexpandedPattern).
+    //
+    // The same is the lambda that copies a parameter of the generic lambda
+    // that it is in the declaration of ('[](auto x) -> decltype([x] {}())'),
+    // when the generic lambda is made from a pattern in a template: the type
+    // of the parameter is still the one of a template parameter (the call
+    // operator is not declared as a template until its declaration is made),
+    // whatever the context of the parameter says.
     for (const sema::Capture &C : LSI->Captures)
       if (C.isVariableCapture() && C.isCopyCapture()) {
         const ValueDecl *Var = C.getVariable();
         if (Var->getType()->isDependentType() &&
-            !Var->getDeclContext()->isDependentContext())
+            (!Var->getDeclContext()->isDependentContext() ||
+             isa<ParmVarDecl>(Var)))
           return CXXRecordDecl::LDK_AlwaysDependent;
       }
     return static_cast<CXXRecordDecl::LambdaDependencyKind>(
@@ -11706,6 +11720,36 @@ TreeTransform<Derived>::TransformOMPCanonicalLoop(OMPCanonicalLoop *L) {
   return getDerived().TransformStmt(L->getLoopStmt());
 }
 
+/// Ends the full-expressions of a clause that was transformed, as the parser
+/// ends each expression of a clause as it reads it.
+///
+/// A variable that the expression of a clause names in the body of a generic
+/// lambda is a potential capture of the lambda, which is processed where the
+/// full-expression ends: the lambda captures the variable (when it has the
+/// capture-default that does) when the function it is in is instantiated. A
+/// clause that is transformed is not a full-expression of any statement, so the
+/// potential capture stayed on the list of the lambda until the next
+/// full-expression of the body began after it, which never visits what was
+/// there before it began: `#pragma omp parallel num_threads(n)` in the lambda
+/// `[&](auto) { ... }` of a function template did not capture `n`, and the
+/// specialization of the lambda for an argument reported "reference to local
+/// variable 'n' declared in enclosing function".
+static void finishOMPClauseFullExpressions(Sema &S, OMPClause *Clause) {
+  if (!S.CurContext->isDependentContext())
+    return;
+  LambdaScopeInfo *LSI = S.getCurLambda(/*IgnoreNonLambdaCapturingScope=*/true);
+  if (!LSI || !LSI->hasPotentialCaptures())
+    return;
+  for (Stmt *Child : Clause->children())
+    if (auto *ChildExpr = dyn_cast_or_null<Expr>(Child))
+      // (Not a template argument: that its packs are expanded is told when the
+      // clause is made, and the pattern it is in may not be expanded yet.)
+      (void)S.ActOnFinishFullExpr(ChildExpr, ChildExpr->getExprLoc(),
+                                  /*DiscardedValue=*/false,
+                                  /*IsConstexpr=*/false,
+                                  /*IsTemplateArgument=*/true);
+}
+
 template <typename Derived>
 StmtResult TreeTransform<Derived>::TransformOMPExecutableDirective(
     OMPExecutableDirective *D) {
@@ -11728,8 +11772,10 @@ StmtResult TreeTransform<Derived>::TransformOMPExecutableDirective(
       getDerived().getSema().OpenMP().StartOpenMPClause((*I)->getClauseKind());
       OMPClause *Clause = getDerived().TransformOMPClause(*I);
       getDerived().getSema().OpenMP().EndOpenMPClause();
-      if (Clause)
+      if (Clause) {
+        finishOMPClauseFullExpressions(getSema(), Clause);
         TClauses.push_back(Clause);
+      }
     } else {
       TClauses.push_back(nullptr);
     }
@@ -18227,12 +18273,23 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // and no code could be generated for them.
   const auto *GenericLambda = dyn_cast_or_null<CXXRecordDecl>(DC->getParent());
   const bool InGenericLambda = GenericLambda && GenericLambda->isGenericLambda();
+
+  // The initializer of a variable is not an operand of its own, except for a
+  // variable that the body of a do-expression declares: that one is part of
+  // the operand that the do-expression is (a requires-clause, a
+  // static_assert), and the closure type that it holds does not depend on what
+  // is not substituted yet, as one that is written in the operand does not (the
+  // requirement `do { auto l = [] { return 2; }; do_return l() == 3; }` was
+  // satisfied: the call was dependent).
+  const Decl *OperandVariable =
+      getSema().currentEvaluationContext().ManglingContextDecl;
+  const bool InVariableInitializer =
+      OperandVariable && isa<VarDecl>(OperandVariable) &&
+      !(cast<VarDecl>(OperandVariable)->isLocalVarDecl() &&
+        !getSema().DoExprStack.empty());
   if (!InExpansionStmt &&
       (getSema().isUnevaluatedContext() ||
-       (getSema().isConstantEvaluatedContext() &&
-        (!getSema().currentEvaluationContext().ManglingContextDecl ||
-         !isa<VarDecl>(
-             getSema().currentEvaluationContext().ManglingContextDecl)))) &&
+       (getSema().isConstantEvaluatedContext() && !InVariableInitializer)) &&
       (InGenericLambda
            ? getDerived().isGenericLambdaFullySubstituted(DC)
            : (DC->isFileContext() || !DC->getParent()->isDependentContext())))
@@ -20751,6 +20808,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   SmallVector<MatchTestInstantiation, 4> Instantiations;
   Sema::MatchAlternativeSelectionPlan SelectionPlan;
   bool HasViableCandidate = false;
+  // Whether the code that follows the pattern was invalid for a candidate.
+  bool HasInvalidCandidate = false;
   // Why the first candidate that did not apply to the subject did not.
   std::optional<PartialDiagnosticAt> NoViableReason;
 
@@ -20883,8 +20942,16 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
           getDerived().TransformCaseConditionChain(
               Continuation, Handler, Increment, SelectConstexprHandler,
               CandidatePrefix);
-      if (TransformedContinuation.Invalid)
-        return ExprError();
+      if (TransformedContinuation.Invalid) {
+        // What the code of this candidate gets wrong is not what the code of
+        // the other candidates gets wrong (a member that the type of one of the
+        // variables of the pattern does not have, and the type of another has
+        // not): each candidate tells its own.
+        HasInvalidCandidate = true;
+        if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
+          break;
+        continue;
+      }
 
       if (SelectConstexprHandler && TransformedContinuation.Handler) {
         assert(SelectedHandler && !*SelectedHandler &&
@@ -20917,6 +20984,9 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
         (SelectConstexprHandler && SelectedHandler && *SelectedHandler))
       break;
   }
+
+  if (HasInvalidCandidate)
+    return ExprError();
 
   if (!HasViableCandidate || Instantiations.empty()) {
     // The pattern applies to no candidate: that is an error, as it is where the
@@ -21468,6 +21538,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // the first reason; recorded only when the substitution settles it.
     bool RecordApplicability = true;
     bool AllCandidatesNotApplicable = true;
+    bool ArmIsInvalid = false;
     std::optional<PartialDiagnosticAt> NotApplicableReason;
     while (true) {
       SelectionPlan.beginCandidate(ProjectionCache,
@@ -21479,8 +21550,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       TransformCaseResult Result =
           TransformCase(Case, static_cast<unsigned>(CaseIndex), ExpandedCase,
                         ConstexprConditionValue, DiscardedByConstexpr);
-      if (Result == TransformCaseResult::Error)
-        return ExprError();
+      if (Result == TransformCaseResult::Error) {
+        // What the code of this candidate gets wrong is not what the code of
+        // the other candidates gets wrong: each candidate tells its own.
+        ArmIsInvalid = true;
+        if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
+          break;
+        continue;
+      }
       RecordApplicability &=
           CaseApplicability.Dependent && CaseApplicability.Settled;
       if (!CaseApplicability.NotApplicable)
@@ -21507,6 +21584,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
         break;
     }
+    if (ArmIsInvalid)
+      return ExprError();
     if (RecordApplicability)
       getSema().NoteMatchCaseInstantiation(
           E->getCases()[CaseIndex].Pattern, LHS.get()->getType(),

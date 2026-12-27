@@ -10008,7 +10008,10 @@ QualType Sema::getDecltypeForExpr(Expr *E) {
   //   entity.
   if (getCurLambda() && isa<ParenExpr>(IDExpr)) {
     if (auto *DRE = dyn_cast<DeclRefExpr>(IDExpr->IgnoreParens())) {
-      if (auto *Var = dyn_cast<VarDecl>(DRE->getDecl())) {
+      // (The result of a postcondition has automatic storage duration, and
+      // is captured like a variable is.)
+      if (auto *Var = dyn_cast<ValueDecl>(DRE->getDecl());
+          Var && isa<VarDecl, ResultNameDecl>(Var)) {
         QualType T = getCapturedDeclRefType(Var, DRE->getLocation());
         if (!T.isNull())
           return Context.getLValueReferenceType(T);

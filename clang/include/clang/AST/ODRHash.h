@@ -18,6 +18,7 @@
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TemplateBase.h"
+#include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/FoldingSet.h"
@@ -31,6 +32,7 @@ class Attr;
 class Decl;
 class IdentifierInfo;
 class NestedNameSpecifier;
+class SourceManager;
 class Stmt;
 class TemplateParameterList;
 
@@ -57,6 +59,9 @@ class ODRHash {
   // deserialized can do (the body is read lazily from the call operator).
   bool HashLambdaBodies = false;
 
+  // The code that is hashed, as it is written (see setWrittenRange).
+  SourceRange WrittenRange;
+
 public:
   ODRHash() {}
 
@@ -68,6 +73,15 @@ public:
   /// calculated once the declaration is complete.
   void setHashLambdaBodies(bool Value = true) { HashLambdaBodies = Value; }
   bool hashesLambdaBodies() const { return HashLambdaBodies; }
+
+  /// The source range of the code that is hashed (the first statement added
+  /// sets it when the bodies of lambda-expressions are hashed). The attributes
+  /// of a declaration in it that are not written in it are left out of the
+  /// hash: the ones that a pragma applies (`#pragma clang attribute`) are the
+  /// build's (the same lambda in a header is hashed the same wherever it is
+  /// included), like the implicit ones.
+  void setWrittenRange(SourceRange Range) { WrittenRange = Range; }
+  SourceRange getWrittenRange() const { return WrittenRange; }
 
   // Use this for ODR checking classes between modules.  This method compares
   // more information than the AddDecl class.
@@ -99,13 +113,20 @@ public:
   void AddSubDecl(const Decl *D);
 
   /// The attributes that a declaration or a statement has been given in the
-  /// source (not the implicit ones, which depend on how the code is built), by
+  /// source (not the implicit ones, which depend on how the code is built, nor
+  /// the ones that a pragma applies to a declaration, see setWrittenRange), by
   /// kind and by how they are written, arguments included (the condition of an
   /// assumption, the alignment of a variable). The other methods do not hash
   /// attributes: for ODR checking they are not part of what makes two
   /// definitions the same, for the code of a lambda-expression they are (see
-  /// setHashLambdaBodies).
-  void AddAttributes(ArrayRef<const Attr *> Attrs);
+  /// setHashLambdaBodies). The source manager tells where the attributes are
+  /// (without it, the written range is not looked at). The implicit attributes
+  /// of a statement are written in the code too (a loop that '#pragma unroll'
+  /// or '#pragma clang loop' is in front of has one), unlike those of a
+  /// declaration: \p IncludeImplicit has them in.
+  void AddAttributes(ArrayRef<const Attr *> Attrs,
+                     const SourceManager *SM = nullptr,
+                     bool IncludeImplicit = false);
   void AddAttributes(const Decl *D);
 
   /// What the hash of a function leaves out and the code of a

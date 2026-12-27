@@ -397,3 +397,108 @@ template <class T> struct Bad {
 };
 template <class T> auto Bad<T>::f() -> decltype(this->m) { return T(); } // expected-error {{'this' cannot be used in a static member function declaration}}
 } // namespace OutOfLine
+
+//===----------------------------------------------------------------------===//
+// The definition of a member that has a static and a non-static overload,
+// where the overloads are templates (written as one or deduced from 'auto'),
+// the definition is the specialization that a template-id names, or the class
+// is a template whose parameter types are dependent: the declarator tells which
+// of them it is by what it names and by its parameters, as for the others.
+//===----------------------------------------------------------------------===//
+namespace TemplateOverloads {
+struct M {
+  int m;
+  template <class U> static auto h(U) -> decltype(m);
+  template <class U> static auto i(U) -> decltype(m);
+  auto i(long) -> decltype(m);
+  template <class U> static auto j(U, U) -> decltype(m);
+  template <class U> auto j(U) -> decltype(m);
+  template <class U> static auto k(U) -> decltype(m);
+};
+// A specialization is named by a template-id: its parameters are the ones of
+// the specialization, not the ones of the template (or of the overloads that are
+// not templates).
+template <> auto M::h<char>(char) -> decltype(m) { return 1; }
+template <> auto M::i<char>(char) -> decltype(m) { return 2; }
+template <> auto M::j<char>(char, char) -> decltype(m) { return 3; }
+template <> auto M::k<char>(char) -> decltype(this->m) { return 4; } // expected-error {{'this' cannot be used in a static member function declaration}}
+template <class U> auto M::i(U) -> decltype(m) { return 5; }
+auto M::i(long) -> decltype(this->m) { return m; }
+template <class U> auto M::j(U) -> decltype(this->m) { return m; }
+static_assert(Same<decltype(M::h<char>('a')), int>::value, "");
+static_assert(Same<decltype(M::i<char>('a')), int>::value, "");
+static_assert(Same<decltype(M{}.i(1L)), int>::value, "");
+static_assert(Same<decltype(M::j<char>('a', 'b')), int>::value, "");
+
+template <class T> struct C {
+  T m;
+  // The parameter of the static function depends on the template parameter,
+  // the one of the other does not: they are not the same function.
+  static auto i(T) -> decltype(m);
+  auto i(long) -> decltype(m);
+  static auto j(T *) -> T;
+  auto j(int) -> decltype(m);
+  static auto k(T) -> decltype(m);
+  auto k(T, int) -> decltype(m);
+};
+template <class T> auto C<T>::i(T) -> decltype(m) { return T(); }
+template <class T> auto C<T>::i(long) -> decltype(m) { return m; }
+template <class T> auto C<T>::j(T *) -> T { return T(); }
+template <class T> auto C<T>::j(int) -> decltype(m) { return m; }
+template <class T> auto C<T>::k(T) -> decltype(m) { return T(); }
+template <class T> auto C<T>::k(T, int) -> decltype(m) { return m; }
+static_assert(Same<decltype(C<char>::i('a')), char>::value, "");
+static_assert(Same<decltype(C<char>{}.i(1L)), char>::value, "");
+static_assert(Same<decltype(C<char>::k(1)), char>::value, "");
+static_assert(Same<decltype(C<char>{}.k(1, 2)), char>::value, "");
+
+#if __cplusplus >= 202002L
+struct A {
+  int m;
+  static auto f(auto) -> decltype(m);
+  auto f(long) -> decltype(m);
+  static auto g(auto *) -> decltype(m);
+  auto g(long) -> decltype(m);
+  static auto h(const auto &) -> decltype(m);
+  auto h(long) -> decltype(m);
+  static auto i(auto &&) -> decltype(m);
+  auto i(long) -> decltype(m);
+  static auto j(auto (*)(int)) -> decltype(m);
+  auto j(long) -> decltype(m);
+  static auto k(auto[3]) -> decltype(m);
+  auto k(long) -> decltype(m);
+  static auto l(auto *) -> decltype(m);
+  auto l(long) -> decltype(m);
+};
+template <class T> concept Pointer = __is_pointer(T);
+struct B {
+  int m;
+  static auto f(Pointer auto) -> decltype(m);
+  auto f(long) -> decltype(m);
+  static auto g(Pointer auto *) -> decltype(m);
+  auto g(long) -> decltype(m);
+};
+auto A::f(auto) -> decltype(m) { return 1; }
+auto A::f(long) -> decltype(this->m) { return m; }
+auto A::g(auto *) -> decltype(m) { return 1; }
+auto A::g(long) -> decltype(this->m) { return m; }
+auto A::h(const auto &) -> decltype(m) { return 1; }
+auto A::h(long) -> decltype(this->m) { return m; }
+auto A::i(auto &&) -> decltype(m) { return 1; }
+auto A::i(long) -> decltype(this->m) { return m; }
+auto A::j(auto (*)(int)) -> decltype(m) { return 1; }
+auto A::j(long) -> decltype(this->m) { return m; }
+auto A::k(auto[3]) -> decltype(m) { return 1; }
+auto A::k(long) -> decltype(this->m) { return m; }
+auto A::l(auto *) -> decltype(this->m) { return 1; } // expected-error {{'this' cannot be used in a static member function declaration}}
+auto A::l(long) -> decltype(this->m) { return m; }
+auto B::f(Pointer auto) -> decltype(m) { return 1; }
+auto B::f(long) -> decltype(this->m) { return m; }
+auto B::g(Pointer auto *) -> decltype(m) { return 1; }
+auto B::g(long) -> decltype(this->m) { return m; }
+static_assert(Same<decltype(A::f(1)), int>::value, "");
+static_assert(Same<decltype(A{}.f(1L)), int>::value, "");
+static_assert(Same<decltype(A::h(1)), int>::value, "");
+static_assert(Same<decltype(B::f(static_cast<int *>(nullptr))), int>::value, "");
+#endif
+} // namespace TemplateOverloads

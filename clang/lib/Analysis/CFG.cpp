@@ -3700,12 +3700,13 @@ CFGBlock *CFGBuilder::VisitDeclSubExpr(DeclStmt *DS) {
   assert(DS->isSingleDecl() && "Can handle single declarations only.");
 
   // An expansion statement (`template for`) is represented as a DeclStmt
-  // wrapping an ExpansionStmtDecl. When analyzing a do-expression body, model
-  // its instantiations so control flow within them (e.g. do_return) is visible.
+  // wrapping an ExpansionStmtDecl. The code of its instantiations is part of
+  // the function: model it, so that control flow within it (e.g. do_return) is
+  // visible and the analyses (uninitialized values, unreachable code,
+  // fallthrough) see what the instantiations do.
   if (const auto *ESD = dyn_cast<ExpansionStmtDecl>(DS->getSingleDecl())) {
-    if (BuildOpts.DoExpressionBody)
-      if (CXXExpansionStmt *Exp = ESD->getStmt())
-        return VisitCXXExpansionStmt(Exp);
+    if (CXXExpansionStmt *Exp = ESD->getStmt())
+      return VisitCXXExpansionStmt(Exp);
     return Block;
   }
 
@@ -5252,24 +5253,48 @@ CFGBlock *CFGBuilder::VisitDoReturnStmt(DoReturnStmt *S) {
 
 CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
   // An expansion statement (`template for`) is a compile-time-unrolled sequence
-  // of its instantiations. Model it like a compound statement of those
-  // instantiation bodies, in order, so control flow within them (e.g.
-  // do_return, or falling off the end) is visible. A dependent (not-yet
-  // expanded) expansion has no instantiations to model; treat it as opaque.
+  // of its instantiations: model it like the bodies run one after the other,
+  // so control flow within them (e.g. do_return, or falling off the end) is
+  // visible. A `break` leaves the whole statement, and a `continue` goes on
+  // with the next instantiation. A dependent (not-yet expanded) expansion has
+  // no instantiations to model; treat it as opaque.
   if (E->hasDependentSize())
     return Block;
 
-  CFGBlock *LastBlock = Block;
+  // The code that follows the statement is the successor of the last
+  // instantiation, and the target of a break.
+  CFGBlock *Successor;
+  if (Block) {
+    if (badCFG)
+      return nullptr;
+    Successor = Block;
+  } else
+    Successor = Succ;
+
+  SaveAndRestore save_break(BreakJumpTarget);
+  SaveAndRestore save_continue(ContinueJumpTarget);
+  BreakJumpTarget = JumpTarget(Successor, ScopePos);
+
+  // The instantiations are built from the last one to the first: each one
+  // goes on with the entry of the one after it.
+  CFGBlock *Next = Successor;
   for (unsigned I = E->getNumInstantiations(); I-- > 0;) {
     Stmt *Inst = E->getInstantiation(I);
     if (!Inst)
       continue;
-    if (CFGBlock *NewBlock = Visit(Inst, AddStmtChoice::AlwaysAdd))
-      LastBlock = NewBlock;
+    Block = nullptr;
+    Succ = Next;
+    ContinueJumpTarget = JumpTarget(Next, ScopePos);
+    if (CFGBlock *Entry = addStmt(Inst))
+      Next = Entry;
     if (badCFG)
       return nullptr;
   }
-  return LastBlock;
+  // What comes before the statement is another block, that goes on with the
+  // first instantiation.
+  Block = nullptr;
+  Succ = Next;
+  return Next;
 }
 
 CFGBlock *CFGBuilder::VisitDoStmt(DoStmt *D) {

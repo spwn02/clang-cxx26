@@ -1705,6 +1705,32 @@ bool Sema::isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
   std::string Key = (llvm::Twine(Loc.getRawEncoding()) + ":" +
                      llvm::Twine(DiagID) + ":" + Message)
                         .str();
+  // What the instantiation of a template that a copy makes necessary diagnoses
+  // (a constexpr function, a function whose return type is deduced, a generic
+  // lambda that is declared outside the handler) is code of its own: it is
+  // told for each specialization, as it is where no case condition is, and
+  // what tells the specializations apart is the notes that name them. The key
+  // has them, so that the specialization of the code that each copy has (a
+  // member of a local class, which the notes name alike) is told once.
+  llvm::raw_string_ostream Stack(Key);
+  for (size_t I = CaseCodeDiags.CopyContexts; I < CodeSynthesisContexts.size();
+       ++I) {
+    const CodeSynthesisContext &Ctx = CodeSynthesisContexts[I];
+    // (The instantiation of an expansion statement is how each copy of its
+    // body is made, like the substitution of a lambda: what its notes name is
+    // the index of the copy, and the copies tell the same.)
+    if (Ctx.Kind == CodeSynthesisContext::LambdaExpressionSubstitution ||
+        Ctx.Kind == CodeSynthesisContext::PatternMatchingExpansion ||
+        Ctx.Kind == CodeSynthesisContext::ExpansionStmtInstantiation)
+      continue;
+    Stack << "@" << static_cast<unsigned>(Ctx.Kind) << ":";
+    if (const auto *Entity = dyn_cast_or_null<NamedDecl>(Ctx.Entity))
+      Entity->getNameForDiagnostic(Stack, getPrintingPolicy(),
+                                   /*Qualified=*/true);
+    if (!Ctx.template_arguments().empty())
+      printTemplateArgumentList(Stack, Ctx.template_arguments(),
+                                getPrintingPolicy());
+  }
   return !CaseCodeDiags.Emitted.insert(Key).second && CaseCodeDiags.Copying;
 }
 

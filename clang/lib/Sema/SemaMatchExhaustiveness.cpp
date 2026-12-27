@@ -1308,8 +1308,17 @@ getResolvedPatternDependence(const MatchPattern *Pattern,
       return FromResolvedChildren;
     }
   }
-  for (const MatchPattern *Child : Pattern->children()) {
+  const auto *Or = dyn_cast<OrPattern>(Pattern);
+  for (const auto &[Index, Child] : llvm::enumerate(Pattern->children())) {
     FromChildren |= Child->getDependence();
+    // An alternative of an or-pattern that the check did not take is not
+    // analyzed in this instantiation, so its pack is never expanded, and its
+    // dependence does not tell anything about the arm: the arm covers what the
+    // alternatives that apply cover. (An arm like
+    // `[0, auto&&... r] or [auto&&... r, 2]` stands for one candidate for each
+    // alternative; the pack of the other one stays as it was written.)
+    if (Or && !Instantiation->isViableOrAlternative(Or, Index))
+      continue;
     FromResolvedChildren |= getResolvedPatternDependence(Child, Instantiation);
   }
   // What the pattern adds to the dependence of its children (the arguments of

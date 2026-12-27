@@ -712,7 +712,12 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
   // (see CaseCodeDiagnosticsScope).
   CaseCodeDiagnosticsScope CopiedBody(*this, CaseCodeDiagnosticsScope::Record);
   SmallVector<Stmt *, 4> Instantiations;
-  while (Instantiations.size() < Expansion->getNumInstantiations()) {
+  // What is wrong with a copy can be wrong with that one only (the elements
+  // have other types, other values): the other copies are made to tell, after
+  // one that is invalid, what is wrong with them too.
+  bool AnyInvalid = false;
+  for (unsigned Index = 0, N = Expansion->getNumInstantiations(); Index != N;
+       ++Index) {
     CaseCodeDiagnosticsScope CopyOfBody(*this, CaseCodeDiagnosticsScope::Copy);
 
     ContextRAII CtxGuard(*this, DC, /*NewThis=*/false);
@@ -725,8 +730,7 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
         StmtDecl->getParent()->isDependentContext() ? nullptr : DC);
 
     TemplateArgument TArgs[] = {
-        { Context, llvm::APSInt::get(Instantiations.size()),
-          Context.getSizeType() }
+        { Context, llvm::APSInt::get(Index), Context.getSizeType() }
     };
     MultiLevelTemplateArgumentList MTArgList(StmtDecl, TArgs, true);
     MTArgList.addOuterRetainedLevels(
@@ -742,10 +746,14 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
 
     StmtResult Instantiation = SubstStmt(CombinedBody, MTArgList);
 
-    if (Instantiation.isInvalid())
-      return StmtError();
+    if (Instantiation.isInvalid()) {
+      AnyInvalid = true;
+      continue;
+    }
     Instantiations.push_back(Instantiation.get());
   }
+  if (AnyInvalid)
+    return StmtError();
 
   // Allocate a more permanent buffer to hold pointers to Stmts.
   Stmt **StmtStorage = new (Context) Stmt *[Instantiations.size()];
@@ -805,6 +813,69 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
     Context.setManglingNumber(TD, Offset + MCtx->getManglingNumber(TD, 0));
   }
   return true;
+}
+
+void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var) {
+  // The Microsoft mangler numbers the variables of a function by itself.
+  if (!getLangOpts().CPlusPlus ||
+      Context.getTargetInfo().getCXXABI().isMicrosoft())
+    return;
+  const auto *Function = dyn_cast<FunctionDecl>(Var->getDeclContext());
+  if (!Function)
+    return;
+
+  // The other variables that the copies of the declaration made (the copies
+  // are told apart by what the declaration is: where it was written, the name
+  // and the function that it is in).
+  bool HasCopies = false;
+  VarDecl *SameVariable = nullptr;
+  for (Decl *D : Function->decls()) {
+    auto *Other = dyn_cast<VarDecl>(D);
+    if (!Other || Other == Var || !Other->isStaticLocal() ||
+        Other->getIdentifier() != Var->getIdentifier() ||
+        Other->getLocation() != Var->getLocation())
+      continue;
+    HasCopies = true;
+    if (Context.hasSameType(Other->getType(), Var->getType())) {
+      SameVariable = Other;
+      break;
+    }
+  }
+  // The only copy so far keeps the number of the declaration.
+  if (!HasCopies)
+    return;
+
+  // A number that no other variable of the function with this name has: the
+  // numbers of the function's variables with the name are made in order, in
+  // the numbering of the function (for a function that is an instantiation,
+  // after those that its pattern's variables were given).
+  auto NewNumber = [&](VarDecl *D) {
+    auto [MCtx, ManglingContextDecl] = getCurrentMangleNumberContext(Function);
+    unsigned Offset = 0;
+    if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+        Pattern && Pattern != Function)
+      Offset = Context.getManglingNumberContext(Pattern).getLastManglingNumber(D);
+    // A function whose variables need no stable number (not an inline one)
+    // has the numbers tell the copies' variables apart for the code generator,
+    // and the mangler gives the names its own.
+    MangleNumberingContext &Numbering =
+        MCtx ? *MCtx : Context.getManglingNumberContext(Function);
+    return std::max(2u, Offset + Numbering.getManglingNumber(D, 0) + (MCtx ? 0 : 1));
+  };
+
+  if (SameVariable) {
+    unsigned Number = Context.getManglingNumber(SameVariable);
+    // The variable that was the first of its kind has the number of its
+    // pattern, which the number that tells the same variables apart has to
+    // be.
+    if (Number < 2) {
+      Number = NewNumber(SameVariable);
+      Context.setManglingNumber(SameVariable, Number);
+    }
+    Context.setManglingNumber(Var, Number);
+    return;
+  }
+  Context.setManglingNumber(Var, NewNumber(Var));
 }
 
 ExprResult Sema::ActOnCXXExpansionInitList(SourceLocation LBraceLoc,

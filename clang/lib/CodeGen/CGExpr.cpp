@@ -3599,6 +3599,14 @@ LValue CodeGenFunction::EmitDeclRefLValue(const DeclRefExpr *E) {
       addr = Address(
           var, ConvertTypeForMem(VD->getType()), getContext().getDeclAlign(VD));
 
+    // A variable of an enclosing function that a lambda or a block names
+    // without odr-using it ('(void)x;', the operand of a discarded-value
+    // expression) is not captured: the expression has no use for the value, and
+    // an address is all that it needs to be evaluated.
+    } else if (E->isNonOdrUse()) {
+      addr = CreateMemTemp(VD->getType(), getContext().getDeclAlign(VD),
+                           "nonodr.use");
+
     // No other cases for now.
     } else {
       llvm_unreachable("DeclRefExpr for Decl not entered in LocalDeclMap?");

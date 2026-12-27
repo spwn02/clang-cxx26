@@ -497,6 +497,15 @@ private:
       UnnamedGlobalConstantDeclMap;
   llvm::DenseMap<const Decl*, llvm::Constant *> StaticLocalDeclMap;
   llvm::DenseMap<const Decl*, llvm::GlobalVariable*> StaticLocalDeclGuardMap;
+  /// The variables with static storage duration that the copies of the
+  /// handler of a case condition declare for one declaration, and are one
+  /// variable (see getStaticLocalGroupPrimary).
+  using StaticLocalGroupKey =
+      std::tuple<const DeclContext *, const IdentifierInfo *, unsigned,
+                 unsigned>;
+  llvm::DenseMap<StaticLocalGroupKey, const VarDecl *> StaticLocalGroups;
+  llvm::DenseMap<const VarDecl *, const VarDecl *> StaticLocalPrimaries;
+  bool getStaticLocalGroupKey(const VarDecl &D, StaticLocalGroupKey &Key);
   llvm::DenseMap<const Expr*, llvm::Constant *> MaterializedGlobalTemporaryMap;
 
   llvm::DenseMap<QualType, llvm::Constant *> AtomicSetterHelperFnMap;
@@ -802,12 +811,30 @@ public:
   getOrCreateStaticVarDecl(const VarDecl &D,
                            llvm::GlobalValue::LinkageTypes Linkage);
 
+  /// The variable with static storage duration that is the one of \p D. The
+  /// copies of the handler of a case condition declare a variable each for a
+  /// declaration of one ([stmt.dcl]: the handler is one statement, and is
+  /// reached through the copy of the candidate that matches), when their types
+  /// are the same (the variable of a copy of another type is another one), and
+  /// they have the number that says so (Sema::numberStaticLocalOfCaseCopy):
+  /// they share the global variable and the guard, and each copy initializes
+  /// the variable from where it is, if it is the one that is reached first.
+  /// The variable of the first of them that is emitted is the one of the
+  /// others; \p D for any other variable.
+  const VarDecl *getStaticLocalGroupPrimary(const VarDecl *D);
+
+  /// Whether the variable \p D has a copy that declares the same variable
+  /// (see getStaticLocalGroupPrimary). The initializer of the variable of such
+  /// a group is not a constant that one of the copies makes: it is evaluated
+  /// by the copy that is reached first.
+  bool staticLocalHasCopies(const VarDecl &D);
+
   llvm::GlobalVariable *getStaticLocalDeclGuardAddress(const VarDecl *D) {
-    return StaticLocalDeclGuardMap[D];
+    return StaticLocalDeclGuardMap[getStaticLocalGroupPrimary(D)];
   }
   void setStaticLocalDeclGuardAddress(const VarDecl *D,
                                       llvm::GlobalVariable *C) {
-    StaticLocalDeclGuardMap[D] = C;
+    StaticLocalDeclGuardMap[getStaticLocalGroupPrimary(D)] = C;
   }
 
   Address createUnnamedGlobalFrom(const VarDecl &D, llvm::Constant *Constant,

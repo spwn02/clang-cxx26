@@ -15,6 +15,7 @@
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MangleNumberingContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/Initialization.h"
@@ -2178,8 +2179,43 @@ ExprResult Sema::BuildCaptureInit(const Capture &Cap,
   return InitSeq.Perform(*this, Entity, InitKind, InitExpr);
 }
 
+/// Whether \p Body names the result name of a postcondition whose type is not
+/// deduced yet (the function has a deduced return type, and is not a template
+/// that is instantiated: see Sema::ActOnLambdaExpr).
+static bool namesPlaceholderResultName(const Stmt *Body,
+                                       const DeclContext *Lambda) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    const DeclContext *Lambda;
+    bool Found = false;
+    bool VisitDeclRefExpr(DeclRefExpr *DRE) {
+      // The result name of the postcondition of a lambda that is in this one is
+      // not what is looked for: it has a type of its own.
+      if (auto *RND = dyn_cast<ResultNameDecl>(DRE->getDecl());
+          RND && RND->hasInventedPlaceholderType() &&
+          !Lambda->Encloses(RND->getDeclContext()))
+        Found = true;
+      return !Found;
+    }
+  } Search;
+  Search.Lambda = Lambda;
+  Search.TraverseStmt(const_cast<Stmt *>(Body));
+  return Search.Found;
+}
+
 ExprResult Sema::ActOnLambdaExpr(SourceLocation StartLoc, Stmt *Body) {
   LambdaScopeInfo &LSI = *cast<LambdaScopeInfo>(FunctionScopes.back());
+
+  // A generic lambda that names the result of a postcondition, whose type is
+  // not known (the function has a deduced return type), is not complete until
+  // the contract is built again with the type, as a lambda that copies the
+  // result is not (see ActOnLambdaExpressionAfterIntroducer). A call of it
+  // would make the specialization of its call operator for the arguments, with
+  // a body in which the result has a placeholder for its type: that is not an
+  // instance of anything, stays when the contract is built again, and is
+  // analyzed and emitted as if it were.
+  if (LSI.Lambda->isGenericLambda() && !LSI.Lambda->isDependentLambda() &&
+      namesPlaceholderResultName(Body, LSI.CallOperator))
+    LSI.Lambda->setLambdaDependencyKind(CXXRecordDecl::LDK_AlwaysDependent);
 
   if (LSI.CallOperator->hasAttr<SYCLKernelEntryPointAttr>())
     SYCL().CheckSYCLEntryPointFunctionDecl(LSI.CallOperator);

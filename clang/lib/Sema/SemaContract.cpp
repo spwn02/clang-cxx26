@@ -971,7 +971,17 @@ struct RebuildFunctionContracts
   Decl *TransformDefinition(SourceLocation Loc, Decl *D) {
     auto *Var = dyn_cast<VarDecl>(D);
     bool IsStaticAssert = isa<StaticAssertDecl>(D);
-    if (!IsStaticAssert &&
+    // A class, an enumeration or an alias that a lambda that is a template (a
+    // generic one) declares in its body belongs to the call operator that it
+    // is declared in: the rebuilt lambda has a call operator of its own, and a
+    // member of the class that is named in it (a member access on an object of
+    // the class) is looked up in a class that is a dependent context that the
+    // rebuilt call operator is not the current instantiation of.
+    bool IsLocalType =
+        isa<TagDecl, TypedefNameDecl>(D) &&
+        D->getDeclContext()->isFunctionOrMethod() &&
+        D->getDeclContext()->isDependentContext();
+    if (!IsStaticAssert && !IsLocalType &&
         (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
          !Var->isLocalVarDecl()))
       return Inherited::TransformDefinition(Loc, D);
@@ -990,16 +1000,68 @@ struct RebuildFunctionContracts
     if (!New)
       return nullptr;
     getDerived().transformedLocalDecl(D, {New});
+    if (IsLocalType)
+      transformedMembers(D, New);
     // The names that a structured binding declares are the ones that the
     // predicate refers to, in a lambda body that is rebuilt as well: they are
     // declared again with the structure.
     if (auto *OldDecomposition = dyn_cast<DecompositionDecl>(D))
       if (auto *NewDecomposition = dyn_cast<DecompositionDecl>(New))
-        for (auto [OldBinding, NewBinding] :
-             llvm::zip(OldDecomposition->bindings(),
-                       NewDecomposition->bindings()))
-          getDerived().transformedLocalDecl(OldBinding, {NewBinding});
+        transformedBindings(OldDecomposition, NewDecomposition);
     return New;
+  }
+
+  /// The members of a class, and the enumerators of an enumeration, that is
+  /// declared again: a use of one names the one of the new declaration (a class
+  /// that is instantiated has them in the order it is written, and the ones
+  /// that are declared by the compiler apart).
+  void transformedMembers(Decl *Old, Decl *New) {
+    auto *OldContext = dyn_cast<DeclContext>(Old);
+    auto *NewContext = dyn_cast<DeclContext>(New);
+    if (!OldContext || !NewContext || !isa<TagDecl>(Old))
+      return;
+    auto Written = [](Decl *Member) {
+      return !Member->isImplicit() && !isa<AccessSpecDecl>(Member) &&
+             !isa<FriendDecl>(Member);
+    };
+    auto OldMember = OldContext->decls_begin(), OldEnd = OldContext->decls_end();
+    auto NewMember = NewContext->decls_begin(), NewEnd = NewContext->decls_end();
+    while (true) {
+      while (OldMember != OldEnd && !Written(*OldMember))
+        ++OldMember;
+      while (NewMember != NewEnd && !Written(*NewMember))
+        ++NewMember;
+      if (OldMember == OldEnd || NewMember == NewEnd)
+        return;
+      if ((*OldMember)->getKind() != (*NewMember)->getKind())
+        return;
+      getDerived().transformedLocalDecl(*OldMember, {*NewMember});
+      transformedMembers(*OldMember, *NewMember);
+      ++OldMember;
+      ++NewMember;
+    }
+  }
+
+  /// The bindings of a structured binding declaration that is declared again,
+  /// the ones that a binding that is a nested declaration and a pack ('auto
+  /// [...xs]': one for each of the elements of the pack) declare as well.
+  void transformedBindings(DecompositionDecl *Old, DecompositionDecl *New) {
+    for (auto [OldBinding, NewBinding] :
+         llvm::zip(Old->bindings(), New->bindings())) {
+      getDerived().transformedLocalDecl(OldBinding, {NewBinding});
+      if (OldBinding->isParameterPack() && OldBinding->getBinding() &&
+          NewBinding->getBinding()) {
+        ArrayRef<BindingDecl *> OldElements = OldBinding->getBindingPackDecls();
+        ArrayRef<BindingDecl *> NewElements = NewBinding->getBindingPackDecls();
+        if (OldElements.size() == NewElements.size())
+          for (auto [OldElement, NewElement] :
+               llvm::zip(OldElements, NewElements))
+            getDerived().transformedLocalDecl(OldElement, {NewElement});
+      }
+      if (DecompositionDecl *OldNested = OldBinding->getNestedDecomposition())
+        if (DecompositionDecl *NewNested = NewBinding->getNestedDecomposition())
+          transformedBindings(OldNested, NewNested);
+    }
   }
 
   /// What is transformed is also what the declarations of the predicate that

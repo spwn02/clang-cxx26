@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CheckExprLifetime.h"
+#include "InstantiationContexts.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -12032,7 +12033,7 @@ static bool CheckTautologicalComparison(Sema &S, BinaryOperator *E,
                                         Expr *Constant, Expr *Other,
                                         const llvm::APSInt &Value,
                                         bool RhsConstant) {
-  if (S.inTemplateInstantiation())
+  if (inTemplateInstantiationOutsideExpansionStmt(S))
     return false;
 
   Expr *OriginalOther = Other;
@@ -13859,8 +13860,9 @@ void Sema::DiagnoseAlwaysNonNullPointer(Expr *E,
   }
 
   // Complain if we are converting a lambda expression to a boolean value
-  // outside of instantiation.
-  if (!inTemplateInstantiation()) {
+  // outside of instantiation (of a template: see
+  // inTemplateInstantiationOutsideExpansionStmt).
+  if (!inTemplateInstantiationOutsideExpansionStmt(*this)) {
     if (const auto *MCallExpr = dyn_cast<CXXMemberCallExpr>(E)) {
       if (const auto *MRecordDecl = MCallExpr->getRecordDecl();
           MRecordDecl && MRecordDecl->isLambda()) {

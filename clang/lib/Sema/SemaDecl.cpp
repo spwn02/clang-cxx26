@@ -2045,7 +2045,11 @@ static bool ShouldDiagnoseUnusedDecl(const LangOptions &LangOpts,
 
   // Except for labels, we only care about unused decls that are local to
   // functions.
-  bool WithinFunction = D->getDeclContext()->isFunctionOrMethod();
+  // The code of an expansion statement is in the function that holds it.
+  const DeclContext *Context = D->getDeclContext();
+  while (isa<ExpansionStmtDecl>(Context))
+    Context = Context->getParent();
+  bool WithinFunction = Context->isFunctionOrMethod();
   if (const auto *R = dyn_cast<CXXRecordDecl>(D->getDeclContext()))
     // For dependent types, the diagnostic is deferred.
     WithinFunction =
