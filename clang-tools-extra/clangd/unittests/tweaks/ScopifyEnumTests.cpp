@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "TestTU.h"
 #include "TweakTesting.h"
 #include "gtest/gtest.h"
 
@@ -134,6 +135,43 @@ E func(E in)
     out = E::V3;
   return out;
 }
+)cpp";
+  FileName = "Test.cpp";
+  SCOPED_TRACE(Original);
+  EXPECT_EQ(apply(Original), Expected);
+}
+
+TEST_F(ScopifyEnumTest, MacroReferenceTokensAreNotEdited) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The macro says that the token `red` of its argument means the enumerator
+  // (mx::__refers_to). The references list that token for the user to see,
+  // but the scope is not written into the macro's markup, which the macro
+  // reads its own way.
+  RealLibcxx = true;
+  std::string Original = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+enum ^Color { red, green };
+__macro paint(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@Color::red);
+  return @@{ 0 };
+}
+int a = paint!(red);
+int b = red;
+)cpp";
+  std::string Expected = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+enum class Color { red, green };
+__macro paint(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], ^^Color::red);
+  return ^^{ 0 };
+}
+int a = paint!(red);
+int b = Color::red;
 )cpp";
   FileName = "Test.cpp";
   SCOPED_TRACE(Original);

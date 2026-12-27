@@ -92,6 +92,14 @@ std::string TweakTest::apply(llvm::StringRef MarkedCode,
   TU.AdditionalFiles = std::move(ExtraFiles);
   TU.Code = std::string(Input.code());
   TU.ExtraArgs = ExtraArgs;
+  if (RealLibcxx) {
+    if (!realLibcxxAvailable())
+      return "unavailable";
+    useRealLibcxx(TU);
+    TU.ExtraArgs.insert(TU.ExtraArgs.end(), ExtraArgs.begin(), ExtraArgs.end());
+    // `@@` and `^^` have one length: the offsets stay.
+    TU.Code = withReflectionOperator(TU.Code);
+  }
   ParsedAST AST = TU.build();
 
   auto Result = applyTweak(

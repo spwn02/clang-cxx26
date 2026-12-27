@@ -2696,10 +2696,51 @@ TEST(TokenSequenceNavigation, MacroReferenceReferences) {
   useRealLibcxx(TU);
   auto AST = TU.build();
   // At the declaration no record covers the cursor: the AST path adds the
-  // records that refer to the declaration.
-  EXPECT_THAT(findReferences(AST, Code.point("decl"), 0, nullptr).References,
+  // records that refer to the declaration, for a caller that shows them.
+  EXPECT_THAT(findReferences(AST, Code.point("decl"), 0, nullptr,
+                             /*AddContext=*/false, /*IncludeDocLinks=*/false,
+                             /*IncludeMacroRecords=*/true)
+                  .References,
               UnorderedElementsAre(rangeIs(Code.range("tdecl")),
                                    rangeIs(Code.range("ok"))));
+  // A caller that edits at the references (a refactoring) does not get them.
+  EXPECT_THAT(findReferences(AST, Code.point("decl"), 0, nullptr).References,
+              UnorderedElementsAre(rangeIs(Code.range("tdecl"))));
+}
+
+TEST(TokenSequenceNavigation, MacroReferenceReferencesFromCppUse) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Asked at a C++ use of the entity, the references list the token that a
+  // macro says means it, for a caller that shows them; a caller that edits
+  // at the references does not get the token. (The macro names the
+  // enumerator without spelling it.)
+  Annotations Code(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+enum Color { $decl[[red]], green };
+__macro paint(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], std::meta::enumerators_of(@@Color)[0]);
+  return @@{ 0 };
+}
+int a = paint!($rec[[red]]);
+int b = $use[[r$usep^ed]];
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  auto AST = TU.build();
+  EXPECT_THAT(AST.getDiagnostics(), IsEmpty());
+  EXPECT_THAT(findReferences(AST, Code.point("usep"), 0, nullptr,
+                             /*AddContext=*/false, /*IncludeDocLinks=*/false,
+                             /*IncludeMacroRecords=*/true)
+                  .References,
+              UnorderedElementsAre(rangeIs(Code.range("decl")),
+                                   rangeIs(Code.range("rec")),
+                                   rangeIs(Code.range("use"))));
+  EXPECT_THAT(findReferences(AST, Code.point("usep"), 0, nullptr).References,
+              UnorderedElementsAre(rangeIs(Code.range("decl")),
+                                   rangeIs(Code.range("use"))));
 }
 
 TEST(TokenSequenceNavigation, MacroReferenceHighlights) {
@@ -2744,7 +2785,10 @@ lib::$use[[box]]<int> u;
               ElementsAre(sym("box", Code.range("decl"), Code.range("decl"))));
   for (llvm::StringRef Point : {"declp", "recp"}) {
     SCOPED_TRACE(Point);
-    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr).References,
+    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr,
+                               /*AddContext=*/false, /*IncludeDocLinks=*/false,
+                               /*IncludeMacroRecords=*/true)
+                    .References,
                 UnorderedElementsAre(rangeIs(Code.range("decl")),
                                      rangeIs(Code.range("use")),
                                      rangeIs(Code.range("rec"))));
@@ -2777,7 +2821,10 @@ lib::$use[[b$usep^ox]]<int> u;
               ElementsAre(sym("box", Code.range("decl"), Code.range("decl"))));
   for (llvm::StringRef Point : {"declp", "usep", "recp"}) {
     SCOPED_TRACE(Point);
-    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr).References,
+    EXPECT_THAT(findReferences(AST, Code.point(Point), 0, nullptr,
+                               /*AddContext=*/false, /*IncludeDocLinks=*/false,
+                               /*IncludeMacroRecords=*/true)
+                    .References,
                 UnorderedElementsAre(rangeIs(Code.range("decl")),
                                      rangeIs(Code.range("use")),
                                      rangeIs(Code.range("rec"))));

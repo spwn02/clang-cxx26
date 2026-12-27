@@ -70,6 +70,13 @@ protected:
   // Extra flags passed to the compilation in apply().
   std::vector<std::string> ExtraArgs;
 
+  // apply() compiles with this tree's libc++ headers (useRealLibcxx, before
+  // ExtraArgs), and reads `@@` in the code as the reflection operator `^^`
+  // (Annotations takes `^` for a point). Without the headers apply() returns
+  // "unavailable"; a test that sets this skips itself when
+  // realLibcxxAvailable() is false.
+  bool RealLibcxx = false;
+
   // Context in which snippets of code should be placed to run tweaks.
   CodeContext Context = File;
 

@@ -116,11 +116,15 @@ std::vector<LocatedSymbol> findType(ParsedAST &AST, Position Pos,
 /// the symbol as references too, and lets \p Pos be on one of them. Only the
 /// references that are shown to the user want that: a caller that edits at the
 /// references (a refactoring) must not get a range in a comment, so it is off
-/// by default.
+/// by default. \p IncludeMacroRecords likewise asks for the tokens that an
+/// expression macro says mean the symbol (__refers_to): a caller that edits at
+/// the references must not edit a macro's markup, which the macro reads its
+/// own way.
 ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
                                 const SymbolIndex *Index = nullptr,
                                 bool AddContext = false,
-                                bool IncludeDocLinks = false);
+                                bool IncludeDocLinks = false,
+                                bool IncludeMacroRecords = false);
 
 /// Get info about symbols at \p Pos.
 std::vector<SymbolDetails> getSymbolInfo(ParsedAST &AST, Position Pos);

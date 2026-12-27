@@ -1690,7 +1690,8 @@ maybeFindIncludeReferences(ParsedAST &AST, Position Pos,
 
 ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
                                 const SymbolIndex *Index, bool AddContext,
-                                bool IncludeDocLinks) {
+                                bool IncludeDocLinks,
+                                bool IncludeMacroRecords) {
   ReferencesResult Results;
   const SourceManager &SM = AST.getSourceManager();
   auto MainFilePath = AST.tuPath();
@@ -1827,17 +1828,22 @@ ReferencesResult findReferences(ParsedAST &AST, Position Pos, uint32_t Limit,
       }
     }
     // The macro reference records of the targets, wherever the cursor is.
-    for (const NamedDecl *D : TargetsInMainFile) {
-      for (const auto &Ref : AST.getMacroRecordTable().refsTo(D)) {
-        Range R = extentRange(Ref.Range, SM);
-        if (llvm::any_of(Results.References, [&](const auto &Existing) {
-              return Existing.Loc.uri == URIMainFile && Existing.Loc.range == R;
-            }))
-          continue;
-        ReferencesResult::Reference Result;
-        Result.Loc.uri = URIMainFile;
-        Result.Loc.range = R;
-        Results.References.push_back(std::move(Result));
+    // Not for a caller that edits at the references: the tokens are a macro's
+    // markup, which the macro reads its own way.
+    if (IncludeMacroRecords) {
+      for (const NamedDecl *D : TargetsInMainFile) {
+        for (const auto &Ref : AST.getMacroRecordTable().refsTo(D)) {
+          Range R = extentRange(Ref.Range, SM);
+          if (llvm::any_of(Results.References, [&](const auto &Existing) {
+                return Existing.Loc.uri == URIMainFile &&
+                       Existing.Loc.range == R;
+              }))
+            continue;
+          ReferencesResult::Reference Result;
+          Result.Loc.uri = URIMainFile;
+          Result.Loc.range = R;
+          Results.References.push_back(std::move(Result));
+        }
       }
     }
     // The links in doc comments refer to the declarations as well. Not for a

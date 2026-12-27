@@ -1334,8 +1334,11 @@ void ClangdServer::findReferences(PathRef File, Position Pos, uint32_t Limit,
                  this](llvm::Expected<InputsAndAST> InpAST) mutable {
     if (!InpAST)
       return CB(InpAST.takeError());
+    // The references are shown to the user (textDocument/references), not
+    // edited, so they include the tokens that expression macros say mean the
+    // symbol.
     CB(clangd::findReferences(InpAST->AST, Pos, Limit, Index, AddContainer,
-                              IncludeDocLinks));
+                              IncludeDocLinks, /*IncludeMacroRecords=*/true));
   };
 
   WorkScheduler->runWithAST("References", File, std::move(Action));
