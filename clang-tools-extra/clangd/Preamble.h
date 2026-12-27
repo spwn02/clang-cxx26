@@ -28,6 +28,7 @@
 #include "FS.h"
 #include "Headers.h"
 #include "ModulesBuilder.h"
+#include "ProcessDirectory.h"
 
 #include "clang-include-cleaner/Record.h"
 #include "support/Path.h"
@@ -104,6 +105,9 @@ struct PreambleData {
   // crashes when deserializing preamble, this enables consumers to use the
   // same target (without reparsing CompileCommand).
   std::unique_ptr<TargetOptions> TargetOpts = nullptr;
+  // Where the preamble is stored, if it is stored on disk. It has to outlive
+  // the preamble, which removes its file.
+  std::shared_ptr<ProcessDirectory> Directory;
   PrecompiledPreamble Preamble;
   std::vector<Diag> Diags;
   // Processes like code completions and go-to-definitions will need #include

@@ -106,6 +106,7 @@ add_clang_library(clangDaemon STATIC
   Quality.cpp
   ParsedAST.cpp
   Preamble.cpp
+  ProcessDirectory.cpp
   RIFF.cpp
   ScanningProjectModules.cpp
   Selection.cpp

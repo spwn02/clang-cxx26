@@ -637,12 +637,22 @@ buildPreamble(PathRef FileName, CompilerInvocation CI,
   auto StatCacheFS = StatCache->getProducingFS(VFS);
   llvm::IntrusiveRefCntPtr<TimerFS> TimedFS(new TimerFS(StatCacheFS));
 
+  // The preambles of a process that does not get to remove them are removed by
+  // the next one. (Without that directory they go to the temporary directory.)
+  std::shared_ptr<ProcessDirectory> Directory;
+  if (!StoreInMemory) {
+    Directory = ProcessDirectory::get("preambles");
+    if (!Directory->exists())
+      Directory = nullptr;
+  }
+
   WallTimer PreambleTimer;
   PreambleTimer.startTimer();
   auto BuiltPreamble = PrecompiledPreamble::Build(
       CI, ContentsBuffer.get(), Bounds, PreambleDiagsEngine,
       Stats ? TimedFS : StatCacheFS, std::make_shared<PCHContainerOperations>(),
-      StoreInMemory, /*StoragePath=*/"", CapturedInfo);
+      StoreInMemory, /*StoragePath=*/Directory ? Directory->path() : "",
+      CapturedInfo);
 
   PreambleTimer.stopTimer();
 
@@ -669,6 +679,7 @@ buildPreamble(PathRef FileName, CompilerInvocation CI,
         PreambleTimer.getTime());
     std::vector<Diag> Diags = PreambleDiagnostics.take();
     auto Result = std::make_shared<PreambleData>(std::move(*BuiltPreamble));
+    Result->Directory = std::move(Directory);
     Result->Version = Inputs.Version;
     Result->CompileCommand = Inputs.CompileCommand;
     Result->Diags = std::move(Diags);

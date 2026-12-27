@@ -1619,7 +1619,7 @@ protected:
     PrerequisiteModulesTests::SetUp();
     if (const char *Old = ::getenv("TMPDIR"))
       OldTemporary = Old;
-    std::string Temporary = (TestDir + "/tmp").str();
+    Temporary = (TestDir + "/tmp").str();
     ::setenv("TMPDIR", Temporary.c_str(), /*overwrite=*/1);
     Root = Temporary + "/clangd/module_files";
     ASSERT_FALSE(llvm::sys::fs::create_directories(Root));
@@ -1699,6 +1699,7 @@ protected:
            WEXITSTATUS(Status) == 1;
   }
 
+  std::string Temporary;
   std::string Root;
   std::optional<std::string> OldTemporary;
 };
@@ -1806,6 +1807,102 @@ TEST_F(ModuleFilesDirectoryTests, WhatCannotBeRemovedIsRemovedLater) {
   ASSERT_EQ(0, ::chmod(Protected.c_str(), 0700));
   { ModulesBuilder Builder(CDB); }
   EXPECT_THAT(entries(), testing::IsEmpty());
+}
+
+// The preambles are stored the same way.
+class PreambleDirectoryTests : public ModuleFilesDirectoryTests {
+protected:
+  void SetUp() override {
+    ModuleFilesDirectoryTests::SetUp();
+    ASSERT_FALSE(llvm::sys::fs::remove_directories(Temporary + "/clangd"));
+    Root = Temporary + "/clangd/preambles";
+  }
+
+  std::shared_ptr<const PreambleData> build(bool StoreInMemory) {
+    MockDirectoryCompilationDatabase CDB(TestDir, FS);
+    CDB.addFile("Header.h", "int f();\n");
+    CDB.addFile("Use.cpp", "#include \"Header.h\"\nint X = f();\n");
+    ParseInputs Use = getInputs("Use.cpp", CDB);
+    std::unique_ptr<CompilerInvocation> CI =
+        buildCompilerInvocation(Use, DiagConsumer);
+    return CI ? buildPreamble(getFullPath("Use.cpp"), *CI, Use, StoreInMemory,
+                              /*Callback=*/nullptr)
+              : nullptr;
+  }
+
+  // The preambles that are in the temporary directory itself.
+  std::vector<std::string> outsideOfRoot() {
+    std::vector<std::string> Result;
+    std::error_code EC;
+    for (llvm::sys::fs::directory_iterator It(Temporary, EC), End;
+         !EC && It != End; It.increment(EC))
+      if (llvm::StringRef(It->path()).ends_with(".pch"))
+        Result.push_back(It->path());
+    return Result;
+  }
+};
+
+TEST_F(PreambleDirectoryTests, NothingIsLeft) {
+  auto Preamble = build(/*StoreInMemory=*/false);
+  ASSERT_TRUE(Preamble);
+  EXPECT_THAT(entries(".pch"), testing::SizeIs(1));
+  EXPECT_THAT(outsideOfRoot(), testing::IsEmpty());
+  ASSERT_THAT(entries(".lock"), testing::SizeIs(1));
+  EXPECT_TRUE(isLockedForOthers(entries(".lock").front()));
+
+  // The next preamble of the file is made while the last one is in use.
+  auto Next = build(/*StoreInMemory=*/false);
+  ASSERT_TRUE(Next);
+  EXPECT_THAT(entries(".pch"), testing::SizeIs(2));
+  EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+  Preamble = nullptr;
+  EXPECT_THAT(entries(".pch"), testing::SizeIs(1));
+  Next = nullptr;
+  EXPECT_THAT(entries(), testing::IsEmpty());
+}
+
+TEST_F(PreambleDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
+  addToRoot("ended.lock");
+  addToRoot("ended/preamble-012345.pch", "content");
+  addToRoot("running.lock");
+  addToRoot("running/preamble-012345.pch", "content");
+  pid_t Running = lockInAnotherProcess("running.lock");
+  ASSERT_GT(Running, 0);
+
+  auto Preamble = build(/*StoreInMemory=*/false);
+  EXPECT_TRUE(Preamble);
+  EXPECT_FALSE(isInRoot("ended"));
+  EXPECT_FALSE(isInRoot("ended.lock"));
+  EXPECT_TRUE(isInRoot("running/preamble-012345.pch"));
+  EXPECT_TRUE(isInRoot("running.lock"));
+
+  ::kill(Running, SIGKILL);
+  int Status;
+  ASSERT_EQ(Running, ::waitpid(Running, &Status, 0));
+  Preamble = nullptr;
+  Preamble = build(/*StoreInMemory=*/false);
+  EXPECT_TRUE(Preamble);
+  EXPECT_FALSE(isInRoot("running"));
+  EXPECT_FALSE(isInRoot("running.lock"));
+}
+
+TEST_F(PreambleDirectoryTests, NoDirectory) {
+  // The directory may belong to another user of the system.
+  {
+    std::error_code EC;
+    llvm::raw_fd_ostream(Temporary + "/clangd", EC) << "not a directory";
+    ASSERT_FALSE(EC);
+  }
+  auto Preamble = build(/*StoreInMemory=*/false);
+  EXPECT_TRUE(Preamble);
+  EXPECT_THAT(outsideOfRoot(), testing::SizeIs(1));
+  Preamble = nullptr;
+  EXPECT_THAT(outsideOfRoot(), testing::IsEmpty());
+}
+
+TEST_F(PreambleDirectoryTests, InMemory) {
+  EXPECT_TRUE(build(/*StoreInMemory=*/true));
+  EXPECT_FALSE(llvm::sys::fs::exists(Temporary + "/clangd"));
 }
 #endif
 
