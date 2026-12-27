@@ -99,6 +99,15 @@ namespace {
     /// statement.
     virtual void VisitTemplateName(TemplateName Name) = 0;
 
+    /// A parameter that the code of a lambda-expression declares (Structural):
+    /// the profile of the lambda holds its signature, and the profile that
+    /// names the declarations of the code by the order they are made in meets
+    /// the parameter here, where it is declared, not where the body names it
+    /// first ('a > b' and 'b > a' name the same two parameters in another
+    /// order). The ODR hash names a declaration by its name and has no use
+    /// for it.
+    virtual void VisitDeclaredParameter(const ParmVarDecl *) {}
+
     /// The source range of the code that is hashed, as the ODR hash that the
     /// profile is made for has it (see ODRHash::setWrittenRange).
     virtual SourceRange getWrittenRange() const { return SourceRange(); }
@@ -158,6 +167,20 @@ namespace {
     return false;
   }
 
+  /// Whether \p Parm is a parameter that the code of the predicate declares (of
+  /// a lambda-expression, of a requires-expression), and not one of the
+  /// function that the predicate is written on. A parameter of the function is
+  /// the one at that depth and index, whichever declaration the predicate is
+  /// of; one that the predicate declares has the depth and index of the
+  /// parameter of the function it happens to be written beside (the lambda
+  /// '[&](int a) { return a > q; }' declares a parameter of index 0, as the
+  /// parameter 'q' does), and is told apart by what declares it and the order.
+  bool isParameterOfPredicateCode(const ParmVarDecl *Parm) {
+    const DeclContext *DC = Parm->getDeclContext();
+    return DC && (isLambdaCallOperator(DC) || isDoExprBodyContext(DC) ||
+                  isa<RequiresExprBodyDecl>(DC));
+  }
+
   class StmtProfilerWithPointers : public StmtProfiler {
     const ASTContext &Context;
     /// The index of each local that the profiled statement declares, in the
@@ -195,6 +218,14 @@ namespace {
           auto [Pos, IsNew] = DeclaredLocals.try_emplace(
               D->getCanonicalDecl(), DeclaredLocals.size());
           ID.AddInteger(Pos->second);
+          // And by its name, as the mangling of the declaration does (the hash
+          // of the statement has the names of what it declares): two
+          // declarations that differ in the name of a variable are two
+          // declarations, whichever of them is the first of the translation
+          // unit. Were the name left out, the type that the statement is in
+          // would be one for both, and the name of the first one the name
+          // of the type in every translation unit that has them.
+          ID.AddPointer(cast<NamedDecl>(D)->getDeclName().getAsOpaquePtr());
           if (IsNew) {
             VisitType(cast<ValueDecl>(D)->getType());
             if (const auto *Decomposition = dyn_cast<DecompositionDecl>(D))
@@ -215,8 +246,9 @@ namespace {
         // variables, and a use names one of them): the declaration of the
         // structure declares them in order.
         auto IsLocal = [](const VarDecl *V) {
-          return V && !isa<ParmVarDecl>(V) &&
-                 (V->hasLocalStorage() || V->isLocalVarDecl());
+          if (const auto *Parm = dyn_cast_or_null<ParmVarDecl>(V))
+            return isParameterOfPredicateCode(Parm);
+          return V && (V->hasLocalStorage() || V->isLocalVarDecl());
         };
         const auto *Var = dyn_cast<VarDecl>(D);
         const auto *Binding = dyn_cast<BindingDecl>(D);
@@ -228,6 +260,12 @@ namespace {
           ID.AddInteger(Pos->second);
           if (IsNew) {
             VisitType(cast<ValueDecl>(D)->getType());
+            // What a variable is declared as besides its type: 'static int
+            // s = 0;' is not 'int s = 0;' (the first is one variable of the
+            // function, the second one of each call), nor 'constexpr'.
+            ID.AddInteger(Var->getStorageClass());
+            ID.AddInteger(Var->getTSCSpec());
+            ID.AddBoolean(Var->isConstexpr());
             if (const auto *Decomposition = dyn_cast<DecompositionDecl>(D))
               for (const BindingDecl *B : Decomposition->bindings())
                 VisitDecl(B);
@@ -378,6 +416,18 @@ namespace {
           .first->second;
     }
 
+    void VisitDeclaredParameter(const ParmVarDecl *Parm) override {
+      // The parameter has the next index of the declarations of the code (as
+      // the type of the one that is met first is what it is declared with), and
+      // so has the default argument that it is declared with.
+      VisitDecl(Parm);
+      bool HasDefault = Parm->hasDefaultArg() && !Parm->hasUnparsedDefaultArg() &&
+                        !Parm->hasUninstantiatedDefaultArg();
+      ID.AddBoolean(HasDefault);
+      if (HasDefault)
+        Visit(Parm->getDefaultArg());
+    }
+
     void VisitName(DeclarationName Name, bool /*TreatAsDecl*/) override {
       ID.AddPointer(Name.getAsOpaquePtr());
     }
@@ -432,7 +482,13 @@ namespace {
     }
 
     void VisitType(QualType T) override {
-      Hash.AddQualType(T);
+      // What the hash names (Structural: the name of a function template) is
+      // what the declarations are equivalent by ([temp.over.link]), and that
+      // is not how a type is spelled ('X' for a typedef of 'int') or what its
+      // template parameters are called ('T' and 'U' of two declarations):
+      // two declarations that are the same declaration have one canonical type
+      // of the return type, which holds the expression of the first of them.
+      Hash.AddQualType(Structural && !T.isNull() ? T.getCanonicalType() : T);
     }
 
     void VisitName(DeclarationName Name, bool TreatAsDecl) override {
@@ -451,6 +507,38 @@ namespace {
     }
     void VisitDecl(const Decl *D) override {
       ID.AddBoolean(D);
+      // A parameter of the declaration that the expression is written in (the
+      // trailing return type, the requires-clause) is the one at that depth
+      // and index, as the mangling of a function parameter has it ('fp'), and
+      // not the one with that name: each declaration of a function template
+      // has parameters of its own, and two that are the same template under
+      // other names for the parameters ('T t' and 'T u') are one type of the
+      // return type, of which the expression of the declaration that was made
+      // first is the one that is hashed.
+      if (Structural && D) {
+        // A non-type template parameter is the one at that depth and index
+        // (see the parameters below).
+        if (const auto *NTTP = dyn_cast<NonTypeTemplateParmDecl>(D)) {
+          ID.AddInteger(NTTP->getDepth());
+          ID.AddInteger(NTTP->getIndex());
+          ID.AddBoolean(NTTP->isParameterPack());
+          return;
+        }
+        if (const auto *Parm = dyn_cast<ParmVarDecl>(D)) {
+          bool DeclaredByCode = false;
+          for (const DeclContext *DC = Parm->getDeclContext(); DC;
+               DC = DC->getParent())
+            if (isLambdaCallOperator(DC) || isDoExprBodyContext(DC)) {
+              DeclaredByCode = true;
+              break;
+            }
+          if (!DeclaredByCode) {
+            ID.AddInteger(Parm->getFunctionScopeDepth());
+            ID.AddInteger(Parm->getFunctionScopeIndex());
+            return;
+          }
+        }
+      }
       if (D) {
         Hash.AddDecl(D);
         // The body of a lambda-expression that is hashed (Structural) names
@@ -509,7 +597,7 @@ namespace {
     void VisitNestedNameSpecifier(NestedNameSpecifier NNS) override {
       ID.AddBoolean(bool(NNS));
       if (NNS)
-        Hash.AddNestedNameSpecifier(NNS);
+        Hash.AddNestedNameSpecifier(Structural ? NNS.getCanonical() : NNS);
     }
     // APValue::Profile identifies a reflected type or declaration by its
     // pointer, which differs for the same entity from one translation unit (or
@@ -2587,6 +2675,10 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
         Call = FD;
       if (Call) {
         Hasher.AddFunctionDecl(Call, /*SkipBody=*/true);
+        // The parameters in the order they are declared in, and the default
+        // arguments (the hash of the function leaves them out).
+        for (const ParmVarDecl *Parm : Call->parameters())
+          VisitDeclaredParameter(Parm);
         // What the hash of a function leaves out and a lambda is told apart
         // by: the specifiers, the exception specification, the ellipsis, the
         // attributes, the requires-clause and the contract assertions of its
