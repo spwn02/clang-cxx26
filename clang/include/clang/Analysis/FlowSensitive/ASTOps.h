@@ -14,6 +14,7 @@
 #define LLVM_CLANG_ANALYSIS_FLOWSENSITIVE_ASTOPS_H
 
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -140,6 +141,74 @@ public:
     if (VarDecl *HoldingVar = BD->getHoldingVar())
       TraverseDecl(HoldingVar);
     return DynamicRecursiveASTVisitor::TraverseBindingDecl(BD);
+  }
+
+  // An expansion statement (`template for`, C++26 P1306) keeps the dependent
+  // pattern of its body, which the control flow graph does not have, next to
+  // the instantiations of the body, one for each element, which the control
+  // flow graph has instead. The traversal follows the graph: it visits the
+  // init-statement, the declaration of the range or of the decomposition
+  // that the instantiations refer to, and the instantiations. The nodes of
+  // the pattern have no result object and no storage location. A statement
+  // that has not been expanded yet (a dependent range) is not in the graph,
+  // and is traversed as usual.
+  // The declaration that holds the statement also holds, as the declarations
+  // of its context, the ones that the pattern of the body declares: the
+  // variable of each element, and the locals of the body, of types and with
+  // initializers that depend on the element.
+  bool TraverseExpansionStmtDecl(ExpansionStmtDecl *D) override {
+    CXXExpansionStmt *S = D->getStmt();
+    if (!S || S->hasDependentSize())
+      return DynamicRecursiveASTVisitor::TraverseExpansionStmtDecl(D);
+    return WalkUpFromExpansionStmtDecl(D) && TraverseStmt(S);
+  }
+  bool TraverseCXXDestructurableExpansionStmt(
+      CXXDestructurableExpansionStmt *S) override {
+    if (S->hasDependentSize())
+      return DynamicRecursiveASTVisitor::TraverseCXXDestructurableExpansionStmt(
+          S);
+    return WalkUpFromCXXDestructurableExpansionStmt(S) &&
+           traverseExpansionStmtInstantiations(S);
+  }
+  bool TraverseCXXIterableExpansionStmt(CXXIterableExpansionStmt *S) override {
+    if (S->hasDependentSize())
+      return DynamicRecursiveASTVisitor::TraverseCXXIterableExpansionStmt(S);
+    return WalkUpFromCXXIterableExpansionStmt(S) &&
+           traverseExpansionStmtInstantiations(S);
+  }
+  bool TraverseCXXInitListExpansionStmt(CXXInitListExpansionStmt *S) override {
+    if (S->hasDependentSize())
+      return DynamicRecursiveASTVisitor::TraverseCXXInitListExpansionStmt(S);
+    return WalkUpFromCXXInitListExpansionStmt(S) &&
+           traverseExpansionStmtInstantiations(S);
+  }
+
+private:
+  bool traverseExpansionStmtInstantiations(CXXExpansionStmt *S) {
+    if (Stmt *Init = S->getInit())
+      if (!TraverseStmt(Init))
+        return false;
+
+    // The instantiations refer to the variable that holds the range, or to
+    // the decomposition of the range; the statement itself declares it.
+    const Expr *Select = S->getExpansionVariable()->getInit();
+    if (const auto *WithCleanups = dyn_cast_or_null<ExprWithCleanups>(Select))
+      Select = WithCleanups->getSubExpr();
+    if (const auto *Destructurable =
+            dyn_cast_or_null<CXXDestructurableExpansionSelectExpr>(Select)) {
+      if (!TraverseDecl(Destructurable->getDecompositionDecl()))
+        return false;
+    } else if (const auto *Iterable =
+                   dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select)) {
+      if (!TraverseDecl(Iterable->getRangeVar()))
+        return false;
+    }
+
+    for (unsigned I = 0, N = S->getNumInstantiations(); I != N; ++I)
+      if (Stmt *Instantiation = S->getInstantiation(I))
+        if (!TraverseStmt(Instantiation))
+          return false;
+    return true;
   }
 };
 

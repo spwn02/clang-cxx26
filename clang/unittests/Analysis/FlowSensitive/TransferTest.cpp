@@ -8221,4 +8221,160 @@ TEST(TransferTest, ExpansionStatementInFunctionTemplateInstantiation) {
                     llvm::Succeeded());
 }
 
+// The control flow graph of a function that has an expansion statement
+// (`template for`) has the code of its instantiations, one for each element of
+// the range, one after the other, and not the dependent pattern of the body.
+// The analysis has to follow it: each element selects its own value of the
+// range, and the code of an element sees what the elements before it did.
+TEST(TransferTest, ExpansionStatementRunsTheInstantiationsInOrder) {
+  std::string Code = R"cc(
+    struct Pair { int a; int b; };
+
+    void target(Pair P) {
+      bool A = false;
+      bool B = false;
+      template for (auto V : P) {
+        B = A;
+        A = true;
+      }
+      // The second element copies what the first stored.
+      (void)B;
+      /*[[p]]*/
+    }
+  )cc";
+  runDataflow(
+      Code,
+      [](const llvm::StringMap<DataflowAnalysisState<NoopLattice>> &Results,
+         ASTContext &ASTCtx) {
+        ASSERT_THAT(Results.keys(), UnorderedElementsAre("p"));
+        const Environment &Env = getEnvironmentAtAnnotation(Results, "p");
+
+        const ValueDecl *ADecl = findValueDecl(ASTCtx, "A");
+        ASSERT_THAT(ADecl, NotNull());
+        const ValueDecl *BDecl = findValueDecl(ASTCtx, "B");
+        ASSERT_THAT(BDecl, NotNull());
+
+        EXPECT_TRUE(Env.proves(getFormula(*ADecl, Env)));
+        EXPECT_TRUE(Env.proves(getFormula(*BDecl, Env)));
+      },
+      LangStandard::lang_cxx26);
+}
+
+// A `break` leaves the whole statement, and a `continue` goes on with the next
+// element.
+TEST(TransferTest, ExpansionStatementBreakAndContinue) {
+  std::string Code = R"cc(
+    bool foo();
+
+    void target() {
+      bool Done = false;
+      bool Last = false;
+      bool Skipped = false;
+      template for (auto V : {1, 2, 3}) {
+        if (foo())
+          break;
+        Done = true;
+        if (foo())
+          continue;
+        Skipped = true;
+        Last = true;
+      }
+      (void)Done; (void)Last; (void)Skipped;
+      /*[[p]]*/
+    }
+  )cc";
+  runDataflow(
+      Code,
+      [](const llvm::StringMap<DataflowAnalysisState<NoopLattice>> &Results,
+         ASTContext &ASTCtx) {
+        ASSERT_THAT(Results.keys(), UnorderedElementsAre("p"));
+        const Environment &Env = getEnvironmentAtAnnotation(Results, "p");
+
+        for (const char *Name : {"Done", "Last", "Skipped"}) {
+          const ValueDecl *Decl = findValueDecl(ASTCtx, Name);
+          ASSERT_THAT(Decl, NotNull());
+          // Any of them may or may not have happened, according to `foo()`:
+          // neither it nor its negation follows.
+          auto &Val = getFormula(*Decl, Env);
+          EXPECT_FALSE(Env.proves(Val)) << Name;
+          EXPECT_FALSE(Env.proves(Env.arena().makeNot(Val))) << Name;
+        }
+      },
+      LangStandard::lang_cxx26);
+}
+
+// What the init-statement of an expansion statement declares is initialized
+// before the first element, and is what the elements see; an expansion over a
+// range that is a function call evaluates the call once.
+TEST(TransferTest, ExpansionStatementInitStatementAndRange) {
+  std::string Code = R"cc(
+    struct Pair { int a; int b; };
+    Pair make();
+
+    void target() {
+      bool K = true;
+      bool Y = false;
+      template for (bool J = K; auto V : make()) {
+        Y = J;
+      }
+      (void)Y;
+      /*[[p]]*/
+    }
+  )cc";
+  runDataflow(
+      Code,
+      [](const llvm::StringMap<DataflowAnalysisState<NoopLattice>> &Results,
+         ASTContext &ASTCtx) {
+        ASSERT_THAT(Results.keys(), UnorderedElementsAre("p"));
+        const Environment &Env = getEnvironmentAtAnnotation(Results, "p");
+
+        const ValueDecl *YDecl = findValueDecl(ASTCtx, "Y");
+        ASSERT_THAT(YDecl, NotNull());
+        EXPECT_TRUE(Env.proves(getFormula(*YDecl, Env)));
+      },
+      LangStandard::lang_cxx26);
+}
+
+// The four kinds of range, in a function that is not a template: the nodes of
+// the instantiations (a record that is built, a temporary that holds the range)
+// get their result objects and their storage locations.
+TEST(TransferTest, ExpansionStatementKindsOfRange) {
+  std::string Code = R"cc(
+    struct S { S(int); int x; };
+    struct Pair { int a; int b; };
+    struct Rng {
+      static constexpr int n[2] = {1, 2};
+      constexpr const int *begin() const { return n; }
+      constexpr const int *end() const { return n + 2; }
+    };
+    Pair make();
+
+    void target(Pair P, int Arr[2]) {
+      S Result{0};
+      // A destructurable range, by name and as a temporary.
+      template for (auto V : P) { Result = S{V}; }
+      template for (auto V : make()) { Result = S{V}; S Copy = S{V}; Result = Copy; }
+      // An iterable range.
+      template for (constexpr auto V : Rng{}) { Result = S{V}; }
+      // A range that is a braced list, with an init-statement that builds a record.
+      template for (S Init = S{3}; auto V : {1, 2}) { Result = S{V + Init.x}; }
+      // Nested.
+      template for (auto V : {1, 2}) {
+        template for (auto W : P) { Result = S{V + W}; }
+      }
+      // A lambda in the body.
+      template for (auto V : {1, 2}) { auto L = [&Result, V] { return Result.x + V; }; (void)L(); }
+      (void)Result;
+      /*[[p]]*/
+    }
+  )cc";
+  runDataflow(
+      Code,
+      [](const llvm::StringMap<DataflowAnalysisState<NoopLattice>> &Results,
+         ASTContext &ASTCtx) {
+        ASSERT_THAT(Results.keys(), UnorderedElementsAre("p"));
+      },
+      LangStandard::lang_cxx26);
+}
+
 } // namespace

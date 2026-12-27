@@ -12,6 +12,7 @@
 
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/StmtObjC.h"
@@ -155,6 +156,56 @@ static void BuildParentMap(MapTy& M, Stmt* S,
       AddGuard(Case.Guard);
       Add(Case.Handler);
     }
+    break;
+  }
+  case Stmt::DeclStmtClass: {
+    for (Stmt *SubStmt : S->children()) {
+      if (SubStmt) {
+        M[SubStmt] = S;
+        BuildParentMap(M, SubStmt, OVMode);
+      }
+    }
+    // The statement of an expansion statement (`template for`, C++26 P1306) is
+    // held by its declaration, which is no child of the declaration statement.
+    auto *DS = cast<DeclStmt>(S);
+    if (DS->isSingleDecl())
+      if (auto *ESD = dyn_cast<ExpansionStmtDecl>(DS->getSingleDecl()))
+        if (Stmt *Expansion = ESD->getStmt()) {
+          M[Expansion] = S;
+          BuildParentMap(M, Expansion, OVMode);
+        }
+    break;
+  }
+  case Stmt::CXXIndeterminateExpansionStmtClass:
+  case Stmt::CXXDestructurableExpansionStmtClass:
+  case Stmt::CXXIterableExpansionStmtClass:
+  case Stmt::CXXInitListExpansionStmtClass: {
+    // What the control flow graph has of an expansion statement is its
+    // init-statement, the declaration of the range or of its decomposition
+    // that the instantiations refer to, and the instantiations of the body,
+    // one for each element of the range. None of them is a child of the
+    // statement, whose children are the dependent pattern of the body.
+    auto *Expansion = cast<CXXExpansionStmt>(S);
+    auto Add = [&](Stmt *Child) {
+      if (Child) {
+        M[Child] = S;
+        BuildParentMap(M, Child, OVMode);
+      }
+    };
+    Add(Expansion->getInit());
+    if (Expansion->hasDependentSize())
+      break;
+    const Expr *Select = Expansion->getExpansionVariable()->getInit();
+    if (const auto *WithCleanups = dyn_cast_or_null<ExprWithCleanups>(Select))
+      Select = WithCleanups->getSubExpr();
+    if (const auto *Destructurable =
+            dyn_cast_or_null<CXXDestructurableExpansionSelectExpr>(Select))
+      Add(Destructurable->getDecompositionDecl()->getInit());
+    else if (const auto *Iterable =
+                 dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select))
+      Add(Iterable->getRangeVar()->getInit());
+    for (unsigned I = 0, N = Expansion->getNumInstantiations(); I != N; ++I)
+      Add(Expansion->getInstantiation(I));
     break;
   }
   case Stmt::CapturedStmtClass:

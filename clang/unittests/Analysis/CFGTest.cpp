@@ -9,6 +9,7 @@
 #include "clang/Analysis/CFG.h"
 #include "CFGBuildResult.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/Analyses/IntervalPartition.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
@@ -24,8 +25,13 @@ namespace clang {
 namespace analysis {
 namespace {
 
-// Constructing a CFG for a range-based for over a dependent type fails (but
-// should not crash).
+// Constructing a CFG for a range-based for over a dependent type does not fail
+// and does not crash. The loop has no begin, end, condition and increment until
+// it is instantiated (it is not known how to iterate over the range): it is
+// modeled as a loop that may be entered again or left whatever the range is,
+// so that the code that follows the loop is reachable, and so is its body. A
+// body that holds such a loop (a do expression, for one) then does not look as
+// if it falls off the end.
 TEST(CFG, RangeBasedForOverDependentType) {
   const char *Code = "class Foo;\n"
                      "template <typename T>\n"
@@ -33,7 +39,18 @@ TEST(CFG, RangeBasedForOverDependentType) {
                      "  for (const Foo *TheFoo : Range) {\n"
                      "  }\n"
                      "}\n";
-  EXPECT_EQ(BuildResult::SawFunctionBody, BuildCFG(Code).getStatus());
+  BuildResult Result = BuildCFG(Code);
+  ASSERT_EQ(BuildResult::BuiltCFG, Result.getStatus());
+
+  const CFGBlock *LoopBlock = nullptr;
+  for (const CFGBlock *Block : *Result.getCFG())
+    if (Block && isa_and_nonnull<CXXForRangeStmt>(Block->getTerminatorStmt()))
+      LoopBlock = Block;
+  ASSERT_NE(nullptr, LoopBlock);
+  // The body, and what follows the loop.
+  EXPECT_EQ(2u, LoopBlock->succ_size());
+  for (const CFGBlock *Succ : LoopBlock->succs())
+    EXPECT_NE(nullptr, Succ);
 }
 
 TEST(CFG, StaticInitializerLastCondition) {

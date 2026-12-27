@@ -15,6 +15,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/TemplateBase.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
@@ -473,6 +474,46 @@ private:
   bool dataTraverseStmtPost(Stmt *StmtNode) {
     ParentStack.pop_back();
     return true;
+  }
+
+  // The instantiations of the body of an expansion statement (`template for`,
+  // C++26 P1306), one for each element of its range, are not children of it
+  // for the visitor, whose children are the dependent pattern of the body.
+  // They are the code that the control flow graph of the function has, and
+  // analyses that go from a statement of the graph to its ancestors (the
+  // checks that match against it, in clang-tidy) need their parents.
+  bool traverseExpansionStmtInstantiations(
+      CXXExpansionStmt *S, VisitorBase::DataRecursionQueue *Queue) {
+    if (S->hasDependentSize())
+      return true;
+    for (unsigned I = 0, N = S->getNumInstantiations(); I != N; ++I) {
+      Stmt *Instantiation = S->getInstantiation(I);
+      if (!Instantiation)
+        continue;
+      if (Queue)
+        Queue->push_back({Instantiation, false});
+      else if (!TraverseStmt(Instantiation))
+        return false;
+    }
+    return true;
+  }
+  bool TraverseCXXDestructurableExpansionStmt(
+      CXXDestructurableExpansionStmt *S,
+      VisitorBase::DataRecursionQueue *Queue = nullptr) {
+    return VisitorBase::TraverseCXXDestructurableExpansionStmt(S, Queue) &&
+           traverseExpansionStmtInstantiations(S, Queue);
+  }
+  bool TraverseCXXIterableExpansionStmt(
+      CXXIterableExpansionStmt *S,
+      VisitorBase::DataRecursionQueue *Queue = nullptr) {
+    return VisitorBase::TraverseCXXIterableExpansionStmt(S, Queue) &&
+           traverseExpansionStmtInstantiations(S, Queue);
+  }
+  bool TraverseCXXInitListExpansionStmt(
+      CXXInitListExpansionStmt *S,
+      VisitorBase::DataRecursionQueue *Queue = nullptr) {
+    return VisitorBase::TraverseCXXInitListExpansionStmt(S, Queue) &&
+           traverseExpansionStmtInstantiations(S, Queue);
   }
 
   ParentMap &Map;

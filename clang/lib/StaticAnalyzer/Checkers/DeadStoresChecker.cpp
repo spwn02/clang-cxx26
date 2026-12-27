@@ -15,6 +15,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/LiveVariables.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/StaticAnalyzer/Checkers/BuiltinCheckerRegistration.h"
@@ -311,6 +312,13 @@ public:
     return false;
   }
 
+  bool isInExpansionStmt(const Stmt *S) {
+    for (; S; S = Parents.getParent(S))
+      if (isa<CXXExpansionStmt>(S))
+        return true;
+    return false;
+  }
+
   void observeStmt(const Stmt *S, const CFGBlock *block,
                    const LiveVariables::LivenessValues &Live) override {
 
@@ -318,6 +326,14 @@ public:
 
     // Skip statements in macros.
     if (S->getBeginLoc().isMacroID())
+      return;
+
+    // The body of an expansion statement ('template for') is repeated for each
+    // element of its range, with the variable of the element known in each
+    // copy. A store that nothing reads in one copy, because the next copy
+    // stores again, is no mistake in the body that the program has: only a
+    // store that is dead in all of the copies would be one.
+    if (isInExpansionStmt(S))
       return;
 
     // Only cover dead stores from regular assignments.  ++/-- dead stores
@@ -378,9 +394,14 @@ public:
 
         // A variable the compiler declares (the one that holds the subject of
         // a match, for one) is not the user's: an initialization nothing
-        // reads is not a mistake in the program.
+        // reads is not a mistake in the program. The same goes for the
+        // decomposition of the range of an expansion statement ('template for'),
+        // that has no bindings: nothing reads it when the range is empty.
         if (V->isImplicit())
           continue;
+        if (const auto *DD = dyn_cast<DecompositionDecl>(V))
+          if (DD->bindings().empty())
+            continue;
 
         if (V->hasLocalStorage()) {
           // Reference types confuse the dead stores checker.  Skip them

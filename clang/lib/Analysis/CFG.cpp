@@ -5251,15 +5251,53 @@ CFGBlock *CFGBuilder::VisitDoReturnStmt(DoReturnStmt *S) {
   return Block;
 }
 
+/// Returns the variable that holds the range of an expansion statement that
+/// has been expanded, or the decomposition of it: the variable that the
+/// instantiations refer to and that the statement itself declares.
+static VarDecl *getExpansionRangeVar(CXXExpansionStmt *E) {
+  const Expr *Select = E->getExpansionVariable()->getInit();
+  if (const auto *WithCleanups = dyn_cast_or_null<ExprWithCleanups>(Select))
+    Select = WithCleanups->getSubExpr();
+  if (const auto *Destructurable =
+          dyn_cast_or_null<CXXDestructurableExpansionSelectExpr>(Select))
+    return Destructurable->getDecompositionDecl();
+  if (const auto *Iterable =
+          dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select))
+    return Iterable->getRangeVar();
+  return nullptr;
+}
+
 CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
   // An expansion statement (`template for`) is a compile-time-unrolled sequence
   // of its instantiations: model it like the bodies run one after the other,
   // so control flow within them (e.g. do_return, or falling off the end) is
   // visible. A `break` leaves the whole statement, and a `continue` goes on
   // with the next instantiation. A dependent (not-yet expanded) expansion has
-  // no instantiations to model; treat it as opaque.
-  if (E->hasDependentSize())
+  // no instantiations to model; treat it as opaque, but for the
+  // init-statement, which runs once whatever the range is.
+  //
+  //   {
+  //     init-statement
+  //     auto&& range = range-initializer;     // or the decomposition
+  //     { auto v = range[0]; body }
+  //     { auto v = range[1]; body }
+  //   }
+  const bool Expanded = !E->hasDependentSize();
+  Stmt *Init = E->getInit();
+  VarDecl *Range = Expanded ? getExpansionRangeVar(E) : nullptr;
+  const unsigned NumInstantiations = Expanded ? E->getNumInstantiations() : 0;
+  if (!Init && !Range && NumInstantiations == 0)
     return Block;
+
+  // The init-statement and the range live until the end of the statement.
+  SaveAndRestore save_scope_pos(ScopePos);
+  if (Init)
+    addLocalScopeForStmt(Init);
+  LocalScope::const_iterator InitScopePos = ScopePos;
+  if (Range)
+    addLocalScopeForVarDecl(Range);
+  LocalScope::const_iterator RangeScopePos = ScopePos;
+  addAutomaticObjHandling(ScopePos, save_scope_pos.get(), E);
 
   // The code that follows the statement is the successor of the last
   // instantiation, and the target of a break.
@@ -5273,25 +5311,52 @@ CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
 
   SaveAndRestore save_break(BreakJumpTarget);
   SaveAndRestore save_continue(ContinueJumpTarget);
-  BreakJumpTarget = JumpTarget(Successor, ScopePos);
+  BreakJumpTarget = JumpTarget(Successor, RangeScopePos);
 
   // The instantiations are built from the last one to the first: each one
   // goes on with the entry of the one after it.
   CFGBlock *Next = Successor;
-  for (unsigned I = E->getNumInstantiations(); I-- > 0;) {
+  for (unsigned I = NumInstantiations; I-- > 0;) {
     Stmt *Inst = E->getInstantiation(I);
     if (!Inst)
       continue;
     Block = nullptr;
     Succ = Next;
-    ContinueJumpTarget = JumpTarget(Next, ScopePos);
+    ScopePos = RangeScopePos;
+    ContinueJumpTarget = JumpTarget(Next, RangeScopePos);
     if (CFGBlock *Entry = addStmt(Inst))
       Next = Entry;
     if (badCFG)
       return nullptr;
   }
+
+  // The declaration of the range, or of its decomposition, comes first: the
+  // instantiations select the elements of it.
+  if (Range) {
+    DeclStmt *DS = new (Context)
+        DeclStmt(DeclGroupRef(Range), Range->getBeginLoc(), Range->getEndLoc());
+    Block = nullptr;
+    Succ = Next;
+    ScopePos = RangeScopePos;
+    if (CFGBlock *Entry = addStmt(DS))
+      Next = Entry;
+    if (badCFG)
+      return nullptr;
+  }
+
+  // And before that, the init-statement.
+  if (Init) {
+    Block = nullptr;
+    Succ = Next;
+    ScopePos = InitScopePos;
+    if (CFGBlock *Entry = addStmt(Init))
+      Next = Entry;
+    if (badCFG)
+      return nullptr;
+  }
+
   // What comes before the statement is another block, that goes on with the
-  // first instantiation.
+  // first element of it.
   Block = nullptr;
   Succ = Next;
   return Next;

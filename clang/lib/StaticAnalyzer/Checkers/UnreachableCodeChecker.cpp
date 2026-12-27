@@ -14,6 +14,7 @@
 
 #include "clang/StaticAnalyzer/Checkers/BuiltinCheckerRegistration.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/StaticAnalyzer/Core/BugReporter/BugReporter.h"
@@ -42,6 +43,7 @@ private:
                                          CFGBlocksSet &reachable,
                                          CFGBlocksSet &visited);
   static bool isInvalidPath(const CFGBlock *CB, const ParentMap &PM);
+  static bool isInExpansionStmt(const Stmt *S, const ParentMap &PM);
   static inline bool isEmptyCFGBlock(const CFGBlock *CB);
 };
 }
@@ -146,6 +148,14 @@ void UnreachableCodeChecker::checkEndAnalysis(ExplodedGraph &G,
     PathDiagnosticLocation DL;
     SourceLocation SL;
     if (const Stmt *S = getUnreachableStmt(CB)) {
+      // Code that an expansion statement ('template for') repeats for each
+      // element of its range is unreachable for some of the elements when a
+      // condition depends on the element. Proving that it is unreachable
+      // means proving that it is unreachable for all of them, as for the
+      // instantiations of a template.
+      if (isInExpansionStmt(S, *PM))
+        continue;
+
       // In macros, 'do {...} while (0)' is often used. Don't warn about the
       // condition 0 when it is unreachable.
       if (S->getBeginLoc().isMacroID())
@@ -241,6 +251,14 @@ bool UnreachableCodeChecker::isInvalidPath(const CFGBlock *CB,
   return containsMacro(cond) || containsEnum(cond) ||
          containsStaticLocal(cond) || containsBuiltinOffsetOf(cond) ||
          containsStmt<UnaryExprOrTypeTraitExpr>(cond);
+}
+
+bool UnreachableCodeChecker::isInExpansionStmt(const Stmt *S,
+                                               const ParentMap &PM) {
+  for (; S; S = PM.getParent(S))
+    if (isa<CXXExpansionStmt>(S))
+      return true;
+  return false;
 }
 
 // Returns true if the given CFGBlock is empty
