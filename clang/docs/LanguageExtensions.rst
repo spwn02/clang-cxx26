@@ -1911,6 +1911,13 @@ keeps its call-site reporting (evaluation continues after it, as P2758R5 specifi
 token location falls back to the macro call. ``-Wmacro-located-diagnostics`` controls located warnings; errors remain
 errors.
 
+``__note(info, message)`` puts a note at the declaration a reflection designates, at the declaration's name: a
+declaration, a template, a namespace other than the global one, a parameter, or a type that has a declaration. Like a
+note on a token, it belongs to the diagnostic reported before it, and clangd attaches it to that diagnostic
+(``column 'age' declared as 'int'`` at the member, after the error on the query token). It has no range and no fix-it.
+A reflection that designates no declaration (``^^int``, ``^^::``, a value) records nothing and the call returns
+``false``; the note is not moved to the invocation. Its message follows the rules of the other located messages.
+
 ``__role`` marks a token or inclusive token range with one of these kinds: ``variable``, ``local_variable``,
 ``parameter``, ``function``, ``method``, ``static_method``, ``field``, ``static_field``, ``class_``, ``interface``,
 ``enum_``, ``enum_constant``, ``typedef_``, ``type``, ``namespace_``, ``template_parameter``, ``concept_``,
@@ -1933,6 +1940,107 @@ token's modifiers. If expansions assign different kinds or modifiers to the same
 failed, clangd drops that role. Roles are not delivered after a fatal error, and roles attached to tokens stored in PCH
 files or named modules are not shown by clangd. A role remark at a token in another file is ignored for main-file
 highlighting.
+
+``__refers_to(token, info, rename_through = false)`` and ``__refers_to(first, last, info, rename_through = false)``
+say that a token, or the tokens ``first`` through ``last``, mean the entity a reflection designates (the declarations
+``__note(info, message)`` accepts). ``__hover(token, text)`` and ``__hover(first, last, text)`` give a token or a
+range hover text chosen by the macro, such as what a DSL token means or a value computed for a range. Both return
+``true`` when they record. They record nothing and return ``false`` when the reflection designates no declaration,
+when the text is empty, or when the tokens have no single extent in one file: a token written inside a preprocessor
+macro argument is taken at its spelling, the two ends of a range must come from one use of one argument (or both be
+written in the file) with the last not before the first, and a token from a macro body, or with no location, has no
+extent. A hover text longer than 4096 bytes is cut at a UTF-8 boundary. Like the located diagnostics, both are valid
+only while a macro body is evaluated.
+
+These records travel, like roles, as private remarks, in the group ``-Rmacro-record``, which clangd passes and
+hides; ``-Rmacro-record`` prints them on the command line, and their text is not a stable interface. Clang also closes
+every evaluated invocation with an invocation record. A remark's location is the beginning of its range (a character
+range), and ``E`` identifies the evaluation: the roles and records of one expansion share it.
+
+* ``remark: macro invocation status=S expansion=E truncated=T``, over the invocation from the macro's name to its
+  closing bracket (for an operator macro, over its operator). ``S`` is 0 when the body returned an expansion; 1 when
+  it reported located errors with ``__error`` and still returned a token sequence; 2 for every other failure; 3 when
+  the expansion waits for instantiation (``std::meta::expand_at_instantiation()``), where it is evaluated again.
+  ``T`` is 1 when records were dropped.
+* ``remark: macro reference entity='N' rename=R expansion=E``, over the tokens. ``N`` is the entity's qualified name
+  (empty for an unnamed parameter) and ``R`` is 1 with ``rename_through``.
+* ``remark: macro hover text=X expansion=E``, over the tokens. The text is printed as written: a newline in it breaks
+  the remark's line.
+* ``remark: macro link expansion=E`` is reserved: nothing emits it yet, and clangd ignores it.
+
+References and hovers are delivered as roles are: when the body returned a token sequence, including after located
+errors (status 1). With status 2 or 3 only the invocation record is emitted, and completion candidates are still
+delivered only from an expansion that reported no error. Per evaluation at most 4096 references and 1024 hovers are
+emitted, with at most 256 KiB of hover text in all: a hover whose text would cross that total is dropped, not cut, and
+so is every later one. Dropped records set ``truncated=1``. Within one expansion the located diagnostics come first,
+then roles, references, hovers and completion candidates, then the invocation record. No invocation record is emitted
+for an invocation written in the body of a preprocessor macro (its extent is not in one file), when an argument does not
+convert to its parameter's type, when the expansion depth is exceeded, or in a SFINAE context (during template argument
+deduction, for instance), where no reference or hover is emitted either: nothing can then be proven about the
+invocation. Record remarks are emitted without the template instantiation context, so an error that follows them in an
+instantiation keeps its "in instantiation of" note.
+
+clangd keeps the records whose extent is in the main file. Records of headers, including those of the preamble (which
+is not evaluated again), and of implicit module builds are dropped, so references and hover texts are known only for
+the file being edited. The innermost reference extent covering a token decides what the token means. When the
+expansions that recorded it name different entities, it means nothing clangd can tell: hover, go-to-definition,
+find-references and document highlight give nothing there rather than guess from the AST, and a rename there refuses.
+The same entity recorded with and without ``rename_through`` counts as without. An agreeing reference comes before the
+quote-token and AST answers:
+
+* hover shows the entity, and go-to-definition goes to its declaration (an unnamed parameter is served too: it hovers
+  as ``(anonymous)`` and has no references);
+* find-references and document highlight list the record's extent with the entity's other references, wherever the
+  request starts: at the token, at the declaration or at a C++ use;
+* semantic highlighting colours a reference that covers one token by the entity's kind, unless a role names the token
+  (the role wins); a reference over several tokens keeps their own colours.
+
+Hover texts follow whatever hover the token has (the referenced entity, a quote token's declaration, a declaration, or
+an expression with its type and value), each after a ruler, innermost extent first; extents of one length keep the order
+they were recorded in. Where there is no other hover, such as at a raw argument of an invocation that reported an error
+or at a token whose reference records disagree, the texts are the hover. A hover text is literal plain text in every
+clangd comment format: Markdown in it is shown as written, the leading whitespace of each of its lines is dropped, and
+plain-text rendering may collapse runs of spaces. An extent whose expansions recorded different texts shows none, and a
+cursor that touches no token gets no texts.
+
+Rename follows what the records prove. A refusal reads::
+
+  Cannot rename symbol: macro invocation would not be updated in file F at L:C (reason)
+
+* A rename started on a token with a reference record, any token (a keyword such as ``for`` too), renames the record's
+  entity when the record has ``rename_through``, covers one token, and the token is spelled as the entity's name.
+  Otherwise it refuses with one of these reasons:
+
+  * ``the macro does not rename 'ns::name' through this token`` (the entity's qualified name);
+  * ``the reference spans several tokens``;
+  * ``the token's spelling differs from 'name'``;
+  * ``the records at the token disagree``: the records there name different entities. Any rename that meets such a
+    token refuses with it.
+
+* Renaming an entity, from anywhere, edits every agreeing reference to it that has ``rename_through``, covers one token
+  and is spelled as the entity's name; such a reference that is not one token, or is spelled differently, refuses
+  with the reason above. A token whose agreeing record has no ``rename_through``, or names another entity, is left
+  alone even where the AST has an occurrence of the entity (a reference the macro injected from the token): the
+  macro decides what the token means.
+* An identifier spelled like the old name inside an invocation of the main file (``name!(...)``,
+  ``name!<...>(...)``; the innermost invocation decides) must be proven: it is the location of a declaration or a
+  reference in the AST (edited only when it is the renamed symbol's), a quote token whose expansions resolve it to
+  one symbol, or a token an agreeing reference covers. Otherwise the invocation's records decide, not counting
+  expansions that wait for instantiation; with status 0 and every record kept, the token is proven and left alone,
+  and otherwise the rename refuses with one of these reasons:
+
+  * ``the invocation did not expand``: the invocation has no record, or only failed ones (status 2);
+  * ``the invocation's expansions disagree``: failed expansions mix with others;
+  * ``the invocation reported an error and the token has no record``: an expansion has status 1;
+  * ``the invocation's records were truncated``: records were dropped.
+
+  Tokens in inactive preprocessor regions are not considered, and for a symbol local to a function only tokens in
+  that function or on preprocessor directive lines are. A quote token in an invocation that left a record, with no
+  expansions or with expansions that disagree, is decided by this rule, not by the quote-token rule. Renaming a
+  ``__macro`` refuses while one of its invocations reports an error: nothing then proves the invocation's name.
+
+* The other files of a cross-file rename have no AST, so an identifier spelled like the old name inside an
+  invocation there that is not one of the index's edits refuses with ``the invocation is in another file``.
 
 ``__recover(token_sequence)`` records a recovery expansion for the invocation being expanded; a later call replaces an
 earlier one. It returns ``true`` when it records, which happens only in the final evaluation of a macro body; outside a
@@ -1973,18 +2081,19 @@ member. Outside the body of a macro (and of the functions it calls) the answer i
 evaluation is made from, as for ``current_function()``. ``clang/test/Reflection/expression-macro-lambda-may-capture.cpp``
 pins every context, and the ``closure!`` example uses it.
 
-The same header declares ``__is_completion(token)`` and ``__complete(token, label, insert_text, kind, detail, documentation)``.
+The same header declares ``__is_completion(token)`` and
+``__complete(token, label, insert_text, kind, detail, documentation, snippet)``.
 These C++29-only APIs let a macro publish bounded, macro-authored candidates while processing a raw ``token_sequence``
 that contains the completion token. ``kind`` is one of ``text``, ``method``, ``property``, ``class_``, ``field``,
 ``variable``, ``keyword`` or ``value``; the optional detail and documentation are plain UTF-8 text. The editor replaces
 only the identifier prefix before the cursor: for ``data-f^``, insert ``foo`` rather than ``data-foo``. Completion
 inside string literals and comments is unavailable because lexing stops before the raw argument closes. The message
 arguments to ``__error``, ``__warning`` and ``__note``, replacement text passed to ``__replace`` or ``__insert_after``,
-and ``__complete``'s label, insert text, detail and documentation may be computed constant strings; they do not need to
-come from string literals. Per expansion, at most 128 candidates are accepted; per request, at most 512 candidates and
-64 KiB of text are copied. Labels are limited to 256 bytes, insertions to 4096 bytes, details to 1024 bytes and
-documentation to 4096 bytes. Oversize display text is truncated at a UTF-8 boundary; oversize insertion text is
-discarded.
+``__hover``'s text, and ``__complete``'s label, insert text, detail and documentation may be computed constant strings;
+they do not need to come from string literals. Per expansion, at most 128 candidates are accepted; per request, at most
+512 candidates and 64 KiB of text are copied. Labels are limited to 256 bytes, insertions to 4096 bytes, details to
+1024 bytes and documentation to 4096 bytes. Oversize display text is truncated at a UTF-8 boundary; oversize insertion
+text is discarded.
 Diagnostic messages are limited to 4096 bytes (longer ones are truncated at a UTF-8 boundary) and a fix-it's replacement
 text to 4096 bytes (a longer one drops the fix-it, never cuts it). Each byte of a string is read through one constant
 evaluation step, so the total size of the strings a macro passes in one expansion is also bounded by
@@ -1992,6 +2101,21 @@ evaluation step, so the total size of the strings a macro passes in one expansio
 accepted, up to the per-request limit.
 A completion inside a ``name!(...)`` invocation waits for the file's first preamble instead of using clangd's
 identifier-only fallback, so the macro's candidates are available on the first request.
+
+With ``snippet`` set (it is ``false`` by default), the insert text is an LSP snippet. Clang checks it, and clangd
+converts it, with one parser of this grammar:
+
+* text, where ``\$``, ``\}`` and ``\\`` escape the character; a backslash before any other character is itself
+  (``\frac`` is text), and so are a ``{`` and a ``}`` outside a placeholder;
+* a tab stop ``$N`` or ``${N}``, where ``N`` is decimal digits;
+* a placeholder ``${N:text}``, whose text is itself a snippet (placeholders nest);
+* a choice ``${N|a,b|}``, whose options can also escape ``\,`` and ``\|``.
+
+There are no variables. Anything else is invalid, such as a ``$`` at the end or before a character that is neither a
+digit nor ``{`` (``$TM_FILENAME``), ``${}``, ``${1x}``, or a placeholder or choice that is not closed; ``__complete``
+then records nothing and returns ``false``. clangd sends a snippet as one (``insertTextFormat`` 2) to an editor that
+supports snippets. Another editor gets its plain text: a tab stop inserts nothing, a placeholder its text, a choice its
+first option, and an escape the character, so ``frac{$1}{$2}`` inserts ``frac{}{}``.
 
 **Deviation note:** These APIs and their editor behavior are not specified by P2758 or P4380R1. They are a Clang fork
 extension pending a WG21 paper (drafts: ``cxx26/papers/``).

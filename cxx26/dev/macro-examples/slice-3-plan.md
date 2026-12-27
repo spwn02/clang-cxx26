@@ -637,10 +637,10 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
     - `#define ID(x) (x)` is not needed.
     - `auto linked = sql!<^^shop>(SELECT u.name FROM users AS u WHERE u.age > 1 ORDER BY u.age);`:
       - `LINK`: `{35-36}{56-57}`, then `{64-65}{56-57}`, then `{83-84}{56-57}`, then `status=0`;
-      - `ALIASREF-DAG` lines for `remark: macro reference entity=shop::users rename=0` at 56, 35, 64 and 83, each with its `{L:C-L:C}` range, then `ALIASREF: remark: macro invocation status=0`.
+      - `ALIASREF-DAG` lines for `remark: macro reference entity='shop::users' rename=0` at 56, 35, 64 and 83, each with its `{L:C-L:C}` range, then `ALIASREF: remark: macro invocation status=0`.
     - `auto linked_error = sql!<^^shop>(SELECT u.agee FROM users AS u);`: `LINK` `{41-42}{62-63}`, then `status=1`.
     - `auto other_alias = sql!<^^shop>(SELECT v.name FROM users AS u);`: no link, `status=1`.
-    - `auto table_qualifier = sql!<^^shop>(SELECT users.name FROM users);`: no link, and `LINK: [[# @LINE - 1]]:44:{[[# @LINE - 1]]:44-[[# @LINE - 1]]:49}: remark: macro reference entity=shop::users rename=1`, then `status=0`. Slice 2 adds that record; this check guards it.
+    - `auto table_qualifier = sql!<^^shop>(SELECT users.name FROM users);`: no link, and `LINK: [[# @LINE - 1]]:44:{[[# @LINE - 1]]:44-[[# @LINE - 1]]:49}: remark: macro reference entity='shop::users' rename=1`, then `status=0`. Slice 2 adds that record; this check guards it.
     - `auto unknown_table = sql!<^^shop>(SELECT u.name FROM usres AS u);`: no link, `status=1`.
     - Pin each line's error text with a `LINK:` line before its invocation remark (`unknown column 'agee' in 'users'; did you mean 'age'?`, `unknown alias 'v'`, `unknown table 'usres'; did you mean 'users'?`).
   - **Replay `example-html`.** New lines after slice 2's line 17 (renumber everything below if slice 2 landed a different count):

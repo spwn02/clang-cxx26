@@ -60,7 +60,7 @@ Execution: subagent-driven (owner's choice for slice 1)
   | `remark_macro_completion` (existing, `MacroRole` group) | `... documentation=%4 snippet=%5` | none |
 
   - Status values: 0 expanded; 1 located error and the body returned (records delivered); 2 failed (no records); 3 deferred to instantiation.
-  - `%q0` is a `NamedDecl *` argument (`ak_nameddecl`). `rename`, `truncated` and `snippet` are 0 or 1.
+  - `%q0` is a `NamedDecl *` argument (`ak_nameddecl`). Clang prints it quoted: `entity='lib::target'`, and an unnamed parameter as `entity=''` (controller rulings, Tasks 4 and 5). `rename`, `truncated` and `snippet` are 0 or 1.
   - The remark's location is the begin of its first range.
 - **Caps per evaluation:**
   - references: 4096;
@@ -649,7 +649,7 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
   ```
 
   Task 7 reuses it.
-- Produces (observable): `remark: macro reference entity=<qualified> rename=<0|1> expansion=<E>`, with the token extent as range, delivered as roles are.
+- Produces (observable): `remark: macro reference entity='<qualified>' rename=<0|1> expansion=<E>`, with the token extent as range, delivered as roles are.
 
 - [ ] **Step 1: Write the failing tests.** `expression-macro-refers-to.cpp` has three RUN lines and three sections:
 
@@ -669,16 +669,16 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
   namespace lib { int target = 1; struct widget {}; template <class T> struct box {}; namespace inner {} }
   __macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], ^^lib::target); return ^^{ 0 }; }
   int r1 = ref!(target);
-  // CHECK: [[# @LINE - 1]]:15:{[[# @LINE - 1]]:15-[[# @LINE - 1]]:21}: remark: macro reference entity=lib::target rename=0 expansion=[[#R1:]] [-Rmacro-record]
+  // CHECK: [[# @LINE - 1]]:15:{[[# @LINE - 1]]:15-[[# @LINE - 1]]:21}: remark: macro reference entity='lib::target' rename=0 expansion=[[#R1:]] [-Rmacro-record]
   // CHECK: remark: macro invocation status=0 expansion=[[#R1]] truncated=0
   __macro ref_range(token_sequence ts) { (void)mx::__refers_to(ts[0], ts[1], ^^lib::widget, true); return ^^{ 0 }; }
   int r2 = ref_range!(target other);
-  // CHECK: [[# @LINE - 1]]:21:{[[# @LINE - 1]]:21-[[# @LINE - 1]]:33}: remark: macro reference entity=lib::widget rename=1
+  // CHECK: [[# @LINE - 1]]:21:{[[# @LINE - 1]]:21-[[# @LINE - 1]]:33}: remark: macro reference entity='lib::widget' rename=1
   ```
 
   Then add these cases, each with its exact CHECK line:
   - **Kinds** (`kinds!(t)` returns `^^{ N }` where N counts the `true` results, checked by `static_assert(kinds!(t) == 4)`):
-    - record and return `true`: `^^lib::box` (`entity=lib::box`), `^^lib::inner` (`entity=lib::inner`), `parameters_of(^^f)[0]` for `void f(int p);` (`entity={{.*}}p rename=0`: check the printed form against a probe build before pinning), and `^^lib::target`;
+    - record and return `true`: `^^lib::box` (`entity='lib::box'`), `^^lib::inner` (`entity='lib::inner'`), `parameters_of(^^f)[0]` for `void f(int p);` (`entity='p' rename=0`, the printed form a build gives: a parameter prints unqualified), and `^^lib::target`;
     - record nothing and return `false`: `^^int`, `^^::`, `std::meta::reflect_constant(3)`.
   - **Delivery** (K2): `__refers_to` then `__error` with the body returning gives the reference, the error and `status=1`. The `no_return` pattern of `expression-macro-roles-on-failure.cpp` gives no reference, the error and `status=2`.
   - **Two expansions disagree, one failed:** the `dep`/`pick` pattern of Task 2. `N == 2` refers to `lib::widget` and reports an error; otherwise it refers to `lib::target`. Two reference remarks share one extent with different entities.
@@ -692,7 +692,7 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
     static_assert(mx::__refers_to(q[0], ^^lib::target)); // expected-error {{static assertion expression is not an integral constant expression}} expected-note {{in call to}}
     // expected-error@* {{located macro diagnostics are only valid in an expression-macro body}}
     ```
-  - **`TRUNC`:** a macro loops `for (int i = 0; i != 4097; ++i) (void)mx::__refers_to(ts[0], ^^lib::target);` on `int big = many!(target);`. Check `TRUNC-COUNT-4096: remark: macro reference entity=lib::target` and `TRUNC: remark: macro invocation status=0 expansion=[[#]] truncated=1`.
+  - **`TRUNC`:** a macro loops `for (int i = 0; i != 4097; ++i) (void)mx::__refers_to(ts[0], ^^lib::target);` on `int big = many!(target);`. Check `TRUNC-COUNT-4096: remark: macro reference entity='lib::target'` and `TRUNC: remark: macro invocation status=0 expansion=[[#]] truncated=1`.
 
   libc++ tests:
   - `token_references.pass.cpp`: the return values of the kinds case.
@@ -700,10 +700,10 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
 
   PCH and module variants:
   - The header and the module export `namespace hdr { inline int thing = 0; }` and `__macro refer(token_sequence ts) { (void)mx::__refers_to(ts[0], ^^hdr::thing, true); return ^^{ 1 }; }`.
-  - A new `CASE_REFERENCE` section and RUN in each (Task 2's layout): `int r = refer!(thing);` checks `remark: macro reference entity=hdr::thing rename=1 expansion=1`, then `remark: macro invocation status=0 expansion=1`.
+  - A new `CASE_REFERENCE` section and RUN in each (Task 2's layout): `int r = refer!(thing);` checks `remark: macro reference entity='hdr::thing' rename=1 expansion=1`, then `remark: macro invocation status=0 expansion=1`.
 - [ ] **Step 2: Build libc++ test deps and clang; run the tests and see them fail** (no `__refers_to`).
 - [ ] **Step 3: Implement.**
-  - `macro_refers_to` reads the token(s) with `getSingleToken`. It maps their locations as `macro_token_role`'s `MapLocation` lambda does, then calls `mapRecordRange`; if that refuses, `Result = false`.
+  - `macro_refers_to` reads the token(s) with `getSingleToken` and passes their raw locations straight to `mapRecordRange`, with no `MapLocation` pre-peel as in `macro_token_role`; if that refuses, `Result = false`. (Amended by a controller ruling at Task 4: peeling each end separately first would hide ends that lie in different preprocessor macro arguments, so the `PAIR` refused-extent case would record; `mapRecordRange` peels both ends level by level and refuses there.)
   - It evaluates the `info` argument, calls `getReflectedNamedDecl`, and on `nullptr` sets `Result = false`.
   - Otherwise: `PartialDiagnostic &PD = Diagnoser(Range->getBegin(), diag::remark_macro_reference); PD << ND << unsigned(RenameThrough); PD << *Range; Result = true`.
   - In Sema, references are re-emitted beside roles (same two paths) through `emitMacroRecordRemark`, with `MacroRoleExpansionID` streamed into the copy.
@@ -1151,16 +1151,16 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
 
 - [ ] **Step 1: Write the failing tests.** Every replay line uses the scenario's own coordinates. New lines go at the end of each `t.cpp`, so existing pins keep their lines.
   - **`html.cpp` lit.**
-    - A `REF` RUN (`-DCASE_VALID -Rmacro-record`) checks one `remark: macro reference entity=html_lib::tag::ul rename=0` per start and end tag, and `entity=html_lib::attr::class_ rename=0`. None for `data-count`.
-    - `FAILREF` (`-DCASE_FAIL`): `<ul></ol>` still records `entity=html_lib::tag::ul` (status 1).
+    - A `REF` RUN (`-DCASE_VALID -Rmacro-record`) checks one `remark: macro reference entity='html_lib::tag::ul' rename=0` per start and end tag, and `entity='html_lib::attr::class_' rename=0`. None for `data-count`.
+    - `FAILREF` (`-DCASE_FAIL`): `<ul></ol>` still records `entity='html_lib::tag::ul'` (status 1).
     - The `AST` block (about line 240 today) loses its anchor lines: `AST: DoExpr`, then `AST-NOT: CStyleCastExpr {{.*}} 'void' <ToVoid>`, then `AST: DoReturnStmt`.
     - `TAG` completion: `insert=html>$1</html>$0 ... snippet=1` for `html`, and `insert=br ... snippet=0` for `br`.
   - **`qty.cpp` lit.**
-    - `REF`: `entity=units::m rename=0` and `entity=units::s rename=0` for `qty!(9.81 m/s^2)`.
+    - `REF`: `entity='units::m' rename=0` and `entity='units::s' rename=0` for `qty!(9.81 m/s^2)`.
     - `-verify`: `qty!(3 kmm)` adds `expected-note@qty.h:* {{unit 'km' declared here}}`.
     - The `AST` block (about line 118 today) becomes `CXXMacroInvocationExpr`, then `AST-NOT: DoExpr`, then `InitListExpr` and `value: Float 9.810000e+00`.
   - **`sql.cpp` lit.**
-    - `REF`: `entity=shop::users rename=1` for the table, and `entity=shop::users::age rename=1` for each column token. Add `SELECT users.name FROM users` to the `REF` section: its qualifier `users` gets `entity=shop::users rename=1` too.
+    - `REF`: `entity='shop::users' rename=1` for the table, and `entity='shop::users::age' rename=1` for each column token. Add `SELECT users.name FROM users` to the `REF` section: its qualifier `users` gets `entity='shop::users' rename=1` too.
     - `WHERE`: the type-mismatch note `column 'age' declared as 'int'` sits at the member's `{L:C}` in the test file. It is no longer on the query token.
     - The `AST` block (about line 209 today) is unchanged: the anchors stay.
   - **Replay `example-html`** (new lines 16 `auto labelled = html!(<label for="n">"Name"</label>);` and 17 `auto retag = html!(<d class="a">"x"</d>);`):
@@ -1178,7 +1178,7 @@ Line numbers in CHECK lines use `[[# @LINE - k]]`.
     - `diagnostics must-contain Cannot compare column 'age' of type 'int' with a string literal [related: Column 'age' declared as 'int']`.
     - `hover-age-failed` at 14:56: `must-contain field \`age\``.
     - `rename-age` becomes `must-contain 5 edits` plus `must-contain 14:56`; its other lines stay.
-    - `rename-table` at 3:25 (new; Ruling R7's case). First add a `CASE_TABLE_REF` run to `sql.cpp` holding copies of the failed queries of lines 6, 7 and 10, and check which record `entity=shop::users`. The review probe 2026-12-14 expects 6 and 7 to record it and 10 not to (`select_list` fails before `FROM`).
+    - `rename-table` at 3:25 (new; Ruling R7's case). First add a `CASE_TABLE_REF` run to `sql.cpp` holding copies of the failed queries of lines 6, 7 and 10, and check which record `entity='shop::users'`. The review probe 2026-12-14 expects 6 and 7 to record it and 10 not to (`select_list` fails before `FROM`).
       - As expected: `must-contain at 10:45 (the invocation reported an error and the token has no record)` and `never-contain edits`.
       - If all three record it: `must-contain 9 edits`, then `must-contain` each of 3:25, 5:49, 6:42, 7:44, 9:49, 10:45, 11:47, 13:50 and 14:44, and `never-contain would not be updated`.
       - Otherwise the refusal at the first unrecorded `users` in file order.

@@ -423,7 +423,7 @@ New tests under `clang/test/Reflection/` copy the RUN prefix and header of `expr
     - `__role(__slice(t, 1, 5), field, declaration)` gives `L:C+1:{L:C+1-L:C+5}: remark: macro role kind=6 modifiers=1 expansion=[[#]]`.
     - A whole-token role in the same macro prints without `{`.
     - An empty-slice role prints nothing, and the macro returns its `false`.
-  - **K3 and K9 on a slice** give `remark: macro reference entity=lib::target rename=1` and `remark: macro hover text=h`, each with `{L:C+1-L:C+5}`. Likewise K4: `__link(__slice(t, 1, 5), d)` gives `remark: macro link expansion=[[#]]` with the slice's range as its use range.
+  - **K3 and K9 on a slice** give `remark: macro reference entity='lib::target' rename=1` and `remark: macro hover text=h`, each with `{L:C+1-L:C+5}`. Likewise K4: `__link(__slice(t, 1, 5), d)` gives `remark: macro link expansion=[[#]]` with the slice's range as its use range.
   - **Two expansions disagree, one failed** (slice 2's `dep`/`pick` pattern):
     - `N == 1` roles the slice `field`;
     - `N == 2` roles it `variable` and reports an error;
