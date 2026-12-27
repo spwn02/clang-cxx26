@@ -655,6 +655,15 @@ void SimplifyBooleanExprCheck::reportBinOp(const ASTContext &Context,
 
   const bool BoolValue = Bool->getValue();
 
+  // `expr && false` becomes `false` and `expr || true` becomes `true`: the
+  // replacement drops `expr`. A case condition in it (C++29) declares the
+  // variables that the handler of the statement uses, and the replacement
+  // leaves them undeclared.
+  if (((Op->getOpcode() == BO_LAnd && !BoolValue) ||
+       (Op->getOpcode() == BO_LOr && BoolValue)) &&
+      containsCaseCondition(Other))
+    return;
+
   auto ReplaceWithExpression = [this, &Context, LHS, RHS,
                                 Bool](const Expr *ReplaceWith, bool Negated) {
     const std::string Replacement =

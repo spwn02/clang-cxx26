@@ -91,6 +91,64 @@ inline ExpandedCaseCondition getExpandedCaseCondition(const Expr *Condition) {
   return Result;
 }
 
+/// Whether \p Operand is the last operand that the rest of the condition of an
+/// expanded case condition (C++29, P2688) evaluates: `flag(x)` in `case [int x]
+/// or [int x] = y and flag(x)`, and `b` in `... and (a && b)` and in `... and
+/// (a || b)`. \p Condition is the condition of the if, while or for statement.
+///
+/// Every instantiation of the case condition (one per alternative of an
+/// or-pattern) owns a copy of the rest of the condition, so that the blocks of
+/// the control flow graph for the alternatives each evaluate their own copy.
+/// The statement itself holds the case condition alone, and the block that
+/// evaluates the rest ends in the statement all the same: a client that looks
+/// for the expression that such a block branches on (the dataflow analyses,
+/// the static analyzer) has to ask for the last operand of the rest, as it
+/// takes the right operand of the `&&` of the plain form, and not for the case
+/// condition that the statement holds.
+inline bool isLastOperandOfExpandedRest(const Expr *Condition,
+                                        const Expr *Operand) {
+  auto FindInstantiated = [](const Expr *E,
+                             auto &Self) -> const MatchTestExpr * {
+    E = MatchTestExpr::getConditionSubExpr(E);
+    if (!E)
+      return nullptr;
+    if (const auto *Match = dyn_cast<MatchTestExpr>(E))
+      return Match->getInstantiations().empty() ? nullptr : Match;
+    if (const auto *And = dyn_cast<BinaryOperator>(E);
+        And && And->getOpcode() == BO_LAnd) {
+      if (const MatchTestExpr *Match = Self(And->getLHS(), Self))
+        return Match;
+      return Self(And->getRHS(), Self);
+    }
+    return nullptr;
+  };
+  auto IsLastOperand = [&](const Expr *Cond, auto &Self) -> bool {
+    const MatchTestExpr *Match = FindInstantiated(Cond, FindInstantiated);
+    if (Match == nullptr)
+      return false;
+    for (const MatchTestInstantiation &Instantiation :
+         Match->getInstantiations()) {
+      const auto *Rest = dyn_cast_or_null<Expr>(Instantiation.Condition);
+      if (Rest == nullptr)
+        continue;
+      const Expr *Last = Rest;
+      while (true) {
+        Last = Last->IgnoreParens();
+        const auto *BO = dyn_cast<BinaryOperator>(Last);
+        if (BO == nullptr || !BO->isLogicalOp())
+          break;
+        Last = BO->getRHS();
+      }
+      if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Last))
+        Last = Cleanups->getSubExpr();
+      if (Last == Operand || Self(Rest, Self))
+        return true;
+    }
+    return false;
+  };
+  return IsLastOperand(Condition, IsLastOperand);
+}
+
 /// The statement that \p If executes where its condition holds: the handler
 /// that an expanded case condition owns, or the then-statement. A tool that
 /// looks at the then-statement of an if sees the empty compound statement that

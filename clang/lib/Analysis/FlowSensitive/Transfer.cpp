@@ -906,6 +906,18 @@ public:
 private:
   /// Returns the value for the sub-expression `SubExpr` of a logic operator.
   BoolValue &getLogicOperatorSubExprValue(const Expr &SubExpr) {
+    // A case condition (C++29, P2688) is not an element of any block, so
+    // `StmtToEnv` does not know it. The block that tests its pattern ends in
+    // the statement that holds the condition and evaluates the operator there,
+    // so the value is in the current environment (see
+    // `transferCFGBlock()`).
+    if (const Expr *Case = MatchTestExpr::getConditionSubExpr(&SubExpr);
+        isa_and_nonnull<MatchTestExpr>(Case)) {
+      if (auto *Val = dyn_cast_or_null<BoolValue>(Env.getValue(*Case)))
+        return *Val;
+      return Env.makeAtomicBoolValue();
+    }
+
     // `SubExpr` and its parent logic operator might be part of different basic
     // blocks. We try to access the value that is assigned to `SubExpr` in the
     // corresponding environment.

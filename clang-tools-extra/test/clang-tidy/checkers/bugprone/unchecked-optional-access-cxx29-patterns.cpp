@@ -195,3 +195,242 @@ void checked_by_a_chain_of_conversions_expanded(Pair p, const absl::optional<int
     sink(opt.value());
   }
 }
+
+// A case condition that is not the first term of its condition. The control
+// flow graph evaluates the terms before it in the blocks that lead to its
+// pattern test, and the block of the pattern test ends in the whole condition:
+// the analysis of the optional asked for the value of the case condition as an
+// operand of the '&&' of the condition, and no block held it.
+
+bool condition();
+
+void case_after_a_term_plain(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a25] = p) {
+    sink(a25);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void case_after_a_term_expanded(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a26] or [int a26, 0] = p) {
+    sink(a26);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void case_after_the_optional_expanded(Pair p, const absl::optional<int> &opt) {
+  if (opt and case [0, int a27] or [int a27, 0] = p) {
+    sink(opt.value());
+  }
+}
+
+void case_after_the_optional_plain(Pair p, const absl::optional<int> &opt) {
+  if (opt and case [0, int a28] = p) {
+    sink(opt.value());
+  }
+}
+
+void case_after_a_negation_expanded(Pair p, const absl::optional<int> &opt) {
+  if (!condition() and case [0, int a29] or [int a29, 0] = p) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void case_after_the_negated_optional_expanded(Pair p, const absl::optional<int> &opt) {
+  if (!opt and case [0, int a30] or [int a30, 0] = p) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void case_after_two_terms_expanded(Pair p, const absl::optional<int> &opt) {
+  if (condition() && condition() and case [0, int a31] or [int a31, 0] = p) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void case_after_two_terms_checked_expanded(Pair p, const absl::optional<int> &opt) {
+  if (condition() && opt and case [0, int a32] or [int a32, 0] = p) {
+    sink(opt.value());
+  }
+}
+
+void case_after_a_term_in_a_while_expanded(Pair p, const absl::optional<int> &opt) {
+  while (condition() and case [0, int a33] or [int a33, 0] = p) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+    break;
+  }
+}
+
+void case_after_a_term_in_a_for_expanded(Pair p, const absl::optional<int> &opt) {
+  for (; condition() and case [0, int a34] or [int a34, 0] = p;) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+    break;
+  }
+}
+
+void case_after_a_case_expanded(Pair p, Pair q, const absl::optional<int> &opt) {
+  if (case [0, int a35] or [int a35, 0] = p and condition() and case [1, int a36] or [int a36, 1] = q) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void case_after_a_case_checked_expanded(Pair p, Pair q, const absl::optional<int> &opt) {
+  if (case [0, int a37] or [int a37, 0] = p and opt and case [1, int a38] or [int a38, 1] = q) {
+    sink(opt.value());
+  }
+}
+
+// The handler of an expanded case condition is in its instantiations, one copy
+// per alternative, and the dataflow framework has to find the objects the
+// statements of every copy construct: a copy it did not visit had no storage
+// for its result object.
+
+void assignment_in_the_handler_expanded(Pair p, absl::optional<int> opt) {
+  if (case [0, int a39] or [int a39, 0] = p and condition()) {
+    opt = 3;
+  } else {
+    opt = 4;
+  }
+  opt.value();
+}
+
+void assignment_in_the_handler_plain(Pair p, absl::optional<int> opt) {
+  if (case [0, int a40] = p and condition()) {
+    opt = 3;
+  } else {
+    opt = 4;
+  }
+  opt.value();
+}
+
+void reset_in_the_handler_expanded(Pair p, absl::optional<int> opt) {
+  if (opt.has_value()) {
+    if (case [0, int a41] or [int a41, 0] = p and condition()) {
+      opt = absl::nullopt;
+    }
+    opt.value();
+    // CHECK-MESSAGES: :[[@LINE-1]]:5: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void copy_in_the_handler_expanded(Pair p, absl::optional<int> opt) {
+  if (case [0, int a42] or [int a42, 0] = p and condition()) {
+    absl::optional<int> copy = opt;
+    sink(copy.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+struct Wrapper {
+  Wrapper(int);
+  ~Wrapper();
+  int get() const;
+};
+
+Wrapper makeWrapper(int);
+
+void objects_in_the_handler_expanded(Pair p, const absl::optional<int> &opt) {
+  if (case [0, int a43] or [int a43, 0] = p and condition()) {
+    Wrapper w = makeWrapper(a43);
+    Wrapper v(w.get());
+    sink(v.get() + Wrapper(1).get());
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void objects_in_the_handler_of_a_while_expanded(Pair p, const absl::optional<int> &opt) {
+  while (case [0, int a44] or [int a44, 0] = p and condition()) {
+    Wrapper w = makeWrapper(a44);
+    sink(w.get());
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+    break;
+  }
+}
+
+void objects_in_the_rest_of_the_condition_expanded(Pair p, const absl::optional<int> &opt) {
+  if (case [0, int a45] or [int a45, 0] = p and makeWrapper(a45).get() > 0) {
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void objects_in_nested_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (case [0, int a46] or [int a46, 0] or [1, int a46] or [int a46, 1] or [2, int a46] or [int a46, 2] = p and condition()) {
+    Wrapper w = makeWrapper(a46);
+    sink(w.get());
+    sink(opt.value());
+    // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+// A pack pattern binds no object that other code of the function names: the
+// dataflow framework created the storage of the implicit declaration the
+// pattern projects the subject onto, and asserted on its fields.
+
+void pack_pattern(Pair p, const absl::optional<int> &opt) {
+  if (case [auto &&...xs] = p) {
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+template <typename T>
+void pack_pattern_in_a_template(T p, const absl::optional<int> &opt) {
+  if (case [auto &&...xs] = p) {
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+template void pack_pattern_in_a_template<Pair>(Pair, const absl::optional<int> &);
+
+int pack_pattern_in_a_match(Pair p, const absl::optional<int> &opt) {
+  int r = match (p) {
+    case [auto &&...xs] => 1;
+  };
+  return r + opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void pack_pattern_checked(Pair p, const absl::optional<int> &opt) {
+  if (case [auto &&...xs] = p and opt.has_value()) {
+    sink(opt.value());
+  }
+}
+
+// An argument passed by value is a copy of an object that the call constructs.
+
+struct Tag {
+  constexpr explicit Tag(int) {}
+};
+
+inline constexpr Tag tag{0};
+
+void by_value(Tag);
+void by_value(Wrapper);
+
+void argument_by_value_in_the_handler_expanded(Pair p, const absl::optional<int> &opt) {
+  if (case [0, int a47] or [int a47, 0] = p) {
+    by_value(tag);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void argument_by_value_in_the_handler_with_a_rest_expanded(Pair p, Wrapper w, const absl::optional<int> &opt) {
+  if (case [0, int a48] or [int a48, 0] = p and condition()) {
+    by_value(w);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}

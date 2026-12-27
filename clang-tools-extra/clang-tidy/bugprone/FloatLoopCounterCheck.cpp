@@ -20,12 +20,13 @@ namespace clang::tidy::bugprone {
 void FloatLoopCounterCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       // The increment of a for statement whose case condition is expanded
-      // (C++29) is in the instantiations of the condition.
+      // (C++29) is in the instantiations of the condition, and so is the rest
+      // of its condition after the `and`.
       forStmt(matchers::hasIncrementOrExpandedIncrement(forEachDescendant(
                   declRefExpr(hasType(realFloatingPointType()),
                               to(varDecl().bind("var")))
                       .bind("inc"))),
-              hasCondition(forEachDescendant(
+              matchers::hasConditionOrExpandedContinuation(forEachDescendant(
                   declRefExpr(hasType(realFloatingPointType()),
                               to(varDecl(equalsBoundNode("var"))))
                       .bind("cond"))))

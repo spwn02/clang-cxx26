@@ -42,23 +42,38 @@ static bool isChangedBefore(const Stmt *S, const Stmt *NextS, const Stmt *PrevS,
          SM.isBeforeInTranslationUnit(MutS->getEndLoc(), NextS->getBeginLoc());
 }
 
+/// Whether \p Var is the condition \p Cond or an operand of its logical
+/// operator.
+static bool isConditionOrOperand(const Expr *Cond, const DeclRefExpr *Var) {
+  Cond = Cond->IgnoreParenImpCasts();
+  if (Cond == Var)
+    return true;
+  if (const auto *Op = dyn_cast<BinaryOperator>(Cond); Op && Op->isLogicalOp())
+    return Op->getLHS()->IgnoreParenImpCasts() == Var ||
+           Op->getRHS()->IgnoreParenImpCasts() == Var;
+  return false;
+}
+
 void RedundantBranchConditionCheck::registerMatchers(MatchFinder *Finder) {
   const auto ImmutableVar =
       varDecl(anyOf(parmVarDecl(), hasLocalStorage()), hasType(isInteger()),
               unless(hasType(isVolatileQualified())))
           .bind(CondVarStr);
+  // The rest of the condition of an if whose case condition is expanded (C++29)
+  // is in the instantiations of the case condition, and so is the handler: the
+  // statement holds the case condition alone, and an empty statement where the
+  // handler was written. The parts are matched the way the operands of the `&&`
+  // of the plain form are.
   Finder->addMatcher(
       ifStmt(
-          hasCondition(anyOf(
+          matchers::hasConditionOrExpandedContinuation(anyOf(
               declRefExpr(hasDeclaration(ImmutableVar)).bind(OuterIfVar1Str),
               binaryOperator(
                   hasOperatorName("&&"),
                   hasEitherOperand(declRefExpr(hasDeclaration(ImmutableVar))
                                        .bind(OuterIfVar2Str))))),
-          // The handler of an expanded case condition (C++29) is not the
-          // then-statement of its if.
           matchers::hasThenOrExpandedHandler(hasDescendant(
-              ifStmt(hasCondition(anyOf(
+              ifStmt(matchers::hasConditionOrExpandedContinuation(anyOf(
                          declRefExpr(hasDeclaration(
                                          varDecl(equalsBoundNode(CondVarStr))))
                              .bind(InnerIfVar1Str),
@@ -100,6 +115,14 @@ void RedundantBranchConditionCheck::check(
     if (isChangedBefore(OuterIf->getCond(), InnerIfVar, OuterIfVar, CondVar,
                         Result.Context))
       return;
+
+    // The rest of the condition of an expanded case condition: the statement's
+    // condition is the case condition alone.
+    for (const Stmt *Continuation :
+         getExpandedCaseCondition(OuterIf->getCond()).Continuations)
+      if (isChangedBefore(Continuation, InnerIfVar, OuterIfVar, CondVar,
+                          Result.Context))
+        return;
   }
 
   // If the variable has an alias then it can be changed by that alias as well.
@@ -109,6 +132,13 @@ void RedundantBranchConditionCheck::check(
     return;
 
   auto Diag = diag(InnerIf->getBeginLoc(), "redundant condition %0") << CondVar;
+
+  // The variable is in the rest of an expanded case condition (C++29): the
+  // condition of the statement is the case condition alone, and removing the
+  // inner if or the operand would edit text that the statement's condition
+  // does not map to.
+  if (!InnerIfVar || !isConditionOrOperand(InnerIf->getCond(), InnerIfVar))
+    return;
 
   // For standalone condition variables and for "or" binary operations we simply
   // remove the inner `if`.

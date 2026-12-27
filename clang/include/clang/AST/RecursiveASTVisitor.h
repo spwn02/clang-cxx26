@@ -175,6 +175,21 @@ public:
   /// template instantiations.
   bool shouldVisitTemplateInstantiations() const { return false; }
 
+  /// Return whether this visitor should recurse into every instantiation of a
+  /// case condition and of a match expression (C++29, P2688). A case condition
+  /// whose pattern selects between alternatives (an or-pattern, a braced
+  /// alternative, a pack) is expanded into one instantiation per candidate,
+  /// each with the variables, the rest of the condition and the handler of the
+  /// candidate, and the control flow graph has the code of every one of them.
+  /// The default policy is the one for templates: the traversal of an if,
+  /// while or for statement visits the parts of the first candidate that has
+  /// them (see getExpandedCaseCondition()), the way it visits the pattern of a
+  /// function template and not its instantiations. A visitor that has to know
+  /// every declaration and expression of the code that is analyzed (a data
+  /// flow analysis) returns true to visit all of them, and the declarations
+  /// that the checked patterns evaluate.
+  bool shouldVisitCaseConditionInstantiations() const { return false; }
+
   /// Return whether this visitor should recurse into the types of
   /// TypeLocs.
   bool shouldWalkTypesOfTypeLocs() const { return true; }
@@ -329,6 +344,18 @@ public:
 
   /// Recursively visit the source components of a match pattern.
   bool TraverseMatchPattern(MatchPattern *P);
+
+  /// Recursively visit the declarations and the statements that the semantic
+  /// check of a match pattern made (see visitMatchPatternEvaluation()): the
+  /// variables of the pattern, the projections that they are initialized from.
+  bool TraverseMatchPatternEvaluation(MatchPattern *P,
+                                      MatchPatternInstantiation *Instantiation);
+
+  /// Recursively visit what the instantiations of a case condition hold: the
+  /// evaluation of the pattern of each candidate, its guard, the rest of the
+  /// condition, the handler and the increment. Only for a visitor that
+  /// returns true from shouldVisitCaseConditionInstantiations().
+  bool TraverseMatchTestInstantiations(MatchTestExpr *S);
 
   // Visit concept reference.
   bool VisitConceptReference(ConceptReference *CR) { return true; }
@@ -2625,7 +2652,8 @@ DEF_TRAVERSE_STMT(DoStmt, {})
 // are in the instantiations of the condition, see getExpandedCaseCondition().
 DEF_TRAVERSE_STMT(ForStmt, {
   ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
-  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+  if (!getDerived().shouldVisitCaseConditionInstantiations() &&
+      (Expanded.Handler || !Expanded.Continuations.empty())) {
     for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
       Stmt *Original = SubStmt;
       if (SubStmt && SubStmt == S->getBody()) {
@@ -2648,7 +2676,8 @@ DEF_TRAVERSE_STMT(GotoStmt, {})
 DEF_TRAVERSE_STMT(DeferStmt, {})
 DEF_TRAVERSE_STMT(IfStmt, {
   ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
-  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+  if (!getDerived().shouldVisitCaseConditionInstantiations() &&
+      (Expanded.Handler || !Expanded.Continuations.empty())) {
     for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
       Stmt *Original = SubStmt;
       if (SubStmt && SubStmt == S->getThen() && Expanded.Handler)
@@ -2705,7 +2734,8 @@ DEF_TRAVERSE_STMT(ReturnStmt, {})
 DEF_TRAVERSE_STMT(SwitchStmt, {})
 DEF_TRAVERSE_STMT(WhileStmt, {
   ExpandedCaseCondition Expanded = getExpandedCaseCondition(S->getCond());
-  if (Expanded.Handler || !Expanded.Continuations.empty()) {
+  if (!getDerived().shouldVisitCaseConditionInstantiations() &&
+      (Expanded.Handler || !Expanded.Continuations.empty())) {
     for (Stmt *SubStmt : getDerived().getStmtChildren(S)) {
       Stmt *Original = SubStmt;
       if (SubStmt && SubStmt == S->getBody() && Expanded.Handler)
@@ -3428,6 +3458,48 @@ bool RecursiveASTVisitor<Derived>::TraverseMatchPattern(MatchPattern *P) {
   llvm_unreachable("unknown match pattern kind");
 }
 
+template <typename Derived>
+bool RecursiveASTVisitor<Derived>::TraverseMatchPatternEvaluation(
+    MatchPattern *P, MatchPatternInstantiation *Instantiation) {
+  if (!P)
+    return true;
+  bool Result = true;
+  visitMatchPatternEvaluation(
+      P, Instantiation,
+      [&](const Decl *D) {
+        if (Result)
+          Result = getDerived().TraverseDecl(const_cast<Decl *>(D));
+      },
+      [&](const Stmt *S) {
+        if (Result)
+          Result = getDerived().TraverseStmt(const_cast<Stmt *>(S));
+      });
+  return Result;
+}
+
+template <typename Derived>
+bool RecursiveASTVisitor<Derived>::TraverseMatchTestInstantiations(
+    MatchTestExpr *S) {
+  // The case condition that is not expanded holds its pattern as it was
+  // checked; one that is expanded holds the patterns of its candidates.
+  if (S->getInstantiations().empty())
+    return getDerived().TraverseMatchPatternEvaluation(
+        S->getPattern(), S->getPatternInstantiation());
+  for (const MatchTestInstantiation &Instantiation : S->getInstantiations()) {
+    TRY_TO(TraverseMatchPatternEvaluation(Instantiation.Pattern,
+                                          Instantiation.PatternInstantiation));
+    if (Instantiation.Guard.hasGuard()) {
+      TRY_TO(TraverseStmt(Instantiation.Guard.Init));
+      TRY_TO(TraverseDecl(Instantiation.Guard.ConditionVariable));
+      TRY_TO(TraverseStmt(Instantiation.Guard.Condition));
+    }
+    TRY_TO(TraverseStmt(Instantiation.Condition));
+    TRY_TO(TraverseStmt(Instantiation.Handler));
+    TRY_TO(TraverseStmt(Instantiation.Increment));
+  }
+  return true;
+}
+
 DEF_TRAVERSE_STMT(MatchTestExpr, {
   TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(S->getHoldingVar() &&
                                           S->getHoldingVar()->getInit()
@@ -3440,6 +3512,8 @@ DEF_TRAVERSE_STMT(MatchTestExpr, {
     TRY_TO(TraverseDecl(Guard.ConditionVariable));
     TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Guard.Condition);
   }
+  if (getDerived().shouldVisitCaseConditionInstantiations())
+    TRY_TO(TraverseMatchTestInstantiations(S));
 })
 DEF_TRAVERSE_STMT(CaseConditionExpr, {
   TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(S->getHoldingVar() &&
@@ -3447,6 +3521,8 @@ DEF_TRAVERSE_STMT(CaseConditionExpr, {
                                       ? S->getHoldingVar()->getInit()
                                       : S->getSubject());
   TRY_TO(TraverseMatchPattern(S->getPattern()));
+  if (getDerived().shouldVisitCaseConditionInstantiations())
+    TRY_TO(TraverseMatchTestInstantiations(S));
 })
 DEF_TRAVERSE_STMT(MatchSelectExpr, {
   TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(S->getInitStmt());
@@ -3466,6 +3542,20 @@ DEF_TRAVERSE_STMT(MatchSelectExpr, {
       TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Case.Guard.Condition);
     }
     TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Case.Handler);
+  }
+  if (getDerived().shouldVisitCaseConditionInstantiations()) {
+    // A case whose pattern selects between alternatives has one instantiation
+    // per candidate, with the handler of the candidate.
+    for (const MatchCaseInstantiation &Case : S->getCaseInstantiations()) {
+      TRY_TO(TraverseMatchPatternEvaluation(Case.Pattern,
+                                            Case.PatternInstantiation));
+      if (Case.Guard.hasGuard()) {
+        TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Case.Guard.Init);
+        TRY_TO(TraverseDecl(Case.Guard.ConditionVariable));
+        TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Case.Guard.Condition);
+      }
+      TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Case.Handler);
+    }
   }
 })
 

@@ -222,56 +222,6 @@ static const Expr *getTerminatorCondition(const Stmt *TerminatorStmt) {
                                    : TerminatorVisitor().Visit(TerminatorStmt);
 }
 
-/// The instantiations of the case conditions in `Cond`, the condition of an if,
-/// while or for statement (C++29, P2688), looked for through the `&&` that
-/// joins it to the rest of the condition.
-static const MatchTestExpr *findInstantiatedMatch(const Expr *Cond) {
-  Cond = MatchTestExpr::getConditionSubExpr(Cond);
-  if (Cond == nullptr)
-    return nullptr;
-  if (const auto *Match = dyn_cast<MatchTestExpr>(Cond))
-    return Match->getInstantiations().empty() ? nullptr : Match;
-  if (const auto *And = dyn_cast<BinaryOperator>(Cond);
-      And && And->getOpcode() == BO_LAnd) {
-    if (const MatchTestExpr *Match = findInstantiatedMatch(And->getLHS()))
-      return Match;
-    return findInstantiatedMatch(And->getRHS());
-  }
-  return nullptr;
-}
-
-/// Whether `Operand` is the last operand that the rest of the condition of an
-/// expanded case condition evaluates: `flag(x)` in `case [int x] or [int x] = y
-/// and flag(x)`, and `b` in `... and (a && b)` and in `... and (a || b)`.
-///
-/// Every instantiation of the case condition (one per alternative of an
-/// or-pattern) owns a copy of the rest of the condition, so that the blocks of
-/// the control flow graph for the alternatives each evaluate their own copy.
-static bool isLastOperandOfRest(const Expr *Cond, const Expr *Operand) {
-  const MatchTestExpr *Match = findInstantiatedMatch(Cond);
-  if (Match == nullptr)
-    return false;
-  for (const MatchTestInstantiation &Instantiation :
-       Match->getInstantiations()) {
-    const auto *Rest = dyn_cast_or_null<Expr>(Instantiation.Condition);
-    if (Rest == nullptr)
-      continue;
-    const Expr *Last = Rest;
-    while (true) {
-      Last = Last->IgnoreParens();
-      const auto *BO = dyn_cast<BinaryOperator>(Last);
-      if (BO == nullptr || !BO->isLogicalOp())
-        break;
-      Last = BO->getRHS();
-    }
-    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Last))
-      Last = Cleanups->getSubExpr();
-    if (Last == Operand || isLastOperandOfRest(Rest, Operand))
-      return true;
-  }
-  return false;
-}
-
 /// The condition that the terminator of `Block` branches on, if the block
 /// evaluates the last operand of the rest of an expanded case condition; null
 /// otherwise.
@@ -292,8 +242,26 @@ static const Expr *getLastOperandOfExpandedRest(const CFGBlock &Block) {
   if (!Last || Cond == nullptr)
     return nullptr;
   const auto *Operand = dyn_cast<Expr>(Last->getStmt());
-  return Operand != nullptr && isLastOperandOfRest(Cond, Operand) ? Operand
-                                                                  : nullptr;
+  return Operand != nullptr && isLastOperandOfExpandedRest(Cond, Operand)
+             ? Operand
+             : nullptr;
+}
+
+/// The case condition (C++29, P2688) that `Cond` ends in: the rightmost
+/// operand of its `&&` operators, or `Cond` itself; null if there is none.
+///
+/// The block that tests the pattern of a case condition has no statement, and
+/// the case condition is not an element of any block: a condition such as
+/// `cnd() and case P = e` ends in the block of the pattern test, and that
+/// block has nothing that gives the operand its value.
+static const Expr *getRightmostCaseCondition(const Expr *Cond) {
+  Cond = MatchTestExpr::getConditionSubExpr(Cond);
+  while (const auto *BO = dyn_cast_or_null<BinaryOperator>(Cond)) {
+    if (!BO->isLogicalOp())
+      break;
+    Cond = MatchTestExpr::getConditionSubExpr(BO->getRHS());
+  }
+  return isa_and_nonnull<MatchTestExpr>(Cond) ? Cond : nullptr;
 }
 
 /// Computes the input state for a given basic block by joining the output
@@ -544,6 +512,14 @@ transferCFGBlock(const CFGBlock &Block, AnalysisContext &AC,
   if (const Expr *Rest = getLastOperandOfExpandedRest(Block))
     TerminatorCond = Rest;
   if (TerminatorCond != nullptr) {
+    // The value of a case condition is not modeled: the pattern test gives the
+    // operand an unknown boolean, as it does where the case condition is the
+    // whole condition (below). The `&&` that joins it to the operands before it
+    // reads the value of the operand (Transfer.cpp).
+    if (const Expr *Case = getRightmostCaseCondition(TerminatorCond);
+        Case != nullptr && Case != TerminatorCond &&
+        State.Env.getValue(*Case) == nullptr)
+      State.Env.setValue(*Case, State.Env.makeAtomicBoolValue());
     if (State.Env.getValue(*TerminatorCond) == nullptr)
       // FIXME: This only runs the builtin transfer, not the analysis-specific
       // transfer. Fixing this isn't trivial, as the analysis-specific transfer

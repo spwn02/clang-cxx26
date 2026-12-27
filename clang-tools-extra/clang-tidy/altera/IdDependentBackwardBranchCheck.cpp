@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "IdDependentBackwardBranchCheck.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 
@@ -69,11 +70,16 @@ void IdDependentBackwardBranchCheck::registerMatchers(MatchFinder *Finder) {
                  hasDescendant(stmt(anyOf(declRefExpr(to(varDecl())),
                                           memberExpr(member(fieldDecl())))))))
           .bind("cond_expr");
-  Finder->addMatcher(stmt(anyOf(forStmt(hasCondition(CondExpr)),
-                                doStmt(hasCondition(CondExpr)),
-                                whileStmt(hasCondition(CondExpr))))
-                         .bind("backward_branch"),
-                     this);
+  // The rest of the condition of a loop whose case condition is expanded
+  // (C++29) is in the instantiations of the case condition: it is matched the
+  // way the operands of the `&&` of the plain form are.
+  Finder->addMatcher(
+      stmt(anyOf(forStmt(matchers::hasConditionOrExpandedContinuation(CondExpr)),
+                 doStmt(hasCondition(CondExpr)),
+                 whileStmt(
+                     matchers::hasConditionOrExpandedContinuation(CondExpr))))
+          .bind("backward_branch"),
+      this);
 }
 
 const IdDependentBackwardBranchCheck::IdDependencyRecord *
@@ -240,9 +246,21 @@ void IdDependentBackwardBranchCheck::check(
   if (!Loop)
     return;
   const LoopType Type = getLoopType(Loop);
+  // The diagnostic is at the condition of the loop, which for a case condition
+  // that is expanded is the case condition and not the part of the condition
+  // that was matched.
+  const Expr *LoopCond = nullptr;
+  if (const auto *For = dyn_cast<ForStmt>(Loop))
+    LoopCond = For->getCond();
+  else if (const auto *While = dyn_cast<WhileStmt>(Loop))
+    LoopCond = While->getCond();
+  else if (const auto *Do = dyn_cast<DoStmt>(Loop))
+    LoopCond = Do->getCond();
   if (CondExpr) {
+    const SourceLocation CondLoc =
+        (LoopCond ? LoopCond : CondExpr)->getBeginLoc();
     if (IDCall) { // Conditional expression calls an ID function directly.
-      diag(CondExpr->getBeginLoc(),
+      diag(CondLoc,
            "backward branch (%select{do|while|for}0 loop) is ID-dependent due "
            "to ID function call and may cause performance degradation")
           << Type;
@@ -252,13 +270,13 @@ void IdDependentBackwardBranchCheck::check(
     const IdDependencyRecord *IdDepVar = hasIdDepVar(CondExpr);
     const IdDependencyRecord *IdDepField = hasIdDepField(CondExpr);
     if (IdDepVar) {
-      diag(CondExpr->getBeginLoc(),
+      diag(CondLoc,
            "backward branch (%select{do|while|for}0 loop) is ID-dependent due "
            "to variable reference to %1 and may cause performance degradation")
           << Type << IdDepVar->VariableDeclaration;
       diag(IdDepVar->Location, IdDepVar->Message, DiagnosticIDs::Note);
     } else if (IdDepField) {
-      diag(CondExpr->getBeginLoc(),
+      diag(CondLoc,
            "backward branch (%select{do|while|for}0 loop) is ID-dependent due "
            "to member reference to %1 and may cause performance degradation")
           << Type << IdDepField->FieldDeclaration;

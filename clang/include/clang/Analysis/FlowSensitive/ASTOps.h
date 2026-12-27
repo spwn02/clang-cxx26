@@ -93,6 +93,12 @@ public:
   AnalysisASTVisitor() {
     ShouldVisitImplicitCode = true;
     ShouldVisitLambdaBody = false;
+    // The control flow graph has the code of every candidate of a case
+    // condition (C++29, P2688) that an or-pattern, a braced alternative or a
+    // pack expands into, and the analysis needs the declarations, the fields
+    // and the result objects of all of it, not only those of the first
+    // candidate.
+    ShouldVisitCaseConditionInstantiations = true;
   }
 
   bool TraverseDecl(Decl *D) override {

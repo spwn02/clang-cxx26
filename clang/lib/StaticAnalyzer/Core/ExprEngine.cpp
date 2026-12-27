@@ -19,6 +19,7 @@
 #include "clang/AST/DeclBase.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
@@ -2851,6 +2852,27 @@ static const Stmt *ResolveCondition(const Stmt *Condition,
       Ex && MatchTestExpr::containsCaseCondition(Ex)) {
     IsCaseConditionChain = true;
     Condition = MatchTestExpr::getConditionSubExpr(Ex);
+  }
+
+  // The statement of an expanded case condition (C++29) holds the case
+  // condition alone: the rest of the condition after its `and` is in the
+  // instantiations of the case condition, one copy for each alternative of its
+  // pattern. The block that evaluates the rest ends in the statement all the
+  // same, and it branches on the last operand of the rest, the way the block
+  // of the right operand of the `&&` of the plain form does. The statement's
+  // condition is the pattern test, whose value is not modeled: taking it for
+  // the condition of this branch would let the analysis follow both successors
+  // whatever the operand is.
+  if (IsCaseConditionChain && !B->empty()) {
+    for (CFGElement Elem : llvm::reverse(*B)) {
+      std::optional<CFGStmt> CS = Elem.getAs<CFGStmt>();
+      if (!CS)
+        continue;
+      if (const auto *Operand = dyn_cast<Expr>(CS->getStmt()))
+        if (isLastOperandOfExpandedRest(cast<Expr>(Condition), Operand))
+          return Operand;
+      break;
+    }
   }
 
   const auto *BO = dyn_cast<BinaryOperator>(Condition);

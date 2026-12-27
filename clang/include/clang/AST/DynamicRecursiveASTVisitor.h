@@ -71,6 +71,12 @@ public:
   /// Whether this visitor should recurse into lambda body.
   bool ShouldVisitLambdaBody = true;
 
+  /// Whether this visitor should recurse into every instantiation of a case
+  /// condition and of a match expression (C++29), not only into the first
+  /// candidate that holds the handler. See
+  /// RecursiveASTVisitor::shouldVisitCaseConditionInstantiations().
+  bool ShouldVisitCaseConditionInstantiations = false;
+
 protected:
   DynamicRecursiveASTVisitorBase() = default;
   DynamicRecursiveASTVisitorBase(DynamicRecursiveASTVisitorBase &&) = default;

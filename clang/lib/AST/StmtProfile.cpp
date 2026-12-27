@@ -45,6 +45,10 @@ namespace {
 
     virtual ~StmtProfiler() {}
 
+    /// Whether the profile covers what the candidates of a case condition that
+    /// was expanded hold (see VisitMatchTestExpr()).
+    virtual bool profilesCaseConditionCandidates() const { return true; }
+
     void VisitStmt(const Stmt *S);
     void VisitMatchPattern(const MatchPattern *P);
 
@@ -263,6 +267,12 @@ namespace {
           Hash(Hash) {}
 
   private:
+    // The ODR hash is what the mangling of a match expression in a signature
+    // and the check of the definitions of a declaration across modules are made
+    // of: it keeps the value it had for the statements that it does not tell
+    // apart by the candidates of an expanded case condition.
+    bool profilesCaseConditionCandidates() const override { return false; }
+
     void HandleStmtClass(Stmt::StmtClass SC) override {
       if (SC == Stmt::UnresolvedLookupExprClass) {
         // Pretend that the name looked up is a Decl due to how templates
@@ -2951,6 +2961,25 @@ void StmtProfiler::VisitMatchTestExpr(const MatchTestExpr *S) {
   ID.AddBoolean(S->needsCaseInstantiation());
   ID.AddBoolean(S->hasSemanticInstantiations());
   ID.AddBoolean(S->hasSubjectProduct());
+  // The candidates of a case condition that was expanded (C++29): the rest of
+  // the condition after its `and`, the handler and the increment of a for
+  // statement are not children of the statement that holds the condition (the
+  // statement keeps an empty compound statement where the handler was written),
+  // and two statements that differ in them are not the same statement.
+  if (!profilesCaseConditionCandidates())
+    return;
+  ID.AddInteger(S->getInstantiations().size());
+  for (const MatchTestInstantiation &Instantiation : S->getInstantiations()) {
+    ID.AddBoolean(Instantiation.Condition);
+    if (Instantiation.Condition)
+      Visit(Instantiation.Condition);
+    ID.AddBoolean(Instantiation.Handler);
+    if (Instantiation.Handler)
+      Visit(Instantiation.Handler);
+    ID.AddBoolean(Instantiation.Increment);
+    if (Instantiation.Increment)
+      Visit(Instantiation.Increment);
+  }
 }
 
 void StmtProfiler::VisitCaseConditionExpr(const CaseConditionExpr *S) {
