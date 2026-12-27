@@ -1727,9 +1727,22 @@ bool Sema::isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
     if (const auto *Entity = dyn_cast_or_null<NamedDecl>(Ctx.Entity))
       Entity->getNameForDiagnostic(Stack, getPrintingPolicy(),
                                    /*Qualified=*/true);
-    if (!Ctx.template_arguments().empty())
-      printTemplateArgumentList(Stack, Ctx.template_arguments(),
-                                getPrintingPolicy());
+    // What the context holds in place of template arguments depends on its
+    // kind (the arguments, the expressions of a synthesized call, or the
+    // special member that is declared share storage): asking for arguments
+    // of the kinds that have none reads what another member holds.
+    switch (Ctx.Kind) {
+    case CodeSynthesisContext::DeclaringSpecialMember:
+      Stack << static_cast<unsigned>(Ctx.SpecialMember);
+      break;
+    case CodeSynthesisContext::BuildingBuiltinDumpStructCall:
+      break;
+    default:
+      if (!Ctx.template_arguments().empty())
+        printTemplateArgumentList(Stack, Ctx.template_arguments(),
+                                  getPrintingPolicy());
+      break;
+    }
   }
   return !CaseCodeDiags.Emitted.insert(Key).second && CaseCodeDiags.Copying;
 }
