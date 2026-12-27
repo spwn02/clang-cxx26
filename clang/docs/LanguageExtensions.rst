@@ -1911,15 +1911,18 @@ keeps its call-site reporting (evaluation continues after it, as P2758R5 specifi
 token location falls back to the macro call. ``-Wmacro-located-diagnostics`` controls located warnings; errors remain
 errors.
 
-A ``__note`` belongs to the located error or warning that the same macro body reported before it, so a body reports
-the note after its diagnostic. The note is shown even when ``-Wno-macro-located-diagnostics`` hides that warning. A
-note with no located error or warning before it in its macro body (a lone note) is an ordinary note of the diagnostic
-reported before the invocation: Clang prints it after that diagnostic when it is shown, and drops it when it is not
-shown or when nothing was reported before. What evaluating the body itself reports and does not show does not count,
-but any other diagnostic that is not shown hides a lone note, even a warning that is off by default reported for the
-macro's own definition. A lone note is therefore unreliable: a note should follow a located error or warning. clangd
-shows a lone note that reaches it, and the note of a hidden warning, on its own as a diagnostic of note severity, never
-as a note of another diagnostic.
+A ``__note`` follows the located errors and warnings that the same macro body reported before it, and is shown even
+when ``-Wno-macro-located-diagnostics`` hides them. It is a note of the last of them that is shown: with
+``__error(ts[0], ...)``, ``__warning(ts[1], ...)`` and ``__note(ts[1], ...)`` and the warning hidden, the note is the
+error's, in Clang and in clangd. When all of them are hidden, Clang prints the note after the last diagnostic it
+printed, and clangd shows it on its own as a diagnostic of note severity. A note with no located error or warning
+before it in its macro body (a lone note) is an ordinary note of the diagnostic reported before the invocation: Clang
+prints it after that diagnostic when it is shown, and drops it when it is not shown or when nothing was reported
+before. What evaluating the body itself reports and does not show does not count, but any other diagnostic that is
+not shown hides a lone note, even a warning that is off by default reported for the macro's own definition. A lone
+note is therefore unreliable: a note should follow a located error or warning. clangd shows a lone note that reaches
+it on its own too, never as a note of an unrelated diagnostic. A note that clangd shows on its own is never an error:
+one located in a header is not moved to the ``#include`` line and, like a header's warnings, is not published.
 
 ``__note(info, message)`` puts a note at the declaration a reflection designates, at the declaration's name: a
 declaration, a template, a namespace other than the global one, a parameter, or a type that has a declaration. Like a
