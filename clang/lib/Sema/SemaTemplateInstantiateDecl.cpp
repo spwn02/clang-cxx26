@@ -7936,8 +7936,15 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
     // A function that is rebuilt although nothing in it depends on the
     // template arguments (a lambda in the handler of a case condition that is
     // expanded for each of its candidates) is given new parameters, and its
-    // body refers to those.
-    if (CurrentInstantiationScope)
+    // body refers to those. The parameters of a function that the declaration
+    // under construction is in are not rebuilt by this transformation: they
+    // are the parameters. A mapping that the scope has for one of them was made
+    // for something else (the parameter that a constraint instantiates where it
+    // is first named, the function type that template argument deduction
+    // substitutes), and it is seen by a generic lambda that is instantiated
+    // while a constraint is substituted, when it names a parameter of the
+    // function it is in.
+    if (CurrentInstantiationScope && !ParentDC->Encloses(CurContext))
       if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
         if (auto *Rebuilt = Found->dyn_cast<Decl *>())
           return cast<NamedDecl>(Rebuilt);
