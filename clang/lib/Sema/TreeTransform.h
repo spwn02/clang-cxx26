@@ -18271,8 +18271,38 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // are there, none depends on a template parameter). Deeming the lambda
   // dependent then left the type of the calls of the generic lambda dependent,
   // and no code could be generated for them.
+  //
+  // The closure type that is made is not generic yet while its declaration is
+  // transformed (it is marked so with the declaration complete), but its call
+  // operator is a template from the transformation of the template parameters
+  // on: a lambda-expression in the trailing return type of it is in a generic
+  // lambda just the same, and the arguments of its template parameters are not
+  // known ('[](auto x) -> decltype([](auto y) { return y; }(1)) {...}' in a
+  // function template: the call was resolved while the lambda that encloses it
+  // was made, with no argument deduced for 'y').
+  //
+  // A lambda-expression in a parameter of the generic lambda is left as it
+  // was: it is parsed before the call operator that it is in is made (its
+  // declaration context is the function that encloses the lambda), and the
+  // template parameters of it are not one level inside those of the call
+  // operator. The closure type of it that is dependent is in the signature of
+  // the call operator that it is local to, and the mangling of the signature
+  // (numbering the lambda that encloses it) asks for the encoding of that call
+  // operator in the middle of it.
   const auto *GenericLambda = dyn_cast_or_null<CXXRecordDecl>(DC->getParent());
-  const bool InGenericLambda = GenericLambda && GenericLambda->isGenericLambda();
+  const auto *EnclosingCallOperator = dyn_cast<CXXMethodDecl>(DC);
+  const auto *OldContext =
+      dyn_cast<CXXMethodDecl>(E->getLambdaClass()->getDeclContext());
+  const bool DeclaredInCallOperator =
+      OldContext && OldContext->getOverloadedOperator() == OO_Call &&
+      OldContext->getParent()->isLambda();
+  const bool InGenericLambda =
+      GenericLambda && GenericLambda->isLambda() &&
+      (GenericLambda->isGenericLambda() ||
+       (EnclosingCallOperator &&
+        EnclosingCallOperator->getOverloadedOperator() == OO_Call &&
+        EnclosingCallOperator->getDescribedFunctionTemplate() &&
+        DeclaredInCallOperator));
 
   // The initializer of a variable is not an operand of its own, except for a
   // variable that the body of a do-expression declares: that one is part of

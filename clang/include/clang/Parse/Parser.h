@@ -8387,14 +8387,39 @@ private:
   /// Use DelayTemplateIdDestructionRAII rather than setting it directly.
   bool DelayTemplateIdDestruction = false;
 
+  /// The template annotations that come before this one in TemplateIds are
+  /// those of a construct that a statement is nested in (the declaration of a
+  /// function with a lambda-expression in its signature, whose name is a
+  /// template-id that the function is declared with after the lambda-expression
+  /// is parsed): the statement does not destroy them.
+  /// Use KeepTemplateIdsRAII rather than setting it directly.
+  size_t FirstDestroyableTemplateId = 0;
+
   void MaybeDestroyTemplateIds() {
     if (DelayTemplateIdDestruction)
       return;
-    if (!TemplateIds.empty() &&
+    if (TemplateIds.size() > FirstDestroyableTemplateId &&
         (Tok.is(tok::eof) || !PP.mightHavePendingAnnotationTokens()))
       DestroyTemplateIds();
   }
   void DestroyTemplateIds();
+
+  /// RAII object that keeps the TemplateIdAnnotations that exist when it is
+  /// made: what is parsed while it is does not destroy them.
+  struct KeepTemplateIdsRAII {
+    Parser &Self;
+    size_t PrevFirstDestroyableTemplateId;
+
+    KeepTemplateIdsRAII(Parser &Self)
+        : Self(Self),
+          PrevFirstDestroyableTemplateId(Self.FirstDestroyableTemplateId) {
+      Self.FirstDestroyableTemplateId = Self.TemplateIds.size();
+    }
+
+    ~KeepTemplateIdsRAII() {
+      Self.FirstDestroyableTemplateId = PrevFirstDestroyableTemplateId;
+    }
+  };
 
   /// RAII object to destroy TemplateIdAnnotations where possible, from a
   /// likely-good position during parsing.

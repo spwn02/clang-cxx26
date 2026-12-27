@@ -2287,6 +2287,25 @@ void ASTDeclReader::ReadCXXRecordDefinition(CXXRecordDecl *D, bool Update,
     DD = new (C) struct CXXRecordDecl::DefinitionData(D);
 
   CXXRecordDecl *Canon = D->getCanonicalDecl();
+  // A closure type that is part of the declaration of the function that it is
+  // the context of (a lambda-expression in the trailing return type or the
+  // exception specification of another lambda-expression) has its context
+  // read first, as every declaration does, and that function names the members
+  // of the closure type: they are read when it has no definition data yet, and
+  // get fake ones. The data of a closure type are not the fake ones (they are
+  // bigger, and a class that has its definition data from an update record is
+  // not a closure type): it has these from now on, as if it were not named
+  // before.
+  if (IsLambda && Canon->DefinitionData) {
+    auto PFDI = Reader.PendingFakeDefinitionData.find(Canon->DefinitionData);
+    if (PFDI != Reader.PendingFakeDefinitionData.end() &&
+        PFDI->second == ASTReader::PendingFakeDefinitionKind::Fake) {
+      Reader.PendingFakeDefinitionData.erase(PFDI);
+      for (auto *R = Reader.getMostRecentExistingDecl(Canon); R;
+           R = R->getPreviousDecl())
+        cast<CXXRecordDecl>(R)->DefinitionData = nullptr;
+    }
+  }
   // Set decl definition data before reading it, so that during deserialization
   // when we read CXXRecordDecl, it already has definition data and we don't
   // set fake one.

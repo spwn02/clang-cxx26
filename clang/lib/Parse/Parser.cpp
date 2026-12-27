@@ -26,6 +26,7 @@
 #include "clang/Sema/ParsedTemplate.h"
 #include "clang/Sema/Scope.h"
 #include "clang/Sema/SemaCodeCompletion.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLForwardCompat.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -675,9 +676,10 @@ void Parser::Initialize() {
 }
 
 void Parser::DestroyTemplateIds() {
-  for (TemplateIdAnnotation *Id : TemplateIds)
+  for (TemplateIdAnnotation *Id :
+       llvm::drop_begin(TemplateIds, FirstDestroyableTemplateId))
     Id->Destroy();
-  TemplateIds.clear();
+  TemplateIds.truncate(FirstDestroyableTemplateId);
 }
 
 bool Parser::ParseFirstTopLevelDecl(DeclGroupPtrTy &Result,

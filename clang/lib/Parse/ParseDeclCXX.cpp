@@ -4961,9 +4961,20 @@ void Parser::ParseTrailingRequiresClause(Declarator &D) {
     DeclScopeObj.EnterDeclaratorScope();
 
   ExprResult TrailingRequiresClause;
-  ParseScope ParamScope(this, Scope::DeclScope |
-                                  Scope::FunctionDeclarationScope |
-                                  Scope::FunctionPrototypeScope);
+  // The requires-clause of a function is parsed after its parameters, outside
+  // of the prototype scope that they are in, and this scope is the one that
+  // the parameters of a requires-expression in the clause are in, one level of
+  // function parameters in from the parameters of the function. A lambda is
+  // not parsed so (see ParseLambdaExpressionAfterIntroducer): its prototype
+  // scope is still the one that the parameters of it are in, and this scope is
+  // not a further one ('[](auto a) requires requires (int b) {...}': 'b' has
+  // the depth that 'b' of a function has, not one more).
+  Scope::FlagsType ParamScopeFlags = Scope::DeclScope |
+                                     Scope::FunctionDeclarationScope |
+                                     Scope::FunctionPrototypeScope;
+  if (D.getContext() == DeclaratorContext::LambdaExpr)
+    ParamScopeFlags |= Scope::LambdaScope;
+  ParseScope ParamScope(this, ParamScopeFlags);
 
   Actions.ActOnStartTrailingRequiresClause(getCurScope(), D);
 

@@ -20626,10 +20626,14 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
   // A parameter that has 'auto' (or a placeholder for a deduced type that a
   // concept constrains) in its type is a template parameter of a function
   // template that the declarator declares, whatever template-heads it has: the
-  // parameters are invented before the trailing return type is parsed.
-  if (!InventedParameterInfos.empty() &&
-      InventedParameterInfos.back().TemplateParams.size() >
-          InventedParameterInfos.back().NumExplicitTemplateParams)
+  // parameters are invented before the trailing return type is parsed. The
+  // parameters are on the stack of Sema while the parameter-declaration-clause
+  // is, and in the declarator after it: a trailing requires-clause is parsed
+  // after the declarator of the function has them, not before.
+  if ((!InventedParameterInfos.empty() &&
+       InventedParameterInfos.back().TemplateParams.size() >
+           InventedParameterInfos.back().NumExplicitTemplateParams) ||
+      D.getInventedTemplateParameterList())
     OwnHead = TemplateHead;
 
   bool FoundStatic = false;
@@ -20667,14 +20671,15 @@ bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
           for (unsigned I = 0, N = NamesATemplate ? 0 : ParamTypes.size();
                I != N; ++I) {
             QualType Old = MD->getParamDecl(I)->getType();
-            // A type that depends on a template parameter is not the type that
-            // does not (a member of a class template and its declaration
-            // outside of the class have the same template parameters), and is
-            // not known to differ from another one that depends on one, unless
-            // they are the same type.
-            if (Old->isDependentType() != ParamTypes[I]->isDependentType() ||
-                (!Old->isDependentType() &&
-                 !Context.hasSameUnqualifiedType(Old, ParamTypes[I]))) {
+            // The parameter types of a function and of its redeclaration are
+            // the same types, that depend on a template parameter or not (a
+            // member of a class template and its declaration outside of the
+            // class have the same template parameters, the same depth and
+            // index): the declaration of the one is not the other's otherwise
+            // ([over.load]), as the declaration that it is matched with after
+            // this tells the same way. That 'T*' and 'const T&' are both types
+            // that depend on a template parameter does not make them one.
+            if (!Context.hasSameUnqualifiedType(Old, ParamTypes[I])) {
               CanRedeclare = false;
               break;
             }

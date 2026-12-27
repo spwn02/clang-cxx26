@@ -1341,6 +1341,14 @@ StmtResult Parser::ParseCompoundStatementBody(bool isStmtExpr, bool isDoExpr) {
 
   Sema::CompoundScopeRAII CompoundScope(Actions, isStmtExpr);
 
+  // A statement of this one frees the template-ids that it annotates, not those
+  // of what this is part of: the declaration of a function whose signature has
+  // a lambda-expression (or a statement-expression, or a do-expression) is not
+  // complete, and its name is a template-id when it is declared as a
+  // specialization ('template <> auto f<int>(int) -> decltype([] { return 1;
+  // }())').
+  KeepTemplateIdsRAII KeepTemplateIds(*this);
+
   // Parse any pragmas at the beginning of the compound statement.
   ParseCompoundStatementLeadingPragmas();
   Actions.ActOnAfterCompoundStatementLeadingPragmas();
