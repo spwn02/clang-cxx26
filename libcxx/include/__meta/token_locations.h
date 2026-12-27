@@ -127,11 +127,13 @@ consteval bool __lambda_may_capture() {
 // 4096-byte documentation.
 //
 // With __snippet, __insert_text is a snippet: text with tab stops $1 or ${1},
-// placeholders ${1:text} (which nest) and choices ${1|a,b|}, where \$, \} and
-// \\ (in a choice also \, and \|) escape a character; there are no variables.
-// clangd sends it as a snippet to an editor that supports snippets and as
-// plain text (a placeholder's text, a choice's first option) to the others. A
-// snippet that does not parse records nothing and returns false.
+// placeholders ${1:text} (which nest) and choices ${1|a,b|}; there are no
+// variables. In text, \$, \} and \\ escape a character (in a choice's options
+// also \, and \|); a backslash before any other character is itself, and so
+// are a { not after $ and a } outside a placeholder. clangd sends it as a
+// snippet to an editor that supports snippets and as plain text (a
+// placeholder's text, a choice's first option) to the others. A snippet that
+// does not parse records nothing and returns false.
 consteval bool __complete(
     token __where,
     string_view __label,

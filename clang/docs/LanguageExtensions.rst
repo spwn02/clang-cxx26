@@ -1911,11 +1911,22 @@ keeps its call-site reporting (evaluation continues after it, as P2758R5 specifi
 token location falls back to the macro call. ``-Wmacro-located-diagnostics`` controls located warnings; errors remain
 errors.
 
+A ``__note`` belongs to the located error or warning that the same macro body reported before it, so a body reports
+the note after its diagnostic. The note is shown even when ``-Wno-macro-located-diagnostics`` hides that warning. A
+note with no located error or warning before it in its macro body (a lone note) is an ordinary note of the diagnostic
+reported before the invocation: Clang prints it after that diagnostic when it is shown, and drops it when it is not
+shown or when nothing was reported before. What evaluating the body itself reports and does not show does not count,
+but any other diagnostic that is not shown hides a lone note, even a warning that is off by default reported for the
+macro's own definition. A lone note is therefore unreliable: a note should follow a located error or warning. clangd
+shows a lone note that reaches it, and the note of a hidden warning, on its own as a diagnostic of note severity, never
+as a note of another diagnostic.
+
 ``__note(info, message)`` puts a note at the declaration a reflection designates, at the declaration's name: a
 declaration, a template, a namespace other than the global one, a parameter, or a type that has a declaration. Like a
-note on a token, it belongs to the diagnostic reported before it, and clangd attaches it to that diagnostic
-(``column 'age' declared as 'int'`` at the member, after the error on the query token). It has no range and no fix-it.
-A reflection that designates no declaration (``^^int``, ``^^::``, a value) records nothing and the call returns
+note on a token, it belongs to the located error or warning that the macro body reported before it, and clangd
+attaches it to that diagnostic (``column 'age' declared as 'int'`` at the member, after the error on the query token).
+It has no range and no fix-it. A reflection that designates no declaration (``^^int``, ``^^::``, a value), or a
+declaration without a source location (a builtin typedef such as ``__int128_t``), records nothing and the call returns
 ``false``; the note is not moved to the invocation. Its message follows the rules of the other located messages.
 
 ``__role`` marks a token or inclusive token range with one of these kinds: ``variable``, ``local_variable``,
@@ -1943,14 +1954,14 @@ highlighting.
 
 ``__refers_to(token, info, rename_through = false)`` and ``__refers_to(first, last, info, rename_through = false)``
 say that a token, or the tokens ``first`` through ``last``, mean the entity a reflection designates (the declarations
-``__note(info, message)`` accepts). ``__hover(token, text)`` and ``__hover(first, last, text)`` give a token or a
-range hover text chosen by the macro, such as what a DSL token means or a value computed for a range. Both return
-``true`` when they record. They record nothing and return ``false`` when the reflection designates no declaration,
-when the text is empty, or when the tokens have no single extent in one file: a token written inside a preprocessor
-macro argument is taken at its spelling, the two ends of a range must come from one use of one argument (or both be
-written in the file) with the last not before the first, and a token from a macro body, or with no location, has no
-extent. A hover text longer than 4096 bytes is cut at a UTF-8 boundary. Like the located diagnostics, both are valid
-only while a macro body is evaluated.
+``__note(info, message)`` accepts, and also those without a source location). ``__hover(token, text)`` and
+``__hover(first, last, text)`` give a token or a range hover text chosen by the macro, such as what a DSL token means
+or a value computed for a range. Both return ``true`` when they record. They record nothing and return ``false`` when
+the reflection designates no declaration, when the text is empty, or when the tokens have no single extent in one
+file: a token written inside a preprocessor macro argument is taken at its spelling, the two ends of a range must come
+from one use of one argument (or both be written in the file) with the last not before the first, and a token from a
+macro body, or with no location, has no extent. A hover text longer than 4096 bytes is cut at a UTF-8 boundary. Like
+the located diagnostics, both are valid only while a macro body is evaluated.
 
 These records travel, like roles, as private remarks, in the group ``-Rmacro-record``, which clangd passes and
 hides; ``-Rmacro-record`` prints them on the command line, and their text is not a stable interface. Clang also closes
@@ -1963,7 +1974,7 @@ range), and ``E`` identifies the evaluation: the roles and records of one expans
   the expansion waits for instantiation (``std::meta::expand_at_instantiation()``), where it is evaluated again.
   ``T`` is 1 when records were dropped.
 * ``remark: macro reference entity='N' rename=R expansion=E``, over the tokens. ``N`` is the entity's qualified name
-  (empty for an unnamed parameter) and ``R`` is 1 with ``rename_through``.
+  (a parameter's own name; empty for an unnamed parameter) and ``R`` is 1 with ``rename_through``.
 * ``remark: macro hover text=X expansion=E``, over the tokens. The text is printed as written: a newline in it breaks
   the remark's line.
 * ``remark: macro link expansion=E`` is reserved: nothing emits it yet, and clangd ignores it.
@@ -1974,11 +1985,12 @@ delivered only from an expansion that reported no error. Per evaluation at most 
 emitted, with at most 256 KiB of hover text in all: a hover whose text would cross that total is dropped, not cut, and
 so is every later one. Dropped records set ``truncated=1``. Within one expansion the located diagnostics come first,
 then roles, references, hovers and completion candidates, then the invocation record. No invocation record is emitted
-for an invocation written in the body of a preprocessor macro (its extent is not in one file), when an argument does not
-convert to its parameter's type, when the expansion depth is exceeded, or in a SFINAE context (during template argument
-deduction, for instance), where no reference or hover is emitted either: nothing can then be proven about the
-invocation. Record remarks are emitted without the template instantiation context, so an error that follows them in an
-instantiation keeps its "in instantiation of" note.
+for an invocation written in the body of a preprocessor macro (a location in a macro body has no extent: it is neither
+written in a file nor in a macro argument), for one whose name and closing bracket come from different macro arguments,
+when an argument does not convert to its parameter's type, when the expansion depth is exceeded, or in a SFINAE
+context (during template argument deduction, for instance), where no reference or hover is emitted either: nothing can
+then be proven about the invocation. Record remarks are emitted without the template instantiation context, so an
+error that follows them in an instantiation keeps its "in instantiation of" note.
 
 clangd keeps the records whose extent is in the main file. Records of headers, including those of the preamble (which
 is not evaluated again), and of implicit module builds are dropped, so references and hover texts are known only for
@@ -1991,7 +2003,8 @@ quote-token and AST answers:
 * hover shows the entity, and go-to-definition goes to its declaration (an unnamed parameter is served too: it hovers
   as ``(anonymous)`` and has no references);
 * find-references and document highlight list the record's extent with the entity's other references, wherever the
-  request starts: at the token, at the declaration or at a C++ use;
+  request starts: at the token, at the declaration or at a C++ use. These lists are for the user to see: a refactoring
+  that edits at an entity's references (such as the tweak "Convert to scoped enum") leaves the macro's tokens alone;
 * semantic highlighting colours a reference that covers one token by the entity's kind, unless a role names the token
   (the role wins); a reference over several tokens keeps their own colours.
 
@@ -2029,7 +2042,7 @@ Rename follows what the records prove. A refusal reads::
   expansions that wait for instantiation; with status 0 and every record kept, the token is proven and left alone,
   and otherwise the rename refuses with one of these reasons:
 
-  * ``the invocation did not expand``: the invocation has no record, or only failed ones (status 2);
+  * ``the invocation did not expand``: the invocation has no record, or only failed or deferred ones (status 2 or 3);
   * ``the invocation's expansions disagree``: failed expansions mix with others;
   * ``the invocation reported an error and the token has no record``: an expansion has status 1;
   * ``the invocation's records were truncated``: records were dropped.
