@@ -337,15 +337,29 @@ consteval std::array<std::meta::info, N> objects_of(std::meta::info ns, const st
                                                     const name_index<Info, N>& index) {
   std::array<std::meta::info, N> out{};
   for (std::meta::info m : std::meta::members_of(ns, std::meta::access_context::unchecked()))
+    // The objects are const. The type is compared without its cv-qualifiers
+    // because ^^const Info in a template loses them (#667).
     if (std::meta::is_variable(m) && std::meta::remove_cv(std::meta::type_of(m)) == ^^Info)
       if (const Info* entry = index.find(table, std::meta::extract<Info>(m).name))
         out[entry - table.data()] = m;
   return out;
 }
 
+// Every entry of a table has its object: one without would make __refers_to
+// record nothing for the tag or attribute, silently.
+template <std::size_t N>
+consteval bool all_found(const std::array<std::meta::info, N>& objects) {
+  for (std::meta::info m : objects)
+    if (m == std::meta::info{})
+      return false;
+  return true;
+}
+
 inline constexpr std::array<std::meta::info, tags.size()> tag_objects = objects_of(^^::html_lib::tag, tags, tag_index);
 inline constexpr std::array<std::meta::info, attrs.size()> attr_objects =
     objects_of(^^::html_lib::attr, attrs, attr_index);
+static_assert(all_found(tag_objects), "an entry of tags has no html_lib::tag object");
+static_assert(all_found(attr_objects), "an entry of attrs has no html_lib::attr object");
 
 consteval const tag_info* find_tag(std::string_view name) { return tag_index.find(tags, name); }
 
