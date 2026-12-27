@@ -82,6 +82,15 @@ TEST(Render, Escaping) {
   Middle.addParagraph().appendText("x");
   Middle.addParagraph().appendText("  ab _cd_");
   EXPECT_EQ(Middle.asEscapedMarkdown(), "x\n\n  ab \\_cd\\_");
+  // A line indented four columns or more renders in the middle as it did
+  // before that, too: a delimiter is judged by a later character of the line.
+  // So no escape appears in an indented code block that was not there (the
+  // one before * stays).
+  Document Old;
+  Old.addParagraph().appendText("x");
+  Old.addParagraph().appendText("    foo _bar");
+  Old.addParagraph().appendText("    * item");
+  EXPECT_EQ(Old.asEscapedMarkdown(), "x\n\n    foo _bar\n\n    \\* item");
 
   // HTML tags.
   EXPECT_THAT(escape("<pre"), escaped('<'));

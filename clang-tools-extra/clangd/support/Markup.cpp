@@ -236,15 +236,17 @@ std::string renderText(llvm::StringRef Input, bool StartsLine,
       R.append(LeadingSpaces);
     }
     // A line indented four columns or more (a tab goes to the next multiple
-    // of four) starts no block construct: where a block starts it is an
-    // indented code block, which would show an escape, and elsewhere it
-    // continues a paragraph. So it gets no line-start escape.
+    // of four) is, where a block starts, an indented code block, which shows
+    // every escape. It is judged as it was before Before stopped at the
+    // character, so that it renders as it did: Before runs from the first
+    // non-space character as far as the character's index, past it. So
+    // Before is never empty (no line-start escape), and a delimiter in the
+    // middle is judged by a later character.
     unsigned IndentColumns = 0;
     for (char C : LeadingSpaces)
       IndentColumns =
           C == '\t' ? (IndentColumns / 4 + 1) * 4 : IndentColumns + 1;
-    if (IndentColumns >= 4)
-      StartsLineIntern = false;
+    bool JudgeAsBefore = IndentColumns >= 4;
 
     // Handle the case where the user escaped a character themselves.
     // This is relevant for markdown code spans if EscapeMarkdown is false,
@@ -256,10 +258,11 @@ std::string renderText(llvm::StringRef Input, bool StartsLine,
       if (!EscapeMarkdown && !UserEscape && Line[I] == '`')
         InCodeSpan = !InCodeSpan;
 
-      if (!InCodeSpan &&
-          needsLeadingEscape(Line[I], Line.slice(LeadingSpaces.size(), I),
-                             Line.substr(I + 1), StartsLineIntern,
-                             EscapeMarkdown))
+      llvm::StringRef Before = JudgeAsBefore
+                                   ? Line.substr(LeadingSpaces.size(), I)
+                                   : Line.slice(LeadingSpaces.size(), I);
+      if (!InCodeSpan && needsLeadingEscape(Line[I], Before, Line.substr(I + 1),
+                                            StartsLineIntern, EscapeMarkdown))
         R.push_back('\\');
       R.push_back(Line[I]);
 
