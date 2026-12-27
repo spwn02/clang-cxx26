@@ -210,6 +210,13 @@ consteval bool __hover(token __first, token __last, string_view __text) {
                         __text.size(), __text.data());
 }
 
+// The token __use is a use of the DSL-local name that the token __def
+// defines. Returns false, recording nothing, when either token has no file
+// position (a macro body, scratch space) or both are the same token.
+consteval bool __link(token __use, token __def) {
+  return __metafunction(__detail::__metafn_macro_link, __use, __def);
+}
+
 // A fix-it suggestion attached to a located expression-macro diagnostic.
 // Replacement and removal ranges include both endpoint tokens.
 struct __diagnostic_fixit {

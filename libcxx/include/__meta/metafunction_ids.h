@@ -207,6 +207,7 @@ enum : unsigned {
   __metafn_lambda_may_capture,
   __metafn_macro_refers_to,
   __metafn_macro_hover,
+  __metafn_macro_link,
 };
 } // namespace __detail
 

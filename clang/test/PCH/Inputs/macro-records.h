@@ -13,3 +13,4 @@ __macro annotate(token_sequence ts) {
   return ^^{ 1 };
 }
 __macro hint(token_sequence ts) { (void)mx::__hover(ts[0], "from the header"); return ^^{ 1 }; }
+__macro linked(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return ^^{ 1 }; }

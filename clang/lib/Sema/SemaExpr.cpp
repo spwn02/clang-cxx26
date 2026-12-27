@@ -8944,7 +8944,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
         HasLocatedParent |= ID == diag::err_macro_located_error ||
                             ID == diag::warn_macro_located_warning;
       }
-      // The body returned: its roles, references and hovers are still
+      // The body returned: its roles, references, hovers and links are still
       // delivered, after the located diagnostics. Completion candidates of a
       // failed expansion are not.
       if (Result.isTokenSequence()) {
@@ -8952,6 +8952,7 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
         EmitRecords(MacroRecordKind::Role);
         EmitRecords(MacroRecordKind::Reference);
         EmitRecords(MacroRecordKind::Hover);
+        EmitRecords(MacroRecordKind::Link);
       }
       // A recovery expansion the body recorded stands in for the failed one,
       // for a caller that can use it. The program stays ill-formed: the
@@ -8993,12 +8994,13 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
       HasLocatedParent |= ID != diag::note_macro_located_note;
     }
   }
-  // Keep role, reference and hover remarks after every located warning/note
-  // pair. Remark diagnostics are ignored by default, and must not interrupt
-  // the warning/note parentage.
+  // Keep role, reference, hover and link remarks after every located
+  // warning/note pair. Remark diagnostics are ignored by default, and must not
+  // interrupt the warning/note parentage.
   EmitRecords(MacroRecordKind::Role);
   EmitRecords(MacroRecordKind::Reference);
   EmitRecords(MacroRecordKind::Hover);
+  EmitRecords(MacroRecordKind::Link);
   unsigned MacroCompletionCount = 0;
   bool MacroCompletionOverflow = false;
   for (const PartialDiagnosticAt &PD : Notes)

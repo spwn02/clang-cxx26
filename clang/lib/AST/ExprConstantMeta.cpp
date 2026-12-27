@@ -1024,6 +1024,11 @@ static bool macro_hover(APValue &Result, ASTContext &C, MetaActions &Meta,
                         bool AllowInjection, QualType ResultTy,
                         SourceRange Range, ArrayRef<Expr *> Args,
                         Decl *ContainingDecl);
+static bool macro_link(APValue &Result, ASTContext &C, MetaActions &Meta,
+                       EvalFn Evaluator, DiagFn Diagnoser,
+                       bool AllowInjection, QualType ResultTy,
+                       SourceRange Range, ArrayRef<Expr *> Args,
+                       Decl *ContainingDecl);
 static bool readStringArguments(ASTContext &C, EvalFn Evaluator,
                                 SourceRange Range, Expr *LenArg, Expr *DataArg,
                                 std::string &Out,
@@ -1215,6 +1220,7 @@ static constexpr Metafunction Metafunctions[] = {
   { Metafunction::MFRK_bool, 0, 0, lambda_may_capture },
   { Metafunction::MFRK_bool, 3, 4, macro_refers_to },
   { Metafunction::MFRK_bool, 3, 4, macro_hover },
+  { Metafunction::MFRK_bool, 2, 2, macro_link },
 };
 constexpr const unsigned NumMetafunctions = sizeof(Metafunctions) /
                                             sizeof(Metafunction);
@@ -3263,6 +3269,40 @@ static bool macro_hover(APValue &Result, ASTContext &C, MetaActions &Meta,
       Diagnoser(Extent->getBegin(), diag::remark_macro_hover);
   PD << StringRef(Text);
   PD << *Extent;
+  return SetAndSucceed(Result, makeBool(C, true));
+}
+
+// std::meta::__x::__link(token use, token def): records that the token use is
+// a use of the DSL-local name that the token def defines, as a macro link
+// record (remark_macro_link) whose ranges are the use, then the definition.
+static bool macro_link(APValue &Result, ASTContext &C, MetaActions &Meta,
+                       EvalFn Evaluator, DiagFn Diagnoser,
+                       bool AllowInjection, QualType ResultTy,
+                       SourceRange Range, ArrayRef<Expr *> Args,
+                       Decl *ContainingDecl) {
+  assert(ResultTy->isBooleanType());
+  // An argument that does not evaluate or is not exactly one token is API
+  // misuse, which fails the evaluation.
+  std::optional<Token> Use, Def;
+  if (!getSingleToken(Evaluator, Args[0], Use) || !Use ||
+      !getSingleToken(Evaluator, Args[1], Def) || !Def)
+    return true;
+
+  // Each token's extent in the file, as for a reference (mapRecordRange). A
+  // token with no extent, or the same token at both ends, records nothing and
+  // reports false. Neither the spelling nor the invocation is checked here.
+  const SourceManager &SM = C.getSourceManager();
+  std::optional<CharSourceRange> UseRange = mapRecordRange(
+      SM, C.getLangOpts(), Use->getLocation(), Use->getLocation());
+  std::optional<CharSourceRange> DefRange = mapRecordRange(
+      SM, C.getLangOpts(), Def->getLocation(), Def->getLocation());
+  if (!UseRange || !DefRange || UseRange->getBegin() == DefRange->getBegin())
+    return SetAndSucceed(Result, makeBool(C, false));
+
+  // Sema adds the expansion id.
+  PartialDiagnostic &PD =
+      Diagnoser(UseRange->getBegin(), diag::remark_macro_link);
+  PD << *UseRange << *DefRange;
   return SetAndSucceed(Result, makeBool(C, true));
 }
 
