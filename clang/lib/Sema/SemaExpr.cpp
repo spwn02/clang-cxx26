@@ -24272,6 +24272,9 @@ public:
   /// they belong to the expression, not to a scope that the caller is not
   /// entering, so they are not skipped as local variables.
   llvm::SmallPtrSet<const VarDecl *, 16> DeclaredByVisitedExpr;
+  /// How many member functions of a local class that the visited expression
+  /// declares are being visited.
+  unsigned MethodBodyDepth = 0;
 
   EvaluatedExprMarker(Sema &S, bool SkipLocalVariables,
                       ArrayRef<const Expr *> StopAt)
@@ -24397,7 +24400,43 @@ public:
     // will be evaluated and folded to a value.
   }
 
+  /// The bodies of the member functions of a class that the expression
+  /// declares (a local class of a do-expression) are part of what it
+  /// evaluates, though they are not in its tree: their parse had no use of the
+  /// default argument or of the default member initializer to mark what they
+  /// name, and nothing else will. The variables and the parameters that such a
+  /// body declares are marked used by the body they are in (see
+  /// VisitDeclRefExpr).
+  void VisitDeclStmt(DeclStmt *Node) {
+    Inherited::VisitDeclStmt(Node);
+    for (Decl *D : Node->decls()) {
+      const auto *RD = dyn_cast<CXXRecordDecl>(D);
+      if (!RD || !RD->isCompleteDefinition() || RD->isDependentContext())
+        continue;
+      for (Decl *Member : RD->decls()) {
+        auto *Method = dyn_cast<CXXMethodDecl>(Member);
+        if (!Method || !Method->isThisDeclarationADefinition() ||
+            !Method->getBody())
+          continue;
+        ++MethodBodyDepth;
+        visitStmt(Method->getBody());
+        --MethodBodyDepth;
+      }
+    }
+  }
+
   void VisitDeclRefExpr(DeclRefExpr *E) {
+    // A variable that a member function of a local class declares is not
+    // captured by anything: the function is its scope, which the use that is
+    // marked is not (a capture would be of a variable of another function).
+    if (MethodBodyDepth != 0)
+      if (VarDecl *VD = dyn_cast<VarDecl>(E->getDecl()))
+        if (VD->hasLocalStorage() && VD->isLocalVarDeclOrParm() &&
+            !isDoExprBodyContext(VD->getDeclContext())) {
+          VD->markUsed(S.Context);
+          return;
+        }
+
     // If we were asked not to visit local variables, don't. A variable
     // declared in a do-expression body is an exception: the caller skips
     // local variables because they belong to a scope it is not entering, but

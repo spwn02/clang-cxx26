@@ -940,7 +940,15 @@ LinkageComputer::getLVForClassMember(const NamedDecl *D,
   // linkage and visibility of a template specialization, we might hit
   // a template template argument that way. If we do, we need to
   // consider its linkage.
+  //
+  // The function that holds the body of a do-expression in a class (a default
+  // member initializer, the initializer of a static data member) is not a
+  // member of it, but what it is held by is its linkage: what the body declares
+  // is the same entity in each translation unit that has the class, as the body
+  // of an inline member function is (see getOutermostFuncOrBlockContext).
+  const auto *Fn = dyn_cast<FunctionDecl>(D);
   if (!(isa<CXXMethodDecl>(D) ||
+        (Fn && Fn->isDoExprBody()) ||
         isa<VarDecl>(D) ||
         isa<FieldDecl>(D) ||
         isa<IndirectFieldDecl>(D) ||

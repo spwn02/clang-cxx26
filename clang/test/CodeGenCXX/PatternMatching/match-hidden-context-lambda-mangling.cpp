@@ -41,4 +41,4 @@ int use_default_argument() { return default_argument(); }
 // CHECK-DAG: define linkonce_odr noundef i32 @_ZNK1S1xMUlvE_clEv
 // CHECK-DAG: define linkonce_odr noundef i32 @_ZNK1S1yMUlvE_clEv
 // CHECK-DAG: define linkonce_odr noundef i32 @_ZNK8variableIiEMUlvE_clEv
-// CHECK-DAG: define internal noundef i32 @_ZNK8TemplateIiEUlvE_clEv
+// CHECK-DAG: define linkonce_odr noundef i32 @_ZNK8TemplateIiEUlvE_clEv

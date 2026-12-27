@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MangleNumberingContext.h"
@@ -23,6 +24,7 @@
 #include "clang/Analysis/Analyses/ReachableCode.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/DiagnosticSema.h"
+#include "clang/Basic/Module.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/Preprocessor.h"
@@ -30,6 +32,7 @@
 #include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/Support/xxhash.h"
 
 using namespace clang;
 
@@ -349,6 +352,92 @@ void Sema::convertDivergingReturnOperands(Stmt *Body, QualType ResultType,
   }
 }
 
+/// The variable or the data member whose initializer holds a body that is being
+/// made, which is what tells the body from those of the other declarations of
+/// the program: the body of an inline variable in one header and that of
+/// another in another header have each a name, and the same one if nothing in
+/// it says whose it is. (A parameter is not one: a default argument has the
+/// name of the parameter only.) The names of the variables that a structured
+/// binding declaration declares are its name, as the ABI mangles it.
+static const NamedDecl *getHiddenBodyOwner(Sema &S) {
+  const Decl *D = S.currentEvaluationContext().ManglingContextDecl;
+  // (The default member initializer of a class template that an instantiation
+  // makes is not parsed, and has no declaration that it is for, but for the
+  // one that the instantiation says.)
+  if (!D && S.inTemplateInstantiation())
+    if (auto Init = S.InnermostDeclarationWithDelayedImmediateInvocations())
+      if (isa<FieldDecl>(Init->Decl) && Init->Context == S.CurContext)
+        D = Init->Decl;
+  if (const auto *Var = dyn_cast_or_null<VarDecl>(D)) {
+    if (isa<ParmVarDecl>(Var))
+      return nullptr;
+    if (Var->getIdentifier() || isa<DecompositionDecl>(Var))
+      return Var;
+    return nullptr;
+  }
+  if (const auto *Field = dyn_cast_or_null<FieldDecl>(D))
+    return Field->getIdentifier() ? Field : nullptr;
+  return nullptr;
+}
+
+/// What the name of the body of \p Owner has in it: the name of the
+/// declaration, or the names of the variables of a structured binding
+/// declaration with the lengths of the names (as they are mangled), so that
+/// `[a, bc]` and `[ab, c]` are two.
+///
+/// The body of a specialization of a variable template that is made from the
+/// template has the arguments in the name of its function (it is a
+/// specialization of a function template, see buildHiddenBodyContext), but the
+/// arguments of one that is made from a partial specialization are those of
+/// the partial specialization (`T` of `vt<T *>`), and `vt<int>` and `vt<int *>`
+/// have both `int`; and one that is written (`template <> int vt<char>`) is not
+/// a specialization of a function template. What tells these from the others is
+/// a hash of the arguments that the declaration has (those of the partial
+/// specialization, or of the specialization), which does not depend on what
+/// else the translation unit has.
+static std::string getHiddenBodyOwnerTag(ASTContext &Context,
+                                         const NamedDecl *Owner) {
+  if (const auto *Decomposition = dyn_cast<DecompositionDecl>(Owner)) {
+    std::string Tag = "DC";
+    for (const BindingDecl *Binding : Decomposition->bindings()) {
+      StringRef Name = Binding->getName();
+      Tag += std::to_string(Name.size());
+      Tag += Name;
+    }
+    Tag += 'E';
+    return Tag;
+  }
+  if (const auto *Spec = dyn_cast<VarTemplateSpecializationDecl>(Owner)) {
+    if (!isa<VarTemplatePartialSpecializationDecl>(Spec)) {
+      const TemplateArgumentList *Args = nullptr;
+      char Kind = 0;
+      if (Spec->isExplicitSpecialization()) {
+        Args = &Spec->getTemplateArgs();
+        Kind = 'X';
+      } else if (const auto *Partial =
+                     Spec->getSpecializedTemplateOrPartial()
+                         .dyn_cast<VarTemplatePartialSpecializationDecl *>()) {
+        Args = &Partial->getTemplateArgs();
+        Kind = 'P';
+      }
+      if (Args) {
+        std::string Printed;
+        llvm::raw_string_ostream OS(Printed);
+        PrintingPolicy Policy(Context.getLangOpts());
+        for (const TemplateArgument &Arg : Args->asArray()) {
+          Context.getCanonicalTemplateArgument(Arg).print(Policy, OS,
+                                                          /*IncludeType=*/true);
+          OS << ',';
+        }
+        return (Owner->getName() + Twine(Kind) +
+                llvm::utohexstr(llvm::xxh3_64bits(Printed)))
+            .str();
+      }
+    }
+  }
+  return Owner->getName().str();
+}
+
 /// The implicit function that holds the block-scope declarations of a body
 /// that is parsed where the current context cannot: the DeclContext of a
 /// do-expression, or of a match expression, at namespace scope, in a default
@@ -373,31 +462,146 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
 
   // Every body has this name and type, and what a body declares (a local
   // class, a variable with static storage duration in a local class) is named
-  // by the function that it is in: two bodies in the same context would
-  // declare entities with one name. The number that the body has among those
-  // of the context tells them apart (the mangler writes it after the name; the
-  // first body has none).
+  // by the function that it is in: two bodies would declare entities with one
+  // name. What tells them apart is the declaration whose initializer holds the
+  // body (its name is an ABI tag of the function, so that it is written in the
+  // name of what the body declares), and the number that the body has among
+  // those of the declaration (the mangler writes it after the name; the first
+  // body has none). Neither depends on what else the translation unit has: the
+  // bodies of an inline variable that two translation units include are the
+  // same entities in both, whatever is included before them, and are not those
+  // of another variable (nor of one that a precompiled header or a module made
+  // before them).
   //
-  // The function is also not inline, and what its body declares has no linkage
-  // for that. Where the body is the same code in each translation unit (the
-  // initializer of an inline or templated variable, a default argument, a
-  // default member initializer), what it declares is one entity for all of
-  // them, as it is when the function is inline: the body is, in the way that
-  // matters for the linkage, the body of an inline function. (The body that an
-  // instantiation makes is another: its number is the one that the order of
-  // the instantiations in the translation unit gives it, and is not the same in
-  // each; what it declares has no linkage, as in a function that is not
-  // inline.)
+  // The function is inline where the body is the same code in each translation
+  // unit and is told by what the name says (below): the initializer of an
+  // inline or templated variable, a default member initializer. What the body
+  // declares is then one entity for all of them, as it is when the function is
+  // inline: the body is, in the way that matters for the linkage, the body of
+  // an inline function. Otherwise the function is not inline, and what its body
+  // declares has no linkage, as in a function that is not inline.
+  std::string OwnerTag;
   if (!Context.getTargetInfo().getCXXABI().isMicrosoft()) {
-    if (!S.inTemplateInstantiation() &&
+    const NamedDecl *Owner = getHiddenBodyOwner(S);
+    // The body is the same entity in each translation unit only if what names
+    // it does not depend on what the translation unit has before it: the
+    // declaration that has it is in the name (the one that an instantiation
+    // makes is the instantiation of the declaration, which has the arguments of
+    // the class, or of the variable template, in its name), or the body is
+    // numbered by the class that has it (the order of the bodies of a class is
+    // the order of its definition). A body that has neither (the initializer of
+    // a variable that has no name to tell it by, a default argument of a
+    // function that is not a member, anything that an instantiation makes and
+    // has no declaration for) is not inline, and what it declares is of the
+    // translation unit that has it.
+    // (Nor is the body of a variable that has internal linkage: `static inline
+    // int x` of this translation unit is not the `x` of another one.)
+    bool HasInternalOwner = false;
+    if (const auto *Var = dyn_cast_or_null<VarDecl>(Owner))
+      HasInternalOwner =
+          Var->getDeclContext()->getRedeclContext()->isFileContext() &&
+          Var->getStorageClass() == SC_Static;
+    if (!HasInternalOwner &&
+        (Owner || (S.CurContext->isRecord() && !S.inTemplateInstantiation())) &&
         std::get<0>(S.getCurrentMangleNumberContext(S.CurContext)))
       SyntheticFD->setImplicitlyInline();
     // (Counted with the blocks of the context, which only has them numbered
-    // differently from a context without a do-expression, as it is.)
+    // differently from a context without a do-expression, as it is; the bodies
+    // of a declaration are counted by themselves.)
+    MangleNumberingContext &Numbering =
+        Owner ? Context.getManglingNumberContext(
+                    ASTContext::NeedExtraManglingDecl, Owner)
+              : Context.getManglingNumberContext(
+                    S.CurContext->getPrimaryContext());
+    if (Owner) {
+      OwnerTag = getHiddenBodyOwnerTag(Context, Owner);
+      StringRef Tag = OwnerTag;
+      SyntheticFD->addAttr(AbiTagAttr::CreateImplicit(Context, &Tag, 1));
+    }
     Context.setManglingNumber(
         SyntheticFD,
-        Context.getManglingNumberContext(S.CurContext->getPrimaryContext())
-            .getManglingNumber(static_cast<const BlockDecl *>(nullptr)));
+        Numbering.getManglingNumber(static_cast<const BlockDecl *>(nullptr)));
+  }
+
+  // The initializer of a variable template is a dependent context that is not
+  // a DeclContext (see DeclContext::isDependentContext), and what is declared
+  // in a body that is not in one would be taken for a declaration of the
+  // program: a local class that names a template parameter would be the one
+  // class that every specialization uses, with the expressions that depend on
+  // the parameter in its members. The function is the pattern of a function
+  // template that has the parameters of the variable template, which makes what
+  // is declared in it dependent; it is not a member of any context, as the
+  // function is not. The function of the body of a specialization is a
+  // specialization of such a function template, with the arguments of the
+  // specialization: the members of what the body declares are instantiated with
+  // them, and are told from those of the other specializations by them.
+  const auto *Var = dyn_cast_or_null<VarDecl>(
+      S.currentEvaluationContext().ManglingContextDecl);
+  TemplateParameterList *Params = nullptr;
+  const auto *Specialization =
+      dyn_cast_or_null<VarTemplateSpecializationDecl>(Var);
+  if (Var && !S.inTemplateInstantiation()) {
+    if (const VarTemplateDecl *VT = Var->getDescribedVarTemplate())
+      Params = VT->getTemplateParameters();
+    else if (const auto *Partial =
+                 dyn_cast<VarTemplatePartialSpecializationDecl>(Var))
+      Params = Partial->getTemplateParameters();
+  } else if (Specialization && S.inTemplateInstantiation() &&
+             !Specialization->isExplicitSpecialization()) {
+    auto Pattern = Specialization->getSpecializedTemplateOrPartial();
+    if (const auto *Partial =
+            Pattern.dyn_cast<VarTemplatePartialSpecializationDecl *>())
+      Params = Partial->getTemplateParameters();
+    else if (const auto *VT = Pattern.dyn_cast<VarTemplateDecl *>())
+      Params = VT->getTemplateParameters();
+  }
+  if (Params) {
+    // (The pattern of a specialization is made for it, and nothing else has
+    // it: the function template is only what the members of the local class
+    // find the arguments by.)
+    FunctionDecl *Pattern = SyntheticFD;
+    if (S.inTemplateInstantiation()) {
+      Pattern = FunctionDecl::Create(Context, S.CurContext, Loc, Loc,
+                                     SyntheticFD->getDeclName(), FnTy,
+                                     /*TInfo=*/nullptr, SC_None);
+      Pattern->setImplicit();
+      if (S.CurContext->isRecord())
+        Pattern->setAccess(AS_public);
+      // The name of a specialization is that of its template, with the tags
+      // and the number of the body that the template has.
+      Context.setManglingNumber(Pattern,
+                                Context.getManglingNumber(SyntheticFD));
+      if (!OwnerTag.empty()) {
+        StringRef Tag = OwnerTag;
+        Pattern->addAttr(AbiTagAttr::CreateImplicit(Context, &Tag, 1));
+      }
+    }
+    auto *Template = FunctionTemplateDecl::Create(Context, S.CurContext, Loc,
+                                                  SyntheticFD->getDeclName(),
+                                                  Params, Pattern);
+    Template->setImplicit();
+    if (S.CurContext->isRecord())
+      Template->setAccess(AS_public);
+    Pattern->setDescribedFunctionTemplate(Template);
+    if (S.inTemplateInstantiation()) {
+      // A specialization that a module makes of a template of the global module
+      // is the one that any other module makes of it, and so is its body: the
+      // module that the functions belong to is that of the template, and not
+      // the one that this translation unit happens to be.
+      if (Module *M =
+              Specialization->getSpecializedTemplate()->getOwningModule())
+        for (Decl *D :
+             {static_cast<Decl *>(SyntheticFD), static_cast<Decl *>(Pattern),
+              static_cast<Decl *>(Template)})
+          if (D->hasOwningModule())
+            D->setLocalOwningModule(M);
+      SyntheticFD->setFunctionTemplateSpecialization(
+          Template,
+          TemplateArgumentList::CreateCopy(
+              Context,
+              Specialization->getTemplateInstantiationArgs().asArray()),
+          /*InsertPos=*/nullptr, TSK_ImplicitInstantiation);
+    }
   }
   return SyntheticFD;
 }

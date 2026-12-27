@@ -340,6 +340,27 @@ Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
   // expression, if the ABI requires them.
   Decl *ManglingContextDecl = ExprEvalContexts.back().ManglingContextDecl;
 
+  // A variable that the body of a do-expression declares (`auto l = [] {};`)
+  // belongs to the function that holds the body, which is not an entity: what
+  // is numbered in its initializer is numbered for the declaration whose
+  // initializer has the body, as it is for a lambda that is the operand of
+  // `do_return` (the initializer of an inline variable, a default member
+  // initializer), or the closure types of two translation units would not be
+  // the same type, and what they declare not the same entities.
+  if (const auto *Local = dyn_cast_or_null<VarDecl>(ManglingContextDecl);
+      Local && isDoExprBodyContext(Local->getDeclContext())) {
+    ManglingContextDecl = nullptr;
+    for (const ExpressionEvaluationContextRecord &Rec :
+         llvm::reverse(ExprEvalContexts)) {
+      const auto *D = dyn_cast_or_null<VarDecl>(Rec.ManglingContextDecl);
+      if (Rec.ManglingContextDecl &&
+          !(D && isDoExprBodyContext(D->getDeclContext()))) {
+        ManglingContextDecl = Rec.ManglingContextDecl;
+        break;
+      }
+    }
+  }
+
   enum ContextKind {
     Normal,
     DefaultArgument,

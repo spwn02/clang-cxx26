@@ -3649,7 +3649,15 @@ ASTDeclReader::FindExistingResult ASTDeclReader::findExisting(NamedDecl *D) {
   // not a named entity: each body has one of its own, with the same name and
   // type as the next, and what is declared in the body (a lambda) is not that
   // of another body.
-  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->isDoExprBody()) {
+  //
+  // The function template of the body of a variable template (the function is
+  // the pattern of it, see buildHiddenBodyContext) is not one either: it has
+  // the name and the parameters of the template of another variable that has a
+  // body, or those of another specialization of the variable template.
+  const FunctionDecl *BodyFD = dyn_cast<FunctionDecl>(D);
+  if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+    BodyFD = dyn_cast_or_null<FunctionDecl>(FTD->getTemplatedDecl());
+  if (BodyFD && BodyFD->isDoExprBody()) {
     FindExistingResult Result(Reader, D, /*Existing=*/nullptr,
                               AnonymousDeclNumber, TypedefNameForLinkage);
     Result.suppress();

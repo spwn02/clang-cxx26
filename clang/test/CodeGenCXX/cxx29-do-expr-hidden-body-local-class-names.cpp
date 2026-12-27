@@ -5,10 +5,11 @@
 // by a function that has the same name for each of them, and what the body
 // declares (a local class, a variable with static storage duration of a member
 // function of it) is named by that function. The functions are told apart by
-// the number of the body in the context that has it (the first has none, the
-// second has _0), as the closure types of the lambda-expressions in
-// initializers are, or two variables that have a local class of the same name
-// would have members of the same name.
+// the variable whose initializer has the body (its name is a tag of the name of
+// the function) and by the number of the body among those of the variable (the
+// first has none, the second has _0), so that two variables that have a local
+// class of the same name do not have members of the same name, and what a
+// translation unit has before the body does not change the name.
 //
 // The linkage of what a body declares is the one that it would have in a
 // function that is inline when the body is the same code in each translation
@@ -40,16 +41,16 @@ inline int iw = do { struct L { static int g() { static int s = 200; return ++s;
 template <class T> int tv = do { struct L { static int g() { static int s = 300; return ++s; } }; do_return L::g(); };
 int use() { return tv<int>; }
 
-// CHECK-DAG: @_ZZZ16__do_expr_body_0vEN1L1gEvE1s = internal global i32 5
-// CHECK-DAG: @_ZZZ16__do_expr_body_1vEN1L1gEvE1s = linkonce_odr {{.*}}global i32 100
-// CHECK-DAG: @_ZZZ16__do_expr_body_2vEN1L1gEvE1s = linkonce_odr {{.*}}global i32 200
-// CHECK-DAG: @_ZZZ16__do_expr_body_3vEN1L1gEvE1s = linkonce_odr {{.*}}global i32 300
+// CHECK-DAG: @_ZZZ14__do_expr_bodyB1bvEN1L1gEvE1s = internal global i32 5
+// CHECK-DAG: @_ZZZ14__do_expr_bodyB2ivvEN1L1gEvE1s = linkonce_odr {{.*}}global i32 100
+// CHECK-DAG: @_ZZZ14__do_expr_bodyB2iwvEN1L1gEvE1s = linkonce_odr {{.*}}global i32 200
+// CHECK-DAG: @_ZZZ14__do_expr_bodyB2tvIiEvvEN1L1gEvE1s = linkonce_odr {{.*}}global i32 300
 
-// CHECK-DAG: define internal noundef i32 @_ZZ14__do_expr_bodyvEN1L1fEv(
-// CHECK-DAG: define internal noundef i32 @_ZZ16__do_expr_body_0vEN1L1fEv(
-// CHECK-DAG: define internal noundef i32 @_ZZ16__do_expr_body_0vEN1L1gEv(
-// CHECK-DAG: define internal noundef i32 @_ZZN1N14__do_expr_bodyEvEN1L1fEv(
-// CHECK-DAG: define internal noundef i32 @_ZZN1N16__do_expr_body_0EvEN1L1fEv(
-// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ16__do_expr_body_1vEN1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ16__do_expr_body_2vEN1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ16__do_expr_body_3vEN1L1gEv(
+// CHECK-DAG: define internal noundef i32 @_ZZ14__do_expr_bodyB1avEN1L1fEv(
+// CHECK-DAG: define internal noundef i32 @_ZZ14__do_expr_bodyB1bvEN1L1fEv(
+// CHECK-DAG: define internal noundef i32 @_ZZ14__do_expr_bodyB1bvEN1L1gEv(
+// CHECK-DAG: define internal noundef i32 @_ZZN1N14__do_expr_bodyB1cEvEN1L1fEv(
+// CHECK-DAG: define internal noundef i32 @_ZZN1N14__do_expr_bodyB1dEvEN1L1fEv(
+// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ14__do_expr_bodyB2ivvEN1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ14__do_expr_bodyB2iwvEN1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}}i32 @_ZZ14__do_expr_bodyB2tvIiEvvEN1L1gEv(
