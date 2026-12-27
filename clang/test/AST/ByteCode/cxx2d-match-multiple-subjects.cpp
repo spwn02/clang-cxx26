@@ -164,10 +164,12 @@ static_assert(test_subject_pack());
 static_assert(test_subject_pack(1));
 static_assert(test_subject_pack(1, 2L, 3.0));
 
+// The first element is not matched against a literal: a literal does not
+// cover the type of the element, and the match would not be exhaustive.
 template<class... Ts>
 constexpr unsigned count_tail(Ts&&... subjects) {
   return match (0, static_cast<Ts&&>(subjects)...) {
-    case [0, auto&&... elements] => sizeof...(elements);
+    case [_, auto&&... elements] => sizeof...(elements);
   };
 }
 

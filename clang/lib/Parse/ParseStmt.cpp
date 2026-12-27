@@ -1868,6 +1868,11 @@ void Parser::restoreEagerCaseExpansions(Stmt *S) {
 
 StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   assert(Tok.is(tok::kw_if) && "Not an if stmt!");
+  // The handler of a case condition in the condition of this statement is
+  // copied for each candidate: what the copies diagnose, the parse has
+  // diagnosed.
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      Actions, Sema::CaseCodeDiagnosticsScope::Record);
   SourceLocation IfLoc = ConsumeToken();  // eat the 'if'.
 
   bool IsConstexpr = false;
@@ -2238,6 +2243,11 @@ StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
 StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
                                        LabelDecl *PrecedingLabel) {
   assert(Tok.is(tok::kw_while) && "Not a while stmt!");
+  // The handler of a case condition in the condition of this statement is
+  // copied for each candidate: what the copies diagnose, the parse has
+  // diagnosed.
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      Actions, Sema::CaseCodeDiagnosticsScope::Record);
   SourceLocation WhileLoc = Tok.getLocation();
   ConsumeToken();  // eat the 'while'.
 
@@ -2446,6 +2456,11 @@ bool Parser::isForRangeIdentifier() {
 
 StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
                                      LabelDecl *PrecedingLabel) {
+  // The handler of a case condition in the condition of this statement is
+  // copied for each candidate: what the copies diagnose, the parse has
+  // diagnosed.
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      Actions, Sema::CaseCodeDiagnosticsScope::Record);
   SourceLocation TemplateKWLoc;
   NonTypeTemplateParmDecl *ExpansionStmtTemplateParm = nullptr;
   if (Tok.is(tok::kw_template)) {

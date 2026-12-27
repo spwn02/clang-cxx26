@@ -76,8 +76,8 @@ int body(int q) {
   contract_assert(match (q) { case int w => [w] { return w > 0; }(); });
   return match (q) { case 0 => 0; case int w => w; };
 }
-auto lambda = [](int x) pre(match (x) { case 0 => false; case int w => w > 0; })
-                        post(r : match (r) { case int w => w == x; }) { return x; };
+auto lambda = [](const int x) pre(match (x) { case 0 => false; case int w => w > 0; })
+                              post(r : match (r) { case int w => w == x; }) { return x; };
 auto local_lambda() {
   return [](int x) pre(match (x) { case 0 => false; case int w => w > 0; }) { return x; };
 }

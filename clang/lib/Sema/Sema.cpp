@@ -1698,6 +1698,16 @@ LangAS Sema::getDefaultCXXMethodAddrSpace() const {
   return LangAS::Default;
 }
 
+bool Sema::isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
+                                        StringRef Message) {
+  if (!CaseCodeDiags.Recording)
+    return false;
+  std::string Key = (llvm::Twine(Loc.getRawEncoding()) + ":" +
+                     llvm::Twine(DiagID) + ":" + Message)
+                        .str();
+  return !CaseCodeDiags.Emitted.insert(Key).second && CaseCodeDiags.Copying;
+}
+
 void Sema::EmitDiagnostic(unsigned DiagID, const DiagnosticBuilder &DB) {
   // FIXME: It doesn't make sense to me that DiagID is an incoming argument here
   // and yet we also use the current diag ID on the DiagnosticsEngine. This has
@@ -1786,6 +1796,27 @@ void Sema::EmitDiagnostic(unsigned DiagID, const DiagnosticBuilder &DB) {
   // Copy the diagnostic printing policy over the ASTContext printing policy.
   // TODO: Stop doing that.  See: https://reviews.llvm.org/D45093#1090292
   Context.setPrintingPolicy(getPrintingPolicy());
+
+  // The code that a case condition copies for each of its candidates has one
+  // diagnostic for a problem that the reader sees once (see
+  // CaseCodeDiagnostics). A note belongs to the diagnostic before it, and is
+  // emitted, or not, with it.
+  if (CaseCodeDiags.Recording && !Diags.getDiagnosticIDs()->isNote(DiagID)) {
+    llvm::SmallString<128> Message;
+    DiagInfo.FormatDiagnostic(Message);
+    if (isRepeatedCaseCodeDiagnostic(DiagInfo.getLocation(), DiagInfo.getID(),
+                                     Message)) {
+      // The diagnostic still counts for what depends on whether an error
+      // occurred while the code was transformed, but is not shown, and nor are
+      // its notes.
+      bool Suppressed = Diags.getSuppressAllDiagnostics();
+      Diags.setSuppressAllDiagnostics(true);
+      Diags.EmitDiagnostic(DB);
+      Diags.setSuppressAllDiagnostics(Suppressed);
+      Diags.setLastDiagnosticIgnored(true);
+      return;
+    }
+  }
 
   // Emit the diagnostic.
   if (!Diags.EmitDiagnostic(DB))
@@ -2481,9 +2512,16 @@ Sema::PopFunctionScopeInfo(const AnalysisBasedWarnings::Policy *WP, Decl *D,
   if (WP && D) {
     inferNoReturnAttr(*this, D);
     AnalysisWarnings.IssueWarnings(*WP, Scope.get(), D, BlockType);
-  } else
+  } else {
+    // Without the analysis the diagnostics that it would have filtered are
+    // all there is: what the copies of the code of a case condition queued
+    // each is told once (see CaseCodeDiagnosticsScope).
+    std::optional<CaseCodeDiagnosticsScope> Once;
+    if (Scope->HasCopiesOfCaseCode)
+      Once.emplace(*this, CaseCodeDiagnosticsScope::Isolated);
     for (const auto &PUD : Scope->PossiblyUnreachableDiags)
       Diag(PUD.Loc, PUD.PD);
+  }
 
   return Scope;
 }

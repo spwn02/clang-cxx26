@@ -1280,14 +1280,56 @@ static bool hasUnchosenOrAlternative(
   });
 }
 
+/// The dependence of a checked pattern: that of the pattern as it is written,
+/// except that the pack of an arity-inferred subpattern (`[auto&&... rest]`)
+/// that the check expanded is replaced by the elements it was expanded to.
+/// The pack is declared with a pack type, which depends on an instantiation as
+/// long as it is not expanded; once the arity of the decomposition is known the
+/// elements are ordinary declarations, and a pattern that has only them is
+/// resolved (it covers what its elements cover, and the arms after it can be
+/// redundant).
+static ExprDependence
+getResolvedPatternDependence(const MatchPattern *Pattern,
+                             const MatchPatternInstantiation *Instantiation) {
+  ExprDependence Written = Pattern->getDependence();
+  if (!Instantiation || !(Written & (ExprDependence::Instantiation |
+                                     ExprDependence::Error)))
+    return Written;
+  ExprDependence FromChildren = ExprDependence::None;
+  ExprDependence FromResolvedChildren = ExprDependence::None;
+  if (const auto *Decomposition = dyn_cast<DecompositionPattern>(Pattern)) {
+    const MatchPatternInfo *Info = Instantiation->find(Decomposition);
+    if (Info && Info->HasExpandedPatterns) {
+      // The elements stand for the pack: the pack itself is not a child of the
+      // pattern that was analyzed.
+      for (const MatchPattern *Element : Info->ExpandedPatterns)
+        FromResolvedChildren |=
+            getResolvedPatternDependence(Element, Instantiation);
+      return FromResolvedChildren;
+    }
+  }
+  for (const MatchPattern *Child : Pattern->children()) {
+    FromChildren |= Child->getDependence();
+    FromResolvedChildren |= getResolvedPatternDependence(Child, Instantiation);
+  }
+  // What the pattern adds to the dependence of its children (the arguments of
+  // a type constraint, say) stays.
+  return (Written & ~FromChildren) | FromResolvedChildren;
+}
+
 Sema::MatchPatternUsefulness Sema::UpdateMatchUsefulness(
     MatchUsefulnessContext &Context, MatchPattern *Pattern,
     const MatchPatternInstantiation *PatternInstantiation, unsigned CaseIndex,
     bool ContributesCoverage) {
   MatchUsefulnessContext::Impl &State = *Context.State;
+  ExprDependence Dependence =
+      getResolvedPatternDependence(Pattern, PatternInstantiation);
   State.HasUnresolvedPattern |= static_cast<bool>(
-      Pattern->getDependence() &
-      (ExprDependence::Instantiation | ExprDependence::Error));
+      Dependence & (ExprDependence::Instantiation | ExprDependence::Error));
+  // A pattern that still depends on a substitution may not apply at all: it
+  // covers nothing, and the arms after it are not redundant before then.
+  if (Dependence & ExprDependence::Instantiation)
+    ContributesCoverage = false;
   // The alternatives that apply to the subject are not known yet: the arm
   // covers nothing, and the arms after it are not redundant before then (a
   // pattern of another arity does not apply), like for a pattern that still
@@ -1450,9 +1492,10 @@ Sema::CheckMatchExhaustiveness(Expr *Subject, ArrayRef<MatchCase> Cases,
                                ArrayRef<MatchCaseInstantiation> Instantiations) {
   if (!Subject || Subject->isTypeDependent() ||
       llvm::any_of(Instantiations, [&](const MatchCaseInstantiation &Case) {
-        return static_cast<bool>(Case.Pattern->getDependence() &
-                                 (ExprDependence::Instantiation |
-                                  ExprDependence::Error));
+        return static_cast<bool>(
+            getResolvedPatternDependence(Case.Pattern,
+                                         Case.PatternInstantiation) &
+            (ExprDependence::Instantiation | ExprDependence::Error));
       }))
     return std::nullopt;
 

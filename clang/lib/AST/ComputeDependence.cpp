@@ -1228,6 +1228,8 @@ static ExprDependence getMatchGuardDependence(const MatchGuard &Guard) {
 static ExprDependence
 getMatchPatternDependence(const MatchPattern *Pattern,
                           const MatchPatternInstantiation *Instantiation) {
+  if (!Instantiation)
+    return Pattern->getDependence();
   if (const auto *Or = dyn_cast<OrPattern>(Pattern)) {
     ExprDependence D = ExprDependence::None;
     for (auto [I, Alternative] : llvm::enumerate(Or->alternatives()))
@@ -1280,5 +1282,15 @@ ExprDependence clang::computeDependence(MatchSelectExpr *E) {
     D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
     D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
   }
+  // A match that a later transformation expands (the form the parser gives it
+  // when it is not expanded where it is written) has no instantiations: its
+  // arms are the cases as they were written.
+  if (E->getCaseInstantiations().empty())
+    for (const MatchCase &Case : E->getCases()) {
+      D |= turnTypeToValueDependence(
+          getMatchPatternDependence(Case.Pattern, Case.PatternInstantiation));
+      D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
+      D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
+    }
   return D;
 }

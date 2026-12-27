@@ -2123,6 +2123,7 @@ public:
   CXXScopeSpec &getCXXScopeSpec() { return SS; }
 
   /// Retrieve the name specified by this declarator.
+  const UnqualifiedId &getName() const { return Name; }
   UnqualifiedId &getName() { return Name; }
 
   const DecompositionDeclarator &getDecompositionDeclarator() const {

@@ -1275,5 +1275,12 @@ const Attr *JumpScopeChecker::GetMustTailAttr(AttributedStmt *AS) {
 }
 
 void Sema::DiagnoseInvalidJumps(Stmt *Body) {
+  // The checker looks at the whole function after it was parsed, at the
+  // copies of the code of a case condition that its statements hold too: a
+  // jump that is wrong in the handler is wrong in each of its copies, and the
+  // reader is told once (see CaseCodeDiagnosticsScope).
+  std::optional<CaseCodeDiagnosticsScope> Once;
+  if (getCurFunction() && getCurFunction()->HasCopiesOfCaseCode)
+    Once.emplace(*this, CaseCodeDiagnosticsScope::Isolated);
   (void)JumpScopeChecker(Body, *this);
 }

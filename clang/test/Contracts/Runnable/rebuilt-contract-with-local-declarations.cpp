@@ -66,7 +66,7 @@ int in_lambda(int q) {
 // The result name of the postcondition of a lambda is not the entity of the
 // same name that the lambda is in, which it hides in the postcondition only.
 int shadows_parameter(int r) {
-  auto l = [](int x) post(r : r > x) { return x + 1; };
+  auto l = [](const int x) post(r : r > x) { return x + 1; };
   return l(r) + r;
 }
 int shadows_local(int q) {

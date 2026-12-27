@@ -3604,6 +3604,33 @@ void ASTDeclReader::setAnonymousDeclForMerging(ASTReader &Reader,
     Previous[Index] = D;
 }
 
+/// Whether \p A and \p B are one file or one is built on the other: a file
+/// that imports another (directly or not) has, for the declarations that it
+/// redeclares, its own declarations, not those that it imports.
+static bool isBuiltOnOneAnother(const ModuleFile *A, const ModuleFile *B) {
+  // A declaration that is not from a file (made in this translation unit) is
+  // not one of a file that a closure type was numbered in.
+  if (!A || !B)
+    return false;
+  if (A == B)
+    return true;
+  auto Imports = [](const ModuleFile *From, const ModuleFile *To) {
+    llvm::SmallPtrSet<const ModuleFile *, 8> Seen;
+    SmallVector<const ModuleFile *, 8> Worklist{From};
+    while (!Worklist.empty()) {
+      const ModuleFile *M = Worklist.pop_back_val();
+      for (const ModuleFile *Imported : M->Imports) {
+        if (Imported == To)
+          return true;
+        if (Seen.insert(Imported).second)
+          Worklist.push_back(Imported);
+      }
+    }
+    return false;
+  };
+  return Imports(A, B) || Imports(B, A);
+}
+
 ASTDeclReader::FindExistingResult ASTDeclReader::findExisting(NamedDecl *D) {
   DeclarationName Name = TypedefNameForLinkage ? TypedefNameForLinkage
                                                : D->getDeclName();
@@ -3650,10 +3677,16 @@ ASTDeclReader::FindExistingResult ASTDeclReader::findExisting(NamedDecl *D) {
     // numbered within different declarations of their context. The lambdas of
     // the function-contract-specifier-seq of a function are, when a
     // redeclaration omits the specifier and rebuilds it for its parameters:
-    // each declaration has a closure type of its own, numbered 0 in it.
+    // each declaration has a closure type of its own, numbered 0 in it. The
+    // same goes for two files of which one is built on the other (a chained
+    // PCH, a module that imports another): the one that comes later has the
+    // redeclaration, whose closure type is not the one of the declaration it
+    // redeclares, and the number is the same. Only files that are not built on
+    // one another (two modules that include the same header) have one entity
+    // that each of them declares.
     if (auto *Existing = getAnonymousDeclForMerging(
             Reader, D->getLexicalDeclContext(), AnonymousDeclNumber))
-      if (Reader.getOwningModuleFile(Existing) != Loc.F &&
+      if (!isBuiltOnOneAnother(Reader.getOwningModuleFile(Existing), Loc.F) &&
           C.isSameEntity(Existing, D))
         return FindExistingResult(Reader, D, Existing, AnonymousDeclNumber,
                                   TypedefNameForLinkage);

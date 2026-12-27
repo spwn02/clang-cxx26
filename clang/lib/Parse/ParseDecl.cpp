@@ -7574,10 +7574,12 @@ void Parser::InitCXXThisScopeForDeclaratorIfRelevant(
   // [expr.prim.this]: 'this' shall not appear within the declaration of a
   // static member function, but the name of a data member in an unevaluated
   // operand is not an implicit use of it (the one of a member function
-  // declared 'static' is known here; a static member function that is not
-  // declared 'static' is known once the declarator is complete).
+  // declared 'static' is known here, and so is the definition of one outside
+  // of its class: it does not repeat 'static', but the class has it).
   bool IsStaticMemberFunction =
-      D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_static;
+      D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_static ||
+      (D.getContext() == DeclaratorContext::File &&
+       Actions.declaratorNamesOnlyStaticMemberFunctions(D));
   ThisScope.emplace(Actions, dyn_cast<CXXRecordDecl>(Actions.CurContext), Q,
                     IsCXX11MemberFunction, IsStaticMemberFunction);
 }

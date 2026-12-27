@@ -47,6 +47,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -1211,6 +1212,11 @@ class FallthroughMapper : public DynamicRecursiveASTVisitor {
 public:
   FallthroughMapper(Sema &S) : FoundSwitchStatements(false), S(S) {
     ShouldWalkTypesOfTypeLocs = false;
+    // The control flow graph has the code of every candidate of a case
+    // condition that an or-pattern expands into (C++29, P2688), one copy of the
+    // handler for each, and the analysis marks the annotations that it finds
+    // in it as it goes: it has to know those of every copy.
+    ShouldVisitCaseConditionInstantiations = true;
   }
 
   bool foundSwitchStatements() const { return FoundSwitchStatements; }
@@ -1335,6 +1341,34 @@ public:
     return true;
   }
 
+    // The handler that an arm of a match is written with is not in the control
+    // flow graph when the arm was expanded (an or-pattern: C++29, P2688): the
+    // graph has the handler of each of the instantiations, a copy for each
+    // candidate. An annotation of the written one would be one that no block
+    // has.
+    bool TraverseMatchSelectExpr(MatchSelectExpr *E) override {
+      for (unsigned I = 0, N = E->getNumCases(); I != N; ++I) {
+        Stmt *Written = E->getCases()[I].Handler;
+        bool Expanded = false, Kept = false;
+        for (const MatchCaseInstantiation &Instantiation :
+             E->getCaseInstantiations()) {
+          if (Instantiation.CaseIndex != I)
+            continue;
+          Expanded = true;
+          Kept |= Instantiation.Handler == Written;
+        }
+        if (Written && Expanded && !Kept)
+          HandlersNotInControlFlow.insert(Written);
+      }
+      return DynamicRecursiveASTVisitor::TraverseMatchSelectExpr(E);
+    }
+
+    bool TraverseStmt(Stmt *S) override {
+      if (S && HandlersNotInControlFlow.contains(S))
+        return true;
+      return DynamicRecursiveASTVisitor::TraverseStmt(S);
+    }
+
     // We don't want to traverse local type declarations. We analyze their
     // methods separately.
     bool TraverseDecl(Decl *D) override { return true; }
@@ -1375,6 +1409,7 @@ public:
 
     bool FoundSwitchStatements;
     AttrStmts FallthroughStmts;
+    llvm::SmallPtrSet<const Stmt *, 4> HandlersNotInControlFlow;
     Sema &S;
     llvm::SmallPtrSet<const CFGBlock *, 16> ReachableBlocks;
 };
@@ -1476,8 +1511,13 @@ static void DiagnoseSwitchLabelsFallthrough(Sema &S, AnalysisDeclContext &AC,
     }
   }
 
+  // The copies of a handler that an expanded case condition makes for its
+  // candidates hold a statement each, written once: it is one misplaced
+  // annotation.
+  llvm::SmallDenseSet<SourceLocation::UIntTy, 4> Reported;
   for (const auto *F : FM.getFallthroughStmts())
-    S.Diag(F->getBeginLoc(), diag::err_fallthrough_attr_invalid_placement);
+    if (Reported.insert(F->getBeginLoc().getRawEncoding()).second)
+      S.Diag(F->getBeginLoc(), diag::err_fallthrough_attr_invalid_placement);
 }
 
 static bool isInLoop(const ASTContext &Ctx, const ParentMap &PM,
@@ -2737,17 +2777,31 @@ void sema::AnalysisBasedWarnings::clearOverrides() {
   PolicyOverrides.enableThreadSafetyAnalysis = false;
 }
 
+/// The copies that a case condition makes of its handler (C++29, P2688) queue
+/// the diagnostics that the original queued, at the same places: they are the
+/// same diagnostic (see Sema::CaseCodeDiagnostics).
 static void flushDiagnostics(Sema &S, const sema::FunctionScopeInfo *fscope) {
+  std::optional<Sema::CaseCodeDiagnosticsScope> Once;
+  if (fscope->HasCopiesOfCaseCode)
+    Once.emplace(S, Sema::CaseCodeDiagnosticsScope::Isolated);
   for (const auto &D : fscope->PossiblyUnreachableDiags)
     S.Diag(D.Loc, D.PD);
 }
 
 template <typename Iterator>
 static void emitPossiblyUnreachableDiags(Sema &S, AnalysisDeclContext &AC,
-                                         std::pair<Iterator, Iterator> PUDs) {
+                                         std::pair<Iterator, Iterator> PUDs,
+                                         bool HasDiagsOfCopies = false) {
 
   if (PUDs.first == PUDs.second)
     return;
+
+  // The copies that a case condition makes of its handler (C++29, P2688) queue
+  // the diagnostics that the original queued, at the same places: they are the
+  // same diagnostic (see Sema::CaseCodeDiagnostics).
+  std::optional<Sema::CaseCodeDiagnosticsScope> Once;
+  if (HasDiagsOfCopies)
+    Once.emplace(S, Sema::CaseCodeDiagnosticsScope::Isolated);
 
   for (auto I = PUDs.first; I != PUDs.second; ++I) {
     for (const Stmt *S : I->Stmts)
@@ -3056,6 +3110,12 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     sema::AnalysisBasedWarnings::Policy P, sema::FunctionScopeInfo *fscope,
     const Decl *D, QualType BlockType) {
 
+  // The analysis of each copy of a lambda that a case condition makes tells
+  // what it finds: the warnings are one for each copy (see
+  // CaseCodeDiagnosticsScope).
+  Sema::CaseCodeDiagnosticsScope EachCopyIsAnalyzed(
+      S, Sema::CaseCodeDiagnosticsScope::Analysis);
+
   // We avoid doing analysis-based warnings when there are errors for
   // two reasons:
   // (1) The CFGs often can't be constructed (if the body is invalid), so
@@ -3144,7 +3204,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
 
   // Emit delayed diagnostics.
   auto &PUDs = fscope->PossiblyUnreachableDiags;
-  emitPossiblyUnreachableDiags(S, AC, std::make_pair(PUDs.begin(), PUDs.end()));
+  emitPossiblyUnreachableDiags(S, AC, std::make_pair(PUDs.begin(), PUDs.end()),
+                               fscope->HasCopiesOfCaseCode);
 
   // Warning: check missing 'return'
   if (P.enableCheckFallThrough) {

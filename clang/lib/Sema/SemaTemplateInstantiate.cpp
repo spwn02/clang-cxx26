@@ -1489,8 +1489,34 @@ namespace {
     // (recursively) by another function parameter.
     bool maybeInstantiateFunctionParameterToScope(ParmVarDecl *OldParm);
 
+    /// The variable with static storage duration that stands for each of the
+    /// declarations of such variables that the copies of a handler share (see
+    /// TransformDefinition).
+    llvm::DenseMap<const VarDecl *, VarDecl *> SharedStaticLocals;
+
+    /// Whether the copies of a handler share the variable \p Var, which
+    /// declares a variable with static storage duration in the code that is
+    /// copied for each candidate of a case condition: there is one variable
+    /// however many copies of the statement are made.
+    bool sharesStaticLocal(const VarDecl *Var);
+
+    /// Whether the code that is transformed is a copy of the handler of a case
+    /// condition. The initializer of a variable is substituted by another
+    /// instantiator than the one of the statement that declares it, and that
+    /// one has not entered the copy: the state of Sema is what they share.
+    bool copiesCaseCode() const {
+      return CaseCopyDepth || SemaRef.CaseCodeDiags.Copying;
+    }
+
   public:
     typedef TreeTransform<TemplateInstantiator> inherited;
+
+    /// A call whose callee is a specialization of a function template whose
+    /// template arguments name a local type (the closure type of a lambda that
+    /// is an argument of the call) is transformed in the copy of a handler with
+    /// the arguments first: the type that the copy of the lambda has is the
+    /// template argument of the callee that the copy calls.
+    bool transformsArgumentsBeforeCallee(const CallExpr *E);
 
     /// Remember the pattern expression being instantiated: an operator or
     /// member-access rebuild that selects an expression macro uses it to
@@ -2008,6 +2034,7 @@ namespace {
                                         FunctionProtoTypeLoc TL,
                                         CXXRecordDecl *ThisContext,
                                         Qualifiers ThisTypeQuals,
+                                        bool ThisIsStaticDeclaration,
                                         Fn TransformExceptionSpec);
 
     ParmVarDecl *TransformFunctionTypeParam(ParmVarDecl *OldParm,
@@ -2074,11 +2101,24 @@ namespace {
       // Lambdas have already been processed inside their eval contexts.
       if (SemaRef.RebuildingImmediateInvocation)
         return E;
-      LocalInstantiationScope Scope(SemaRef, /*CombineWithOuterScope=*/true,
-                                    /*InstantiatingLambdaOrBlock=*/true);
-      llvm::SaveAndRestore RAII(EvaluateConstraints, EvaluateLambdaConstraint);
-
-      return inherited::TransformLambdaExpr(E);
+      ExprResult Result;
+      {
+        LocalInstantiationScope Scope(SemaRef, /*CombineWithOuterScope=*/true,
+                                      /*InstantiatingLambdaOrBlock=*/true);
+        llvm::SaveAndRestore RAII(EvaluateConstraints,
+                                  EvaluateLambdaConstraint);
+        Result = inherited::TransformLambdaExpr(E);
+      }
+      // The closure type of the copy that a handler's lambda-expression is
+      // transformed to outlives the scope of the lambda: the specialization of
+      // a function template that the lambda is an argument of is one for the
+      // type of the copy (see transformsArgumentsBeforeCallee).
+      if (copiesCaseCode() && !Result.isInvalid())
+        if (auto *Copy = dyn_cast_or_null<LambdaExpr>(Result.get());
+            Copy && Copy != E)
+          SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(
+              E->getLambdaClass(), Copy->getLambdaClass());
+      return Result;
     }
 
     ExprResult TransformBlockExpr(BlockExpr *E) {
@@ -2215,9 +2255,60 @@ bool TemplateInstantiator::AlreadyTransformed(QualType T) {
       T->containsUnexpandedParameterPack())
     return false;
 
+  // A type that is local to a function, or unnamed, may be the closure type of
+  // a lambda-expression that a copy of a handler makes again (a template
+  // argument of a specialization that the lambda is passed to): the type of the
+  // copy is another.
+  if (copiesCaseCode() && T->hasUnnamedOrLocalType())
+    return false;
+
   getSema().MarkDeclarationsReferencedInType(Loc, T);
   return true;
 }
+
+namespace {
+/// Whether the template argument \p Arg names a type that is local to a
+/// function or unnamed (the closure type of a lambda-expression is both).
+bool templateArgumentNamesLocalType(const TemplateArgument &Arg) {
+  switch (Arg.getKind()) {
+  case TemplateArgument::Type:
+    return Arg.getAsType()->hasUnnamedOrLocalType();
+  case TemplateArgument::Pack:
+    return llvm::any_of(Arg.pack_elements(), templateArgumentNamesLocalType);
+  default:
+    return false;
+  }
+}
+
+/// Whether \p FD is a specialization of a function template with a template
+/// argument that names a local type.
+bool specializationNamesLocalType(const FunctionDecl *FD) {
+  const TemplateArgumentList *Args = FD->getTemplateSpecializationArgs();
+  return Args && llvm::any_of(Args->asArray(), templateArgumentNamesLocalType);
+}
+
+/// Finds out whether the initializer of a variable with static storage
+/// duration is the same code in every copy of a handler: it names nothing that
+/// the copy declares (an automatic variable, the variable of a pattern), and
+/// no lambda-expression, whose closure type each copy has of its own.
+class StaticInitializerIsCopyIndependent : public DynamicRecursiveASTVisitor {
+public:
+  bool Independent = true;
+
+  bool VisitDeclRefExpr(DeclRefExpr *E) override {
+    ValueDecl *D = E->getDecl();
+    if (isa<BindingDecl>(D) || isa<ResultNameDecl>(D) ||
+        (isa<VarDecl>(D) && cast<VarDecl>(D)->hasLocalStorage() &&
+         !isa<ParmVarDecl>(D)))
+      Independent = false;
+    return Independent;
+  }
+  bool VisitLambdaExpr(LambdaExpr *) override {
+    Independent = false;
+    return false;
+  }
+};
+} // namespace
 
 Decl *TemplateInstantiator::TransformDecl(SourceLocation Loc, Decl *D) {
   if (!D)
@@ -2232,9 +2323,15 @@ Decl *TemplateInstantiator::TransformDecl(SourceLocation Loc, Decl *D) {
   // rather than retaining a specialization bound to the pattern declaration.
   if (auto *FD = dyn_cast<FunctionDecl>(D)) {
     const auto *Args = FD->getTemplateSpecializationArgs();
-    if (Args && llvm::any_of(Args->asArray(), [](const TemplateArgument &Arg) {
-          return Arg.isInstantiationDependent();
-        })) {
+    // The same holds in a copy of a handler for a specialization whose
+    // template arguments name a local type: the closure type of a lambda in the
+    // handler is a type of the copy (see transformsArgumentsBeforeCallee), and
+    // the specialization that the lambda is passed to is the one of that type.
+    if (Args && (llvm::any_of(Args->asArray(),
+                              [](const TemplateArgument &Arg) {
+                                return Arg.isInstantiationDependent();
+                              }) ||
+                 (copiesCaseCode() && specializationNamesLocalType(FD)))) {
       auto TransformArg = [&](auto &&Self,
                               const TemplateArgument &Arg) -> TemplateArgument {
         if (Arg.getKind() == TemplateArgument::Pack) {
@@ -2356,6 +2453,39 @@ bool TemplateInstantiator::maybeInstantiateFunctionParameterToScope(
   return false;
 }
 
+bool TemplateInstantiator::transformsArgumentsBeforeCallee(const CallExpr *E) {
+  if (!copiesCaseCode())
+    return false;
+  const Expr *Callee = E->getCallee()->IgnoreParenImpCasts();
+  const ValueDecl *D = nullptr;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Callee))
+    D = Ref->getDecl();
+  else if (const auto *Member = dyn_cast<MemberExpr>(Callee))
+    D = Member->getMemberDecl();
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+  return FD && specializationNamesLocalType(FD);
+}
+
+bool TemplateInstantiator::sharesStaticLocal(const VarDecl *Var) {
+  // Not a copy of a handler; not a declaration whose copies are different
+  // variables (the iterations of an expansion statement and the elements of a
+  // pack each have their own; the code of a generic lambda is instantiated per
+  // specialization of its call operator); not a variable whose initializer is
+  // not the same code in each copy.
+  if (!CaseCopyDepth || SemaRef.ArgPackSubstIndex ||
+      SemaRef.isSynthesizingExpansionStmt() ||
+      SemaRef.CurContext->isDependentContext() || !Var->isStaticLocal() ||
+      Var->isInvalidDecl() || isa<DecompositionDecl>(Var))
+    return false;
+  if (const Expr *Init = Var->getInit()) {
+    StaticInitializerIsCopyIndependent Check;
+    Check.TraverseStmt(const_cast<Expr *>(Init));
+    if (!Check.Independent)
+      return false;
+  }
+  return true;
+}
+
 Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   // A local class or enumeration of a function that does not depend on the
   // template arguments (the handler of a case condition that is expanded for
@@ -2371,11 +2501,28 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
       return D;
   }
 
+  // A variable with static storage duration that the handler of a case
+  // condition declares is one variable, however many copies of the handler
+  // the expansion makes ([stmt.dcl]: the handler is one statement): the
+  // copies do not declare a variable each. The first copy declares it, and
+  // the others name it.
+  auto *Var = dyn_cast<VarDecl>(D);
+  bool Shares = Var && sharesStaticLocal(Var);
+  if (Shares) {
+    auto Found = SharedStaticLocals.find(Var);
+    if (Found != SharedStaticLocals.end()) {
+      getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Found->second);
+      return Found->second;
+    }
+  }
+
   Decl *Inst = getSema().SubstDecl(D, getSema().CurContext, TemplateArgs);
   if (!Inst)
     return nullptr;
 
   getSema().CurrentInstantiationScope->InstantiatedLocal(D, Inst);
+  if (Shares)
+    SharedStaticLocals[Var] = cast<VarDecl>(Inst);
   return Inst;
 }
 
@@ -2946,6 +3093,7 @@ QualType TemplateInstantiator::TransformFunctionProtoType(TypeLocBuilder &TLB,
                                  FunctionProtoTypeLoc TL,
                                  CXXRecordDecl *ThisContext,
                                  Qualifiers ThisTypeQuals,
+                                 bool ThisIsStaticDeclaration,
                                  Fn TransformExceptionSpec) {
   // If this is a lambda or block, the transformation MUST be done in the
   // CurrentInstantiationScope since it introduces a mapping of
@@ -2960,7 +3108,8 @@ QualType TemplateInstantiator::TransformFunctionProtoType(TypeLocBuilder &TLB,
     Scope.emplace(SemaRef, /*CombineWithOuterScope=*/true);
 
   return inherited::TransformFunctionProtoType(
-      TLB, TL, ThisContext, ThisTypeQuals, TransformExceptionSpec);
+      TLB, TL, ThisContext, ThisTypeQuals, ThisIsStaticDeclaration,
+      TransformExceptionSpec);
 }
 
 ParmVarDecl *TemplateInstantiator::TransformFunctionTypeParam(
@@ -3484,7 +3633,8 @@ TypeSourceInfo *Sema::SubstFunctionDeclType(TypeSourceInfo *T,
                                 DeclarationName Entity,
                                 CXXRecordDecl *ThisContext,
                                 Qualifiers ThisTypeQuals,
-                                bool EvaluateConstraints) {
+                                bool EvaluateConstraints,
+                                bool ThisIsStaticDeclaration) {
   assert(!CodeSynthesisContexts.empty() &&
          "Cannot perform an instantiation without some context on the "
          "instantiation stack");
@@ -3510,7 +3660,7 @@ TypeSourceInfo *Sema::SubstFunctionDeclType(TypeSourceInfo *T,
     // FIXME: Set the exception specification to EST_Uninstantiated here,
     // instead of rebuilding the function type again later.
     Result = Instantiator.TransformFunctionProtoType(
-        TLB, Proto, ThisContext, ThisTypeQuals,
+        TLB, Proto, ThisContext, ThisTypeQuals, ThisIsStaticDeclaration,
         [](FunctionProtoType::ExceptionSpecInfo &ESI,
            bool &Changed) { return false; });
   } else {

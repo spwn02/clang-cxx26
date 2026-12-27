@@ -421,7 +421,13 @@ void CodeGenFunction::EmitStaticVarDecl(const VarDecl &D,
   // Store into LocalDeclMap before generating initializer to handle
   // circular references.
   llvm::Type *elemTy = ConvertTypeForMem(D.getType());
-  setAddrOfLocalVar(&D, Address(addr, elemTy, alignment));
+  // The handler of an expanded case condition is copied for each candidate, and
+  // the copies of a declaration of a variable with static storage duration
+  // share the variable (there is one for the declaration): the declaration is
+  // reached through more than one path of the function. Each of them has to
+  // initialize the variable, if it is the one that is reached first.
+  if (!LocalDeclMap.count(&D))
+    setAddrOfLocalVar(&D, Address(addr, elemTy, alignment));
 
   // We can't have a VLA here, but we can have a pointer to a VLA,
   // even though that doesn't really make any sense.

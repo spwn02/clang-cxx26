@@ -120,6 +120,103 @@ struct ExplicitDecl {
 #endif
 
 //===----------------------------------------------------------------------===//
+// 'this' in the members of a local class whose enclosing declaration has one
+// (a default member initializer, the noexcept-specifier or the trailing return
+// type of a member function): it is the one of the member of the local class,
+// never the one of the declaration around it. The late-parsed default arguments
+// and bodies of the members of the local class were entered with the scope of
+// 'this' of the enclosing declaration still in force, so that a static member
+// function (which has none) used the one of the class around it: code was
+// accepted that had no object to load 'this' from, and code generation
+// asserted. A default argument is no place for 'this' either way.
+//===----------------------------------------------------------------------===//
+struct StaticMembersNSDMI {
+  int x;
+  int d = [] {
+    struct L {
+      int y;
+      static int a() { return this->x; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static unsigned long b() { return sizeof(this); } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static void c() { auto p = this; (void)p; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static void e() { (void)[this] {}; } // expected-error {{'this' cannot be captured in this context}}
+      static void f() { (void)[=] { return this; }; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static int g(int a = sizeof(this)) { return a; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int h(int a = sizeof(this->y)) { return a; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int i(int a = this->y) { return a; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static int j(int a = this->y) { return a; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      // The non-static members have a 'this' of their own.
+      int k() { return this->y + int(sizeof(this)); }
+      int l() { auto p = this; return p->y; }
+      int m() { return [this] { return y; }(); }
+    };
+    return 0;
+  }();
+};
+
+struct StaticMembersHosts {
+  int x;
+  void f() noexcept(noexcept([] {
+    struct L {
+      static int a() { return this->x; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static unsigned long b() { return sizeof(this); } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int c() { return sizeof(this); }
+    };
+    return 0;
+  }()));
+  auto g() -> decltype([] {
+    struct L {
+      static int a() { return this->x; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static unsigned long b() { return sizeof(this); } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int c() { return sizeof(this); }
+    };
+    return 0;
+  }());
+  static auto h() -> decltype([] {
+    struct L {
+      static int a() { return this->x; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static unsigned long b() { return sizeof(this); } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int c() { return sizeof(this); }
+    };
+    return 0;
+  }());
+  static void i() noexcept(noexcept([] {
+    struct L {
+      static int a() { return this->x; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static unsigned long b() { return sizeof(this); } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int c() { return sizeof(this); }
+    };
+    return 0;
+  }()));
+};
+
+#if __cplusplus >= 202302L
+// The default argument of a member function with an implicit object parameter,
+// in the declaration of an explicit object member function: the wording was
+// that of an explicit object function ('this' in a function with an explicit
+// object parameter), which the member of the local class is not.
+struct ExplicitHosts {
+  int x;
+  template <class Self>
+  auto h(this Self &&, int a = [] {
+    struct L {
+      int y;
+      int c(int z = sizeof(this->y)) { return z; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      static int d(int z = sizeof(this)) { return z; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+      int e() { return y; }
+    };
+    return 0;
+  }()) { return a; }
+  void f(this ExplicitHosts &, int = [] {
+    struct L {
+      int y;
+      int c(int z = sizeof(this->y)) { return z; } // expected-error {{invalid use of 'this' outside of a non-static member function}}
+    };
+    return 0;
+  }());
+};
+#endif
+
+//===----------------------------------------------------------------------===//
 // A local class of a lambda in a member function that has a 'this': the
 // members of the local class are its own as well.
 //===----------------------------------------------------------------------===//

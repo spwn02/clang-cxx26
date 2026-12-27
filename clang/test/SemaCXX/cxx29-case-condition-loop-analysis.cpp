@@ -78,11 +78,11 @@ void expanded_pattern_first(P t) {
 }
 
 // A for statement in the handler of an expanded statement is written once and
-// is expanded for every candidate: it is reported once for each, like the same
-// statement in a handler written for every candidate by hand.
+// is expanded for every candidate: it is reported once, for the place that it
+// is written at (see cxx29-case-condition-handler-duplicate-diagnostics.cpp).
 int handler_twin(P p) {
   if (case [0, int v] or [int v, 0] or [3, int v] = p) {
-    for (int i = 0; i < 10;) { // expected-warning 3 {{variable 'i' used in loop condition not modified in loop body}}
+    for (int i = 0; i < 10;) { // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
       int j = 0;
       j++;
     }
@@ -92,8 +92,8 @@ int handler_twin(P p) {
 }
 int handler_lambda(P p) {
   if (case [0, int v] or [int v, 0] or [3, int v] = p) {
-    auto l = [&] { // expected-note 3 {{while substituting into a lambda expression here}}
-      for (int i = 0; i < 10;) { // expected-warning 3 {{variable 'i' used in loop condition not modified in loop body}}
+    auto l = [&] { // expected-note {{while substituting into a lambda expression here}}
+      for (int i = 0; i < 10;) { // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
         int j = 0;
         j++;
       }

@@ -49,8 +49,23 @@ class ODRHash {
 
   llvm::FoldingSetNodeID ID;
 
+  // Whether a statement that holds a lambda-expression has the body of it in
+  // its hash (the code and what the captures are initialized with), not its
+  // signature only. Not what an ODR check of a declaration that may be
+  // deserialized can do (the body is read lazily from the call operator).
+  bool HashLambdaBodies = false;
+
 public:
   ODRHash() {}
+
+  /// Hash the body of the lambda-expressions of the statements that are added,
+  /// by what the code is made of (no pointer is used): two lambda-expressions
+  /// that are the same code have the same hash, in any translation unit. This
+  /// is how the name of a function is made from an expression that holds
+  /// lambda-expressions (see CXXNameMangler::mangleExpression), which is
+  /// calculated once the declaration is complete.
+  void setHashLambdaBodies(bool Value = true) { HashLambdaBodies = Value; }
+  bool hashesLambdaBodies() const { return HashLambdaBodies; }
 
   // Use this for ODR checking classes between modules.  This method compares
   // more information than the AddDecl class.

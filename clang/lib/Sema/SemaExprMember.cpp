@@ -1188,8 +1188,21 @@ Sema::BuildMemberReferenceExpr(Expr *BaseExpr, QualType BaseExprType,
 
   // Handle the implicit-member-access case.
   if (!BaseExpr) {
+    // [expr.prim.id.general]: the name of a non-static data member in an
+    // unevaluated operand is not a class member access where there is no
+    // 'this' to make one with, as in the declaration of a static member
+    // function (see ClassifyImplicitMemberAccess, which does it for a name that
+    // is found where it is parsed; this one was dependent there: a member of a
+    // base that is a template parameter, named by a using-declaration).
+    ExpressionEvaluationContext EvalContext = ExprEvalContexts.back().Context;
+    bool IsFieldInStaticDeclaration =
+        CXXThisInStaticDeclaration && getLangOpts().CPlusPlus11 &&
+        isa<FieldDecl, IndirectFieldDecl>(MemberDecl->getUnderlyingDecl()) &&
+        (EvalContext == ExpressionEvaluationContext::Unevaluated ||
+         EvalContext == ExpressionEvaluationContext::UnevaluatedList);
+
     // If this is not an instance member, convert to a non-member access.
-    if (!MemberDecl->isCXXInstanceMember()) {
+    if (!MemberDecl->isCXXInstanceMember() || IsFieldInStaticDeclaration) {
       // We might have a variable template specialization (or maybe one day a
       // member concept-id).
       if (TemplateArgs || TemplateKWLoc.isValid())

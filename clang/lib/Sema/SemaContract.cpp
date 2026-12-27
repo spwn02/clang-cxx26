@@ -303,8 +303,11 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
   auto *New = ResultNameDecl::Create(Context, CurContext, IDLoc, II, RetType,
                                      nullptr, HasInventedPlaceholderTypes, FunctionScopeDepth);
 
+  // The result name of a void function was given another type to have a node
+  // (above): it is invalid (it is diagnosed), so that what uses it is not
+  // diagnosed again for a type that it does not have.
   if (IsInvalid)
-    New->isInvalidDecl();
+    New->setInvalidDecl();
 
   // [basic.scope.contract]: only F's parameter scope and, for a lambda
   // declarator, its nearest lambda scope participate in this conflict.
@@ -369,6 +372,27 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
 
 using ContractScopeRecord = Sema::ContractScopeRecord;
 
+/// Whether the specifier of \p FD is one that was written on a declaration of
+/// \p FD. The member of a class template is instantiated with the specifier of
+/// the member of the template, shared with it until the specifier is
+/// substituted at the first use; when that member is explicitly specialized,
+/// the implicit instantiation is still the first declaration of the chain, and
+/// is marked as an explicit specialization, with the specifier of the template
+/// that has no effect on the specialization ([temp.expl.spec]p12). The
+/// declaration context of that specifier cannot tell them apart: the
+/// instantiation takes the specifier over (setContracts), so it is the one of
+/// the instantiation that was made last.
+static bool hasWrittenContracts(const FunctionDecl *FD) {
+  ContractSpecifierDecl *CSD = FD->getContracts();
+  if (!CSD)
+    return false;
+  if (const FunctionDecl *Pattern = FD->getInstantiatedFromMemberFunction())
+    for (const FunctionDecl *Redecl : Pattern->redecls())
+      if (Redecl->getContracts() == CSD)
+        return false;
+  return true;
+}
+
 bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
                                            FunctionDecl *NewDecl) {
   // If the new declaration doesn't contain any contracts, that's fine, they can
@@ -388,18 +412,29 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
       return false;
 
     // Find the first explicit specialization declaration that has spelled
-    // contracts (i.e., contracts whose DeclContext matches the declaration).
-    // Skip the implicit instantiation which won't have contracts.
-    for (auto *Redecl : OldDecl->redecls()) {
-      if (Redecl->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
-          Redecl->hasContracts() &&
-          Redecl->getContracts()->getDeclContext() == Redecl) {
-        OrigDecl = Redecl;
-        break;
-      }
+    // contracts. Skip the implicit instantiation, which has the contracts of
+    // the template. The first declaration of an explicit specialization is the
+    // first one that is written: the declaration that the specialization
+    // replaces (the implicit instantiation, found by deduction or made with the
+    // class that the member is of) is first in the chain, and has none. A
+    // declaration that omits the specifier makes the specialization a function
+    // without one ([dcl.contract.func]p3: the first declaration of a function
+    // has the specifier that a later one has, or none).
+    FunctionDecl *FirstWritten = nullptr;
+    for (FunctionDecl *P = OldDecl->getMostRecentDecl(); P;
+         P = P->getPreviousDecl()) {
+      if (P == NewDecl)
+        continue;
+      if (P->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
+          hasWrittenContracts(P))
+        OrigDecl = P;
+      if (!P->isFirstDecl())
+        FirstWritten = P;
     }
-    // If we couldn't find an explicit specialization with spelled contracts,
-    // NewDecl is the first one - nothing to compare.
+    if (!OrigDecl)
+      OrigDecl = FirstWritten;
+    // If there is no explicit specialization declaration before, NewDecl is the
+    // first one - nothing to compare.
     if (!OrigDecl)
       return false;
   } else {
@@ -815,7 +850,7 @@ void Sema::ActOnContractsOnFinishFunctionDecl(FunctionDecl *D,
     ContractSource = nullptr;
     for (FunctionDecl *P = FD->getPreviousDecl(); P; P = P->getPreviousDecl())
       if (P->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
-          P->hasContracts())
+          hasWrittenContracts(P))
         ContractSource = P;
   }
 
@@ -901,10 +936,18 @@ struct RebuildFunctionContracts
   /// pattern variable whose type is a placeholder was parsed with the result
   /// that was not known). The caller holds the local instantiation scope that
   /// names the entities that the declarations of the predicate refer to.
+  ///
+  /// A static_assert of a lambda that was not checked when it was parsed (the
+  /// lambda copies a result that had no type yet, so it was not complete) is
+  /// checked now, and not kept as it is.
   Decl *TransformDefinition(SourceLocation Loc, Decl *D) {
     auto *Var = dyn_cast<VarDecl>(D);
-    if (!Var || isa<ParmVarDecl, DecompositionDecl, ImplicitParamDecl>(Var) ||
-        !Var->isLocalVarDecl() || !getSema().CurrentInstantiationScope)
+    bool IsStaticAssert = isa<StaticAssertDecl>(D);
+    if (!IsStaticAssert &&
+        (!Var || isa<ParmVarDecl, DecompositionDecl, ImplicitParamDecl>(Var) ||
+         !Var->isLocalVarDecl()))
+      return Inherited::TransformDefinition(Loc, D);
+    if (!getSema().CurrentInstantiationScope)
       return Inherited::TransformDefinition(Loc, D);
     if (Decl *Known = getDerived().TransformDecl(Loc, D); Known != D)
       return Known;
@@ -989,8 +1032,9 @@ Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
       NewContracts, Def, First->getContracts()->getLocation(), IsInvalid);
   Def->setContracts(CSD);
 
-  if (CSD->isInvalidDecl())
-    Def->isInvalidDecl();
+  // (A specifier that does not rebuild is diagnosed where the specifier is
+  // written: the definition is not invalid for it, as it is not for a
+  // specifier that is written on it with errors.)
   return CSD;
 }
 
@@ -1062,9 +1106,9 @@ DeclResult Sema::RebuildContractsWithPlaceholderReturnType(FunctionDecl *FD) {
       NewContracts, FD, FD->getContracts()->getLocation(), IsInvalid);
 
   FD->setContracts(NewCSD);
-  if (NewCSD->isInvalidDecl())
-    FD->isInvalidDecl();
-
+  // Whether the function is invalid when the contracts that are built again
+  // are is up to the caller (ActOnContractsOnFinishFunctionBody): it knows
+  // whether they had the errors that are diagnosed already.
   return NewCSD;
 }
 
@@ -1810,8 +1854,17 @@ ContractScopeRecord Sema::PopContractScope() {
 
 const ContractScopeRecord *Sema::getContractScopeForContext(const DeclContext *DC) const {
   auto Pos = ContractScopeIndexMap.find(DC);
-  if (Pos == ContractScopeIndexMap.end())
+  if (Pos == ContractScopeIndexMap.end()) {
+    // The contract of a function that is declared in an export declaration or a
+    // linkage specification is pushed in that context, and what is declared in
+    // the predicate (a lambda) is in the context around it: they are
+    // transparent, what is declared in one is declared in the context around.
+    for (const ContractScopeRecord &Record : llvm::reverse(ContractScopeStack))
+      if (Record.ContextAtPush->isTransparentContext() &&
+          Record.ContextAtPush->getNonTransparentContext()->Equals(DC))
+        return &Record;
     return nullptr;
+  }
   unsigned Idx = Pos->second;
   assert(Idx < ContractScopeStack.size());
   return &ContractScopeStack[Idx];

@@ -157,12 +157,14 @@ static inline UnsignedOrNone getStackIndexOfNearestEnclosingCaptureReadyLambda(
 
     // The lambda is the outermost function scope when it is in the hidden
     // function context of a match, which has no function scope of its own (a
-    // do-expression pushes one): the context that it is in is not a
-    // dependent one, and the lambda is capture-ready.
+    // do-expression pushes one), or in the function contract specifier of a
+    // declarator, which is parsed before the function is made: the context
+    // that it is in is not a dependent one, and the lambda is capture-ready.
     if (!CurScopeIndex) {
-      assert(isDoExprBodyContext(EnclosingDC) &&
+      assert((isDoExprBodyContext(EnclosingDC) || EnclosingDC->isFileContext() ||
+              EnclosingDC->isRecord()) &&
              "a lambda with no enclosing function scope is in a hidden "
-             "context");
+             "context or in the contract of a declarator");
       return EnclosingDC->isDependentContext() ? NoLambdaIsCaptureReady
                                                : UnsignedOrNone(CurScopeIndex);
     }
@@ -1173,14 +1175,23 @@ void Sema::CompleteLambdaCallOperator(
 }
 
 /// Whether a pack that the pattern of a match arm or of a case condition
-/// declares is in scope at \p S, in the function that it is in. In a function
-/// that is not a template that is the only way a pack is in scope (a
-/// declaration of a pack outside of a template is an error).
+/// declares is in scope at \p S, in the function that it is in, or a variable
+/// of a type that is not known yet. In a function that is not a template that
+/// is the only way a pack is in scope (a declaration of a pack outside of a
+/// template is an error), and the only variable of a dependent type: the name
+/// that the alternatives of an or-pattern declare with a placeholder (`auto v`)
+/// has the type that the alternative selected deduces, which is known when the
+/// code is expanded for that alternative. A lambda that copies the variable has
+/// a member of a type that cannot be laid out before then.
 static bool isInScopeOfUnexpandedPattern(Scope *S) {
   for (; S; S = S->getParent()) {
     for (Decl *D : S->decls())
       if (auto *Value = dyn_cast<ValueDecl>(D);
-          Value && isa<VarDecl, BindingDecl>(Value) && Value->isParameterPack())
+          Value && isa<VarDecl, BindingDecl>(Value) &&
+          (Value->isParameterPack() ||
+           (!Value->getType().isNull() &&
+            Value->getType()->isDependentType() &&
+            !Value->getDeclContext()->isDependentContext())))
         return true;
     if (S->isFunctionScope())
       break;
@@ -1188,20 +1199,38 @@ static bool isInScopeOfUnexpandedPattern(Scope *S) {
   return false;
 }
 
-/// Whether the result name of a postcondition whose type is not deduced yet (a
-/// function with a deduced return type that is not a template) is in scope at
-/// \p S.
-static bool isInScopeOfPlaceholderResultName(Scope *S) {
+/// The result name of a postcondition whose type is not deduced yet (a function
+/// with a deduced return type that is not a template) that is in scope at \p S.
+static ResultNameDecl *findPlaceholderResultName(Scope *S) {
   for (; S; S = S->getParent()) {
     for (Decl *D : S->decls())
       if (auto *RND = dyn_cast<ResultNameDecl>(D);
           RND && RND->hasInventedPlaceholderType())
-        return true;
+        return RND;
     // The result name is declared in the scope of its contract.
     if (S->isContractAssertScope())
       break;
   }
-  return false;
+  return nullptr;
+}
+
+/// Whether the lambda that \p Intro introduces copies the result name \p RND,
+/// whose type is not known yet: the closure type of such a lambda has a member
+/// of that type, and cannot be laid out (a call of it asks for that) before
+/// the type is. A lambda that refers to the result, names it in an unevaluated
+/// operand, or captures it by reference, has no member of that type.
+static bool mayCopyPlaceholderResultName(const LambdaIntroducer &Intro,
+                                         const ResultNameDecl *RND) {
+  if (Intro.Default == LCD_ByCopy)
+    return true;
+  return llvm::any_of(Intro.Captures, [&](const auto &C) {
+    if (C.Kind != LCK_ByCopy)
+      return false;
+    // An init-capture is a member whose type is the one of its initializer.
+    if (C.Init.isUsable() && C.Init.get()->isTypeDependent())
+      return true;
+    return C.Id == RND->getIdentifier();
+  });
 }
 
 void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
@@ -1262,13 +1291,15 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
     LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   // A lambda in the postcondition of a function whose return type is deduced
-  // from its body names the result, which has no type yet: its closure type
-  // does when the function is defined, where the contract is built again (a
-  // capture of the result could not be laid out).
+  // from its body that copies the result, which has no type yet, is not laid
+  // out until the function is defined, where the contract is built again. A
+  // lambda that does not copy it is what it is: its body is checked as it is
+  // written (a static_assert in it is evaluated), whatever the result is.
   if (LambdaDependencyKind == CXXRecordDecl::LDK_Unknown &&
-      !CurContext->isDependentContext() &&
-      isInScopeOfPlaceholderResultName(CurScope))
-    LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
+      !CurContext->isDependentContext())
+    if (ResultNameDecl *RND = findPlaceholderResultName(CurScope);
+        RND && mayCopyPlaceholderResultName(Intro, RND))
+      LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *Class = createLambdaClosureType(
       Intro.Range, /*Info=*/nullptr, LambdaDependencyKind, Intro.Default);

@@ -375,6 +375,14 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
   // Start the delayed C++ method declaration
   Actions.ActOnStartDelayedCXXMethodDeclaration(getCurScope(), LM.Method);
 
+  // The default arguments are parsed once the class is complete, with no
+  // 'this' ([dcl.fct.default]): the one of the declaration that a local class
+  // is defined in (a default member initializer, a noexcept-specifier, a
+  // trailing return type) is not the one of its members. The exception
+  // specification and the explicit object parameter enter their own scope.
+  Sema::CXXThisScopeRAII NoEnclosingThis(
+      Actions, Sema::CXXThisScopeRAII::MemberOfEnclosedClass{});
+
   // Introduce the parameters into scope and parse their default
   // arguments.
   InFunctionTemplateScope.Scopes.Enter(Scope::FunctionPrototypeScope |
@@ -633,6 +641,15 @@ void Parser::ParseLexedMethodDef(LexedMethod &LM) {
   ParseScope FnScope(this, Scope::FnScope | Scope::DeclScope |
                                Scope::CompoundStmtScope);
   Sema::FPFeaturesStateRAII SaveFPFeatures(Actions);
+
+  // The body of a member function is parsed once the class is complete: a
+  // static member function has no 'this' there, and the one of the declaration
+  // that a local class is defined in (a default member initializer, a
+  // noexcept-specifier, a trailing return type) is not the one of its members
+  // ([expr.prim.this]); a member function that has one gets it from its own
+  // declaration (Sema::getCurrentThisType).
+  Sema::CXXThisScopeRAII NoEnclosingThis(
+      Actions, Sema::CXXThisScopeRAII::MemberOfEnclosedClass{});
 
   Actions.ActOnStartOfFunctionDef(getCurScope(), LM.D);
 

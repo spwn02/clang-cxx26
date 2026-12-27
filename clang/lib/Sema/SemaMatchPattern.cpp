@@ -22,6 +22,7 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Initialization.h"
+#include "clang/Sema/Scope.h"
 #include "clang/Sema/SemaInternal.h"
 #include "clang/Sema/SemaObjC.h"
 #include "clang/Sema/TemplateDeduction.h"
@@ -1405,6 +1406,18 @@ bool Sema::isMatchSubjectProductType(QualType Type) const {
       Type.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+bool Sema::isMatchLeftForInstantiation(
+    Expr *Subject, ArrayRef<MatchPattern *> Patterns) const {
+  Scope *S = getCurScope();
+  if (!S || !S->getTemplateParamParent())
+    return false;
+  return Subject->isInstantiationDependent() ||
+         llvm::any_of(Patterns, [](const MatchPattern *Pattern) {
+           return static_cast<bool>(Pattern->getDependence() &
+                                    ExprDependence::Instantiation);
+         });
+}
+
 ExprResult Sema::ActOnMatchSubjects(ArrayRef<Expr *> Subjects,
                                     SourceLocation MatchLoc,
                                     VarDecl *&HoldingVar, bool ForceProduct,
@@ -1685,6 +1698,11 @@ ExprResult Sema::ActOnMatchSelectExpr(
         /*IsFullyCovered=*/false, OrigResultType, RetTy, Preamble, SourceCases,
         {}, Braces);
     if (CurContext->isDependentContext())
+      return E;
+    SmallVector<MatchPattern *, 8> Patterns;
+    for (const MatchCase &Case : SourceCases)
+      Patterns.push_back(Case.Pattern);
+    if (isMatchLeftForInstantiation(Subject, Patterns))
       return E;
     return ExpandDeferredMatchSelectExpr(E);
   }
@@ -3154,6 +3172,15 @@ checkBracedAlternativePattern(Sema &S, Expr *Subject,
 bool Sema::CheckCompleteMatchPatternImpl(
     Expr *Subject, MatchPattern *Pattern, MatchPatternState &State,
     MatchProjectionCache *ProjectionCache) {
+  // A subject that names a pack for an expansion outside the match (see
+  // ActOnMatchSubject) is not known before that expansion makes the subject of
+  // the match that it holds, even when its type is (`match (Ns)` over a pack
+  // of `int` parameters has the type `int`): the pattern is checked then, as
+  // it is for a subject of a dependent type, and the pack cannot be probed
+  // with an opaque value of its type.
+  if (Subject && !Subject->isTypeDependent() &&
+      Subject->containsUnexpandedParameterPack())
+    return CheckCompleteMatchPattern(nullptr, Pattern, State);
   bool PatternIsInstantiationDependent = static_cast<bool>(
       Pattern->getDependence() & ExprDependence::Instantiation);
   if (Subject && PatternIsInstantiationDependent &&

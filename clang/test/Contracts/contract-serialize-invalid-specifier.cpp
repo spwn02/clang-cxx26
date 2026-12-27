@@ -32,7 +32,7 @@ int f(int x) { return x; }
 
 // The same, in a class, and in a template.
 struct S {
-  int m(int x) pre x > 1; // expected-error 2 {{expected '(' after 'pre'}} expected-error {{expected ';' at end of declaration list}}
+  int m(int x) pre x > 1; // expected-error {{expected '(' after 'pre'}} expected-error {{expected ';' at end of declaration list}}
 };
 int S::m(int x) { return x; }
 

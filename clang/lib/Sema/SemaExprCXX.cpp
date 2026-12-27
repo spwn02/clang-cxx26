@@ -1403,6 +1403,15 @@ Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S, ExplicitObjectDeclaration)
   S.CXXThisInStaticDeclaration = false;
 }
 
+Sema::CXXThisScopeRAII::CXXThisScopeRAII(Sema &S, MemberOfEnclosedClass)
+    : S(S), OldCXXThisTypeOverride(S.CXXThisTypeOverride),
+      OldInExplicitObjectDeclaration(S.CXXThisInExplicitObjectDeclaration),
+      OldInStaticDeclaration(S.CXXThisInStaticDeclaration), Enabled(true) {
+  S.CXXThisTypeOverride = QualType();
+  S.CXXThisInExplicitObjectDeclaration = false;
+  S.CXXThisInStaticDeclaration = false;
+}
+
 Sema::CXXThisScopeRAII::~CXXThisScopeRAII() {
   if (Enabled) {
     S.CXXThisTypeOverride = OldCXXThisTypeOverride;
@@ -7976,22 +7985,27 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
     //     (void) +x + a;
     //   };
     // }
-#if 1
+    // A contract assertion of the lambda itself uses what the lambda captures
+    // already (the capture is not unused). What it does not capture it is
+    // captured as everything else is, and diagnosed when the lambda is
+    // complete if the contract assertions are all that use it.
     if (auto *DRE = dyn_cast<DeclRefExpr>(VarExpr))
-      if (DRE->isInContractContext()) {
-        // A contract does not capture, but it uses what the lambda captures
-        // already (the capture is not unused).
-        if (CurrentLSI->isCaptured(Var))
-          CurrentLSI->getCapture(Var).markUsed(/*IsODRUse=*/true);
+      if (DRE->isInContractContext() && CurrentLSI->isCaptured(Var)) {
+        CurrentLSI->getCapture(Var).markUsed(/*IsODRUse=*/true);
         return;
       }
-#endif
 
-    VarDecl *UnderlyingVar = Var->getPotentiallyDecomposedVarDecl();
-    if (!UnderlyingVar)
+    // The result name of a postcondition is not a variable of a declaration
+    // ([dcl.contract.res]): it is never usable in a constant expression, and it
+    // is captured as a variable that is not.
+    const bool IsResultName = isa<ResultNameDecl>(Var);
+    VarDecl *UnderlyingVar =
+        IsResultName ? nullptr : Var->getPotentiallyDecomposedVarDecl();
+    if (!UnderlyingVar && !IsResultName)
       return;
 
-    if (CurrentLSI->isVariableExprMarkedAsNonODRUsed(VarExpr) &&
+    if (UnderlyingVar &&
+        CurrentLSI->isVariableExprMarkedAsNonODRUsed(VarExpr) &&
         (!IsFullExprInstantiationDependent ||
          CurrentLSI->isVariableExprMarkedAsDiscarded(VarExpr))) {
       // Preserve Clang's existing implicit-capture behavior for lambdas with
@@ -8019,6 +8033,7 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
                 S.FunctionScopes, Var, S))
       S.MarkCaptureUsedInEnclosingContext(Var, VarExpr->getExprLoc(), *Index);
     const bool IsVarNeverAConstantExpression =
+        IsResultName ||
         VariableCanNeverBeAConstantExpression(UnderlyingVar, S.Context);
     if (!IsFullExprInstantiationDependent || IsVarNeverAConstantExpression) {
       // This full expression is not instantiation dependent or the variable

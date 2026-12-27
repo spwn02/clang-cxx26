@@ -913,6 +913,13 @@ Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
     if (B.Nested)
       BD->setImplicit();
 
+    // A pack declared within a lambda must be expanded within it: a use that
+    // is not is diagnosed where it is, not where the lambda is (the lambda is
+    // taken to carry a pack of its enclosing context to an expansion there).
+    if (B.EllipsisLoc.isValid() && VarName)
+      if (auto *CSI = getEnclosingLambdaOrBlock())
+        CSI->LocalPacks.push_back(BD);
+
     if (B.Attrs)
       ProcessDeclAttributeList(S, BD, *B.Attrs);
 
@@ -20481,6 +20488,12 @@ public:
         << E->isImplicit();
     return false;
   }
+
+  // A class that is defined in the declaration (a local class of a
+  // lambda-expression) has members of its own: the 'this' of a member
+  // function or of a default member initializer of it is not the one of the
+  // function that is declared, and is not diagnosed here.
+  bool TraverseCXXRecordDecl(CXXRecordDecl *) override { return true; }
 };
 }
 
@@ -20519,6 +20532,43 @@ bool Sema::checkThisInStaticMemberFunctionType(CXXMethodDecl *Method) {
       return true;
 
   return checkThisInStaticMemberFunctionAttributes(Method);
+}
+
+bool Sema::declaratorNamesOnlyStaticMemberFunctions(const Declarator &D) {
+  const auto *RD = dyn_cast<CXXRecordDecl>(CurContext);
+  if (!RD || !D.getCXXScopeSpec().isValid())
+    return false;
+
+  // Only the names that are not declared on demand: the lookup of a special
+  // member function would declare the implicit ones, and none is static.
+  const UnqualifiedId &Id = D.getName();
+  DeclarationName Name;
+  switch (Id.getKind()) {
+  case UnqualifiedIdKind::IK_Identifier:
+    Name = Id.Identifier;
+    break;
+  case UnqualifiedIdKind::IK_OperatorFunctionId:
+    if (Id.OperatorFunctionId.Operator == OO_Equal)
+      return false;
+    Name = Context.DeclarationNames.getCXXOperatorName(
+        Id.OperatorFunctionId.Operator);
+    break;
+  default:
+    return false;
+  }
+
+  // An overload set of static and non-static member functions is not known to
+  // be either until the definition is matched with one of them.
+  DeclContext::lookup_result Found = RD->lookup(Name);
+  if (Found.empty())
+    return false;
+  for (const NamedDecl *ND : Found) {
+    const FunctionDecl *FD = ND->getAsFunction();
+    const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+    if (!MD || !MD->isStatic())
+      return false;
+  }
+  return true;
 }
 
 bool Sema::checkThisInStaticMemberFunctionExceptionSpec(CXXMethodDecl *Method) {

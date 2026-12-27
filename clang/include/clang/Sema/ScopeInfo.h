@@ -281,6 +281,14 @@ public:
   /// prior to being emitted.
   SmallVector<PossiblyUnreachableDiag, 4> PossiblyUnreachableDiags;
 
+  /// Whether the code of a case condition was copied for each of its
+  /// candidates in this function (C++29, P2688, see
+  /// Sema::CaseCodeDiagnostics): what the function tells at its end (the queue
+  /// above, the jumps that its statements make) may hold the same diagnostic
+  /// for the original and for each of the copies, and the reader is told it
+  /// once.
+  bool HasCopiesOfCaseCode = false;
+
   /// A list of parameters which have the nonnull attribute and are
   /// modified in the function.
   llvm::SmallPtrSet<const ParmVarDecl *, 8> ModifiedNonNullParams;

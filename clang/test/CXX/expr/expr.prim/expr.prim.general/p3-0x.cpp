@@ -119,10 +119,10 @@ namespace Static {
     static int i() noexcept(noexcept(m + 2));
   };
 
-  // FIXME: The definition of a static member function that is not declared
-  // 'static' is known to be one once its declarator is complete, after the
-  // trailing return type was parsed with the scope of 'this'.
-  auto X1::h() -> decltype(m) { return 0; } // expected-error{{'this' cannot be implicitly used in a static member function declaration}}
+  // The definition of a static member function outside of its class does not
+  // repeat 'static': the name it declares is of a function that is one, and
+  // its function type is that of the declaration in the class.
+  auto X1::h() -> decltype(m) { return 0; }
 
   template<typename T>
   struct X2 {

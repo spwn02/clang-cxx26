@@ -1736,7 +1736,17 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
     assert(D.Contracts || PP.isCodeCompletionReached());
   }
   assert(Actions.CurContext->isFunctionOrMethod());
-  cast<FunctionDecl>(Actions.CurContext)->setContracts(D.Contracts);
+  auto *CallOperator = cast<FunctionDecl>(Actions.CurContext);
+  CallOperator->setContracts(D.Contracts);
+  // What a function declaration is checked for when it is declared (a
+  // postcondition that names a parameter that is not const) a lambda is
+  // checked for here, as its parameters are known and no declaration of it
+  // follows. The call operator of a generic lambda is checked for each of its
+  // specializations, where the types of the parameters are.
+  if (D.Contracts && !D.Contracts->isInvalidDecl() &&
+      !Actions.getCurGenericLambda())
+    Actions.CheckFunctionContracts(CallOperator, /*IsDefinition=*/true,
+                                   /*IsInstantiation=*/false);
   D.Contracts = nullptr;
 
   // Parse compound-statement.
@@ -4564,6 +4574,10 @@ ExprResult Parser::BuildCaseForRangeCondition(const ForRangeInfo &FRI) {
 ExprResult Parser::ParseMatchSelection(bool IsStatement,
                                        bool MissingSubjectParens) {
   SourceLocation MatchLoc = ConsumeToken();
+  // The arms of a match are copied for each alternative of their patterns:
+  // what the copies diagnose, the parse has diagnosed.
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      Actions, Sema::CaseCodeDiagnosticsScope::Record);
   ParseScope MatchScope(this, Scope::DeclScope);
   // The variables of the match belong to it, not to the namespace or the class
   // it is written in.
@@ -5097,7 +5111,8 @@ ExprResult Parser::ParseMatchTestExpression() {
     cast<MatchTestExpr>(Result.get())->setRParenLoc(Parens.getCloseLocation());
   if (Result.isInvalid() || !NeedsCaseInstantiation ||
       Actions.CurContext->isDependentContext() ||
-      Subject.get()->isTypeDependent())
+      Subject.get()->isTypeDependent() ||
+      Actions.isMatchLeftForInstantiation(Subject.get(), {Pattern.get()}))
     return Result;
   // Part of a handler that an enclosing expansion transforms: the expansion
   // of the enclosing statement expands this test (see
@@ -5198,7 +5213,11 @@ bool Parser::ParseMatchBody(Expr *Subject, TypeLoc OrigResultType,
     }
     Result.push_back(Case);
   }
-  T.consumeClose();
+  // A body that is not closed is not a complete match: the arms that were read
+  // are not all of them, and the match is not checked for them (it would be
+  // reported not exhaustive, besides the missing '}').
+  if (T.consumeClose())
+    InvalidBody = true;
   Braces = T.getRange();
   return InvalidBody;
 }

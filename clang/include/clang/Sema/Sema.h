@@ -91,6 +91,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TinyPtrVector.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/Compiler.h"
@@ -993,6 +994,108 @@ public:
   /// This is closely coupled to the SemaDiagnosticBuilder class and
   /// should not be used elsewhere.
   void EmitDiagnostic(unsigned DiagID, const DiagnosticBuilder &DB);
+
+  /// The diagnostics of code that a case condition or a match copies for its
+  /// candidates (P2688R6): the handler, the rest of the condition and the
+  /// increment are written once, parsed once, and transformed once for each
+  /// candidate. A diagnostic of that code is one that the reader sees once,
+  /// whatever the number of the copies: the same message at the same place.
+  struct CaseCodeDiagnostics {
+    /// The diagnostics emitted so far in the statement that is being parsed
+    /// (and so in the code that the copies are made of): the location, the
+    /// diagnostic and the text of the message, with the arguments.
+    llvm::StringSet<> Emitted;
+    /// The number of statements, and of transformations of copies, that are
+    /// in progress and that the diagnostics are recorded for.
+    unsigned Recording = 0;
+    /// The number of copies of code that are being made: a diagnostic that was
+    /// emitted already is not emitted again.
+    unsigned Copying = 0;
+  };
+  CaseCodeDiagnostics CaseCodeDiags;
+
+  /// Records a diagnostic of the code that a case condition copies (see
+  /// CaseCodeDiagnostics), and tells whether it is the one of a copy that was
+  /// emitted, or queued to be, already: a copy that is being made does not
+  /// emit it again. \p Message is the text of the diagnostic, with its
+  /// arguments.
+  bool isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
+                                    StringRef Message);
+
+  /// Records the diagnostics that are emitted while it is alive, and for a
+  /// \c Copy, does not emit again what was emitted since the outermost scope
+  /// began. A statement that may hold a case condition has a scope that is not
+  /// a \c Copy for the whole of its parse (the code is parsed once, and the
+  /// diagnostics of that parse are the first of the diagnostics of the
+  /// copies); a transformation of a copy has one that is.
+  ///
+  /// The warnings that the analyses of a function body issue are not subject
+  /// to it (an \c Analysis scope): each copy of a lambda is analyzed on its
+  /// own, and what each analysis tells is told once for each of them. What the
+  /// analysis of one function queued, that of the original and of its copies
+  /// (the unused values, the comparisons), is told once, with nothing of what
+  /// other code told in mind (an \c Isolated scope).
+  class CaseCodeDiagnosticsScope {
+  public:
+    enum Kind { Record, Copy, Analysis, Isolated };
+
+  private:
+    Sema &S;
+    Kind K;
+    unsigned SavedRecording = 0;
+    unsigned SavedCopying = 0;
+    llvm::StringSet<> SavedEmitted;
+
+  public:
+    CaseCodeDiagnosticsScope(Sema &S, Kind K) : S(S), K(K) {
+      CaseCodeDiagnostics &D = S.CaseCodeDiags;
+      switch (K) {
+      case Analysis:
+        SavedCopying = D.Copying;
+        D.Copying = 0;
+        break;
+      case Isolated:
+        SavedRecording = D.Recording;
+        SavedCopying = D.Copying;
+        SavedEmitted = std::move(D.Emitted);
+        D.Emitted.clear();
+        D.Recording = D.Copying = 1;
+        break;
+      case Copy:
+        ++D.Copying;
+        // What the function tells at its end is told once for the copies too.
+        if (sema::FunctionScopeInfo *Function = S.getCurFunction())
+          Function->HasCopiesOfCaseCode = true;
+        [[fallthrough]];
+      case Record:
+        ++D.Recording;
+        break;
+      }
+    }
+    ~CaseCodeDiagnosticsScope() {
+      CaseCodeDiagnostics &D = S.CaseCodeDiags;
+      switch (K) {
+      case Analysis:
+        D.Copying = SavedCopying;
+        break;
+      case Isolated:
+        D.Recording = SavedRecording;
+        D.Copying = SavedCopying;
+        D.Emitted = std::move(SavedEmitted);
+        break;
+      case Copy:
+        --D.Copying;
+        [[fallthrough]];
+      case Record:
+        if (--D.Recording == 0)
+          D.Emitted.clear();
+        break;
+      }
+    }
+    CaseCodeDiagnosticsScope(const CaseCodeDiagnosticsScope &) = delete;
+    CaseCodeDiagnosticsScope &
+    operator=(const CaseCodeDiagnosticsScope &) = delete;
+  };
 
   void addImplicitTypedef(StringRef Name, QualType T);
 
@@ -6088,6 +6191,13 @@ public:
   /// \returns true if an error occurred.
   bool checkThisInStaticMemberFunctionType(CXXMethodDecl *Method);
 
+  /// Whether the declarator-id of an out-of-line member function declarator
+  /// (whose declarator scope, the current context, is its class) names static
+  /// member functions of the class only. The definition of one does not repeat
+  /// 'static': this is what tells, before the function type is parsed, that
+  /// 'this' shall not appear in it ([expr.prim.this]).
+  bool declaratorNamesOnlyStaticMemberFunctions(const Declarator &D);
+
   /// Whether this' shows up in the exception specification of a static
   /// member function.
   bool checkThisInStaticMemberFunctionExceptionSpec(CXXMethodDecl *Method);
@@ -9371,6 +9481,18 @@ public:
     /// the declaration of an explicit object member function.
     CXXThisScopeRAII(Sema &S, ExplicitObjectDeclaration);
 
+    /// Tag for the members of a class that are parsed once the class is
+    /// complete (the body of a member function, a default argument).
+    struct MemberOfEnclosedClass {};
+
+    /// Introduce a new scope where 'this' is not available, and nor is the
+    /// reason for it not to be: the scope of 'this' of an enclosing
+    /// declaration (a default member initializer, a noexcept-specifier or a
+    /// trailing return type that has a lambda-expression with a local class)
+    /// is not the one of a member of that local class. A member that has a
+    /// 'this' ([expr.prim.this]) enters its own scope.
+    CXXThisScopeRAII(Sema &S, MemberOfEnclosedClass);
+
     ~CXXThisScopeRAII();
     CXXThisScopeRAII(const CXXThisScopeRAII &) = delete;
     CXXThisScopeRAII &operator=(const CXXThisScopeRAII &) = delete;
@@ -11950,6 +12072,17 @@ public:
                                 bool ForceProduct = false,
                                 bool IsFullExpression = true);
   bool isMatchSubjectProductType(QualType Type) const;
+  /// Whether a match that is parsed here is left for the instantiation of the
+  /// template that holds it, though the context it is in is not dependent: the
+  /// initializer of a variable template, a default argument, a default template
+  /// argument, an exception specification or a trailing return type of a
+  /// function template are parsed in the scope of the template parameters and
+  /// instantiated with them. A match in them that depends on a template
+  /// parameter (the subject, or a pattern: a pack `Ts... xs`) is not expanded
+  /// where it is written: the expansion has no template arguments, and cannot
+  /// know the packs that the patterns declare.
+  bool isMatchLeftForInstantiation(Expr *Subject,
+                                   ArrayRef<MatchPattern *> Patterns) const;
   bool CheckMatchSubjectBindingReferences(Expr *Subject,
                                           MatchPattern *Pattern);
   struct MatchPatternState;
@@ -15074,7 +15207,8 @@ public:
   TypeSourceInfo *SubstFunctionDeclType(
       TypeSourceInfo *T, const MultiLevelTemplateArgumentList &TemplateArgs,
       SourceLocation Loc, DeclarationName Entity, CXXRecordDecl *ThisContext,
-      Qualifiers ThisTypeQuals, bool EvaluateConstraints = true);
+      Qualifiers ThisTypeQuals, bool EvaluateConstraints = true,
+      bool ThisIsStaticDeclaration = false);
   void SubstExceptionSpec(FunctionDecl *New, const FunctionProtoType *Proto,
                           const MultiLevelTemplateArgumentList &Args);
   bool SubstExceptionSpec(SourceLocation Loc,

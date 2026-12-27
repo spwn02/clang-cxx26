@@ -99,6 +99,15 @@ bool Parser::LateParseFunctionContractSpecifier(CachedTokens &Toks) {
   Token StartTok = Tok;
   SourceRange ContractRange = SourceRange(ConsumeToken());
 
+  // A specifier that is not cached whole is not cached: parsed later, its
+  // keyword alone would diagnose again what is diagnosed here.
+  const size_t FirstToken = Toks.size();
+  bool Cached = false;
+  auto DropPartialSpecifier = llvm::make_scope_exit([&] {
+    if (!Cached)
+      Toks.truncate(FirstToken);
+  });
+
   Toks.push_back(StartTok);
   // Preserve the assertion-control id-expression for the late parse. This
   // syntax is only recognized after one of the contract keywords.
@@ -143,6 +152,7 @@ bool Parser::LateParseFunctionContractSpecifier(CachedTokens &Toks) {
                        /*StopAtSemi=*/true,
                        /*ConsumeFinalToken=*/true);
   ContractRange.setEnd(Toks.back().getLocation());
+  Cached = true;
   return true;
 }
 
@@ -217,6 +227,14 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
   // anything else ('int (x) post', 'int x pre(1);') the token is not one.
   if (!DeclarationInfo.isFunctionDeclarator())
     return;
+
+  // The predicate is parsed while the declarator that it is part of is: the
+  // lambdas and the do-expressions in it end with a statement, and the
+  // statement frees the template-ids that were annotated so far, among them the
+  // name of the declarator ('template <> int f<char>(char) pre([]{...}())'),
+  // which the function is declared with after this.
+  DelayTemplateIdDestructionRAII DontDestroyTemplateIds(
+      *this, /*DelayTemplateIdDestruction=*/true);
 
   std::optional<QualType> CachedType;
   auto ReturnTypeResolver = [&]() {
@@ -298,7 +316,7 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
         ParseFunctionContractSpecifierImpl(ReturnTypeResolver, EnterScope ? CSO_ParentContext : CSO_FunctionContext, IsInvalidTmp);
     IsInvalid |= IsInvalidTmp;
     if (Contract.isUsable())
-      Contracts.push_back(Contract.getAs<ContractStmt>());
+      Contracts.push_back(cast<ContractStmt>(Contract.get()));
   }
   ContractSpecifierDecl *Seq = Actions.ActOnFinishContractSpecifierSequence(
       Contracts, StartLoc, IsInvalid);
@@ -509,7 +527,7 @@ bool Parser::ParseLexedFunctionContracts(
     StmtResult Contract =
         ParseFunctionContractSpecifierImpl(ReturnTypeResolver, CSO_FunctionContext, IsInvalidTmp);
     if (Contract.isUsable())
-      Contracts.push_back(Contract.getAs<ContractStmt>());
+      Contracts.push_back(cast<ContractStmt>(Contract.get()));
     IsInvalid |= IsInvalidTmp;
   }
   ContractSpecifierDecl *Seq = Actions.ActOnFinishContractSpecifierSequence(

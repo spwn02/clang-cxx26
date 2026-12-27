@@ -250,8 +250,8 @@ int main() {
   // Lambdas with a specifier: the result is x * 2, so the postcondition holds;
   // for 0 and -2 the precondition does not. A generic lambda: 5 > 1, 1 > 1 is
   // false, 0 is the first case. A lambda with a capture: 5 > 4, 3 > 4 is false.
-  auto lambda = [](int x) pre(match (x) { case 0 => false; case int w => w > 0; })
-                           post(r : match (r) { case int w => w == x * 2; }) {
+  auto lambda = [](const int x) pre(match (x) { case 0 => false; case int w => w > 0; })
+                                 post(r : match (r) { case int w => w == x * 2; }) {
     return x * 2;
   };
   EXPECT(lambda(3), 6, 0);

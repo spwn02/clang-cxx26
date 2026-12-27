@@ -27,7 +27,6 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/ODRHash.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/ABI.h"
 #include "clang/Basic/Module.h"
@@ -696,9 +695,12 @@ ItaniumMangleContextImpl::getEffectiveDeclContext(const Decl *D) {
   const DeclContext *DC = D->getDeclContext();
   // An expansion statement (template for) is not a named entity: what it
   // declares, such as the closure type of a lambda in its body, belongs to the
-  // enclosing function, as it would without the expansion statement.
+  // enclosing function, as it would without the expansion statement. Nor is
+  // the body of a requires-expression: the local class of a lambda in it has
+  // the context that the requires-expression is in.
   if (isa<CapturedDecl>(DC) || isa<OMPDeclareReductionDecl>(DC) ||
-      isa<OMPDeclareMapperDecl>(DC) || isa<ExpansionStmtDecl>(DC)) {
+      isa<OMPDeclareMapperDecl>(DC) || isa<ExpansionStmtDecl>(DC) ||
+      isa<RequiresExprBodyDecl>(DC)) {
     return getEffectiveDeclContext(cast<Decl>(DC));
   }
 
@@ -5399,21 +5401,6 @@ void CXXNameMangler::mangleReflection(const APValue &R) {
   Out << 'E';
 }
 
-namespace {
-/// The closure types of the lambda-expressions of an expression in lexical
-/// order, those of lambda-expressions in the body of another one not included.
-class LambdaClosureCollector
-    : public RecursiveASTVisitor<LambdaClosureCollector> {
-public:
-  SmallVector<const CXXRecordDecl *, 2> Closures;
-
-  bool TraverseLambdaExpr(LambdaExpr *E, DataRecursionQueue * = nullptr) {
-    Closures.push_back(E->getLambdaClass());
-    return true;
-  }
-};
-} // namespace
-
 void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
                                       bool AsTemplateArg) {
   // <expression> ::= <unary operator-name> <expression>
@@ -6559,13 +6546,15 @@ recurse:
     Diags.Report(DiagID);
     return;
   }
+  case Expr::DoExprClass:
   case Expr::MatchTestExprClass:
   case Expr::CaseConditionExprClass:
   case Expr::MatchSelectExprClass: {
-    // A match expression in a signature (a requires-clause, decltype(match
-    // ...)): there is no ABI for pattern matching, and the patterns and the
-    // handlers of its cases (statements, with the variables the patterns
-    // declare) have no encoding either. A vendor extended expression (u
+    // A match or do expression in a signature (a requires-clause, decltype(match
+    // ...), decltype(do { ... })): there is no ABI for pattern matching or for
+    // statements in an expression, and the patterns and the handlers of its
+    // cases, or the statements of its body (with the variables they declare),
+    // have no encoding either. A vendor extended expression (u
     // <source-name> <template-arg>* E) keeps it from aliasing any other
     // expression, and its one argument is the ODR hash of the whole
     // expression, which is how the mangling of a function template tells
@@ -6573,27 +6562,24 @@ recurse:
     // of a function template, above). The hash does not hold a pointer, so
     // the name is the same in every translation unit that has the match.
     //
-    // The hash does not tell apart two lambda-expressions: two of them are
-    // never equivalent ([temp.over.link]), the body of one is not part of the
-    // identity of its closure type, and profiling it is not safe where the
-    // hash is calculated from a deserialized declaration. A literal of the
-    // closure type of each lambda-expression of the match follows the hash as
-    // the lambda-expression itself is mangled, above: the discriminator of
-    // the closure type (Ul <lambda-sig> E [<number>] _) is what makes the
-    // lambda-expressions of two declarations be two.
+    // The hash takes the code of the lambda-expressions of the match into
+    // account (ODRHash::setHashLambdaBodies), by what it is made of and not by
+    // a pointer or a number of the translation unit: two lambda-expressions
+    // that are the same code have the same name, in every translation unit
+    // that has the match (a function template in a header has one name,
+    // whatever lambdas precede it in the translation unit), and two that are
+    // not the same code have two. (Two declarations whose signatures differ
+    // only in lambdas of the same code are two templates with the same name,
+    // but they are equivalent as far as a call can tell: ambiguous, so never
+    // both used.)
     NotPrimaryExpr();
     ODRHash Hash;
+    Hash.setHashLambdaBodies();
     Hash.AddStmt(E);
-    Out << (isa<MatchSelectExpr>(E) ? "u14__match_select" : "u12__match_test")
-        << 'L' << 'j' << Hash.CalculateHash() << 'E';
-    LambdaClosureCollector Lambdas;
-    Lambdas.TraverseStmt(const_cast<Expr *>(E));
-    for (const CXXRecordDecl *Closure : Lambdas.Closures) {
-      Out << 'L';
-      mangleType(Context.getASTContext().getCanonicalTagType(Closure));
-      Out << 'E';
-    }
-    Out << 'E';
+    Out << (isa<DoExpr>(E)            ? "u9__do_expr"
+            : isa<MatchSelectExpr>(E) ? "u14__match_select"
+                                      : "u12__match_test")
+        << 'L' << 'j' << Hash.CalculateHash() << 'E' << 'E';
     break;
   }
   }

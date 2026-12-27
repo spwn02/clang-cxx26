@@ -5,20 +5,18 @@
 
 // A match expression in the signature of a function template is mangled as a
 // vendor extended expression whose argument is the ODR hash of the expression
-// (see match-expression-mangle.cpp). The hash does not take the body of a
-// lambda in the match into account: a lambda is never equivalent to another one
-// ([temp.over.link]), and what a lambda is made of is not profiled where the
-// expression is reached from a declaration that may be read from a module. Nor
-// did it take the attributes of a case. Two templates whose signatures differ
-// only in the body of a lambda, or in a [[likely]] or [[unlikely]], were given
-// one name and merged at link time.
-//
-// The closure type of a lambda that the match holds is part of the name, as it
-// is for a lambda in a requires-clause, a decltype or an array bound of a
-// signature, and gets the next number of the translation unit, so that the
-// lambdas of two signatures are told apart. (As for those, the number does not
-// tell two translation units apart: lambdas in the signatures of the same
-// position of two translation units are mangled the same.)
+// (see match-expression-mangle.cpp). The hash takes the code of a lambda in the
+// match into account, by what the lambda is made of (its captures, its
+// parameters and its body) and not by a pointer or by the number of its closure
+// type: a lambda is never equivalent to another one ([temp.over.link]), so two
+// templates whose signatures differ only in the body of a lambda are two
+// templates, and were given one name and merged at link time when the hash left
+// it out. Nor did it take the attributes of a case, or the declarations that a
+// pattern makes. The closure type is not part of the name: its number is the
+// position of the lambda among those of the translation unit, so it made the
+// name of a template of a header depend on what precedes it (see
+// match-expression-mangle-lambda-body.cpp for the translation units that
+// differ).
 
 // Lambdas that differ only in the body, in one translation unit.
 template <class T> requires (match (T{}) { case _ => [] { return true; }(); })
@@ -67,13 +65,13 @@ void use() {
   att(1, 2.0f);
 }
 
-// Every lambda has its own closure type in the name: the first three have the
-// same hash (the body is not part of it), and the closure types are told apart.
-// CHECK: define linkonce_odr noundef i32 @"_Z3lamIiQu14__match_selectLj[[LAM:[0-9]+]]EL3$_0EEEiT_"(
-// CHECK: define linkonce_odr noundef i32 @"_Z3lamIiQoou14__match_selectLj[[LAM]]EL3$_1EEeqstT_Li4EEiS1_s"(
-// CHECK: define linkonce_odr noundef i32 @"_Z3lamIiQu14__match_selectLj[[LAM]]EL3$_2EEEiT_c"(
-// CHECK: define linkonce_odr noundef i32 @"_Z3lamIiQaau14__match_selectLj[[LAM]]EL3$_3EEu14__match_selectLj{{[0-9]+}}EL3$_4EEEiT_l"(
-// CHECK: define linkonce_odr noundef i32 @"_Z3lamIiQu14__match_selectLj{{[0-9]+}}EL3$_5EEEiT_f"(
+// A lambda of the same code is the same hash (the first, the third and the
+// first of the fourth), and the code of the others differs.
+// CHECK: define linkonce_odr noundef i32 @_Z3lamIiQu14__match_selectLj[[LAM:[0-9]+]]EEEiT_(
+// CHECK: define linkonce_odr noundef i32 @_Z3lamIiQoou14__match_selectLj{{[0-9]+}}EEeqstT_Li4EEiS0_s(
+// CHECK: define linkonce_odr noundef i32 @_Z3lamIiQu14__match_selectLj[[LAM]]EEEiT_c(
+// CHECK: define linkonce_odr noundef i32 @_Z3lamIiQaau14__match_selectLj[[LAM]]EEu14__match_selectLj{{[0-9]+}}EEEiT_l(
+// CHECK: define linkonce_odr noundef i32 @_Z3lamIiQu14__match_selectLj{{[0-9]+}}EEEiT_f(
 // CHECK: define linkonce_odr noundef i32 @_Z3lamIiQu14__match_selectLj{{[0-9]+}}EEEiT_d(
 
 // The attributes are part of the hash: six different hashes.

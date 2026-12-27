@@ -123,15 +123,34 @@ namespace {
         // An automatic variable (a binding included) is declared by the
         // statement or by an enclosing function; the second is a variable that
         // the two statements name as the same one.
+        // A static local is one too: it is declared by the statement, and its
+        // address says nothing about what it is. A structured binding is a
+        // variable of its own (the bindings of one declaration are different
+        // variables, and a use names one of them): the declaration of the
+        // structure declares them in order.
+        auto IsLocal = [](const VarDecl *V) {
+          return V && !isa<ParmVarDecl>(V) &&
+                 (V->hasLocalStorage() || V->isLocalVarDecl());
+        };
         const auto *Var = dyn_cast<VarDecl>(D);
-        if (const auto *Binding = dyn_cast<BindingDecl>(D))
+        const auto *Binding = dyn_cast<BindingDecl>(D);
+        if (Binding)
           Var = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-        if (Var && !isa<ParmVarDecl>(Var) && Var->hasLocalStorage()) {
+        if (IsLocal(Var)) {
           auto [Pos, IsNew] = DeclaredLocals.try_emplace(
               D->getCanonicalDecl(), DeclaredLocals.size());
           ID.AddInteger(Pos->second);
-          if (IsNew)
+          if (IsNew) {
             VisitType(cast<ValueDecl>(D)->getType());
+            if (const auto *Decomposition = dyn_cast<DecompositionDecl>(D))
+              for (const BindingDecl *B : Decomposition->bindings())
+                VisitDecl(B);
+          }
+          return;
+        }
+        // A label that the statement declares: the order that it is met in.
+        if (isa<LabelDecl>(D)) {
+          ID.AddInteger(declaredLocalIndex(D));
           return;
         }
         // A lambda that the statement declares, and what a call of it names:
@@ -263,7 +282,8 @@ namespace {
     ODRHash &Hash;
   public:
     StmtProfilerWithoutPointers(llvm::FoldingSetNodeID &ID, ODRHash &Hash)
-        : StmtProfiler(ID, /*Canonical=*/false, /*ProfileLambdaExpr=*/false),
+        : StmtProfiler(ID, /*Canonical=*/false, /*ProfileLambdaExpr=*/false,
+                       /*Structural=*/Hash.hashesLambdaBodies()),
           Hash(Hash) {}
 
   private:
@@ -305,6 +325,23 @@ namespace {
       ID.AddBoolean(D);
       if (D) {
         Hash.AddDecl(D);
+        // The body of a lambda-expression that is hashed (Structural) names
+        // the variables it declares: the hash of a variable is its name, and
+        // two lambdas that declare 'int a;' and 'long a;' are not the same.
+        if (Structural) {
+          if (const auto *Var = dyn_cast<VarDecl>(D))
+            Hash.AddQualType(Var->getType());
+          // A class that the lambda defines is the code of its members as
+          // well, whose bodies the hash of a name is not.
+          else if (const auto *Class = dyn_cast<CXXRecordDecl>(D);
+                   Class && !Class->isLambda() && Class->isLocalClass() &&
+                   Class->hasDefinition()) {
+            ODRHash ClassHash;
+            ClassHash.setHashLambdaBodies();
+            ClassHash.AddCXXRecordDecl(Class->getDefinition());
+            ID.AddInteger(ClassHash.CalculateHash());
+          }
+        }
       }
     }
     void VisitTemplateName(TemplateName Name) override {
@@ -2330,8 +2367,24 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
         Call = FTD->getTemplatedDecl();
       else if (auto *FD = dyn_cast<FunctionDecl>(SubDecl))
         Call = FD;
-      if (Call)
+      if (Call) {
         Hasher.AddFunctionDecl(Call, /*SkipBody=*/true);
+        // What the hash of a function leaves out and a lambda is told apart
+        // by: the specifiers, the exception specification, the requires-clause
+        // and the contract assertions of its call operator.
+        ID.AddInteger(llvm::to_underlying(Call->getConstexprKind()));
+        ID.AddInteger(Call->getStorageClass());
+        if (const auto *FPT = Call->getType()->getAs<FunctionProtoType>()) {
+          ID.AddInteger(FPT->getExceptionSpecType());
+          if (Expr *Noexcept = FPT->getNoexceptExpr())
+            Visit(Noexcept);
+        }
+        if (const Expr *Requires = Call->getTrailingRequiresClause().ConstraintExpr)
+          Visit(Requires);
+        ID.AddInteger(Call->contracts().size());
+        for (const ContractStmt *CS : Call->contracts())
+          Visit(CS);
+      }
     }
     ID.AddInteger(Hasher.CalculateHash());
     for (const Stmt *Child : S->children()) {

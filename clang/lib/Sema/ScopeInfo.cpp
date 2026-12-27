@@ -55,6 +55,7 @@ void FunctionScopeInfo::Clear() {
   Returns.clear();
   ErrorTrap.reset();
   PossiblyUnreachableDiags.clear();
+  HasCopiesOfCaseCode = false;
   WeakObjectUses.clear();
   ModifiedNonNullParams.clear();
   Blocks.clear();

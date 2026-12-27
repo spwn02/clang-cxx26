@@ -3034,6 +3034,12 @@ DEF_TRAVERSE_STMT(LambdaExpr, {
     TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(
         const_cast<Expr *>(S->getTrailingRequiresClause().ConstraintExpr));
 
+    // The contract assertions of the call operator are written in the
+    // lambda-declarator: what they name (a template parameter of the function
+    // that holds the lambda, a pack) is named by the lambda-expression.
+    if (ContractSpecifierDecl *Contracts = S->getCallOperator()->getContracts())
+      TRY_TO(TraverseDecl(Contracts));
+
     TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(S->getBody());
   }
   ShouldVisitChildren = false;

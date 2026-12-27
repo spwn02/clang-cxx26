@@ -160,7 +160,11 @@ namespace test3 {
 
     static auto g3() -> decltype(T::template f3<int>());
 
-    static auto g4() -> decltype(T::x0); // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
+    // A non-static data member in an unevaluated operand needs no object, and
+    // the declaration of a static member function has no 'this' to make one
+    // with: the one of a base class that is not dependent is accepted, and so
+    // is this one when the class is instantiated.
+    static auto g4() -> decltype(T::x0);
 
     static auto g5() -> decltype(T::x1);
 

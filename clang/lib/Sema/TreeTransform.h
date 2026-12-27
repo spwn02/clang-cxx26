@@ -28,6 +28,7 @@
 #include "clang/AST/ExprOpenMP.h"
 #include "clang/AST/LocInfoType.h"
 #include "clang/AST/OpenMPClause.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/StmtObjC.h"
@@ -209,6 +210,31 @@ protected:
   /// case of TransformPattern).
   bool KeepPatternPackSources = false;
 
+  /// How many copies of the code of a handler (or of what follows a case
+  /// condition: the rest of the condition, the increment of a for statement)
+  /// are being made, one for each candidate of an expansion. See
+  /// RebuildsStatementsOfCopy().
+  unsigned CaseCopyDepth = 0;
+
+  /// Marks the code transformed while it is alive as a copy that is made for
+  /// one candidate of an expanded case condition or arm of a match.
+  class CaseCopyScope {
+    TreeTransform &Transform;
+    /// What a copy diagnoses, the original has diagnosed already: one
+    /// diagnostic of each, for the same message at the same place.
+    Sema::CaseCodeDiagnosticsScope Diagnostics;
+
+  public:
+    explicit CaseCopyScope(TreeTransform &Transform)
+        : Transform(Transform),
+          Diagnostics(Transform.SemaRef, Sema::CaseCodeDiagnosticsScope::Copy) {
+      ++Transform.CaseCopyDepth;
+    }
+    ~CaseCopyScope() { --Transform.CaseCopyDepth; }
+    CaseCopyScope(const CaseCopyScope &) = delete;
+    CaseCopyScope &operator=(const CaseCopyScope &) = delete;
+  };
+
 public:
   /// Initializes a new tree transformer.
   TreeTransform(Sema &SemaRef) : SemaRef(SemaRef) { }
@@ -238,6 +264,18 @@ public:
   /// pack expansion, in order to avoid violating the AST invariant that each
   /// statement node appears at most once in its containing declaration.
   bool AlwaysRebuild() { return static_cast<bool>(SemaRef.ArgPackSubstIndex); }
+
+  /// Whether the statement nodes that are transformed are the nodes of one of
+  /// several copies of the code of a handler: an expanded case condition (or a
+  /// match) copies the handler for each of its candidates, and the copies are in
+  /// one declaration too. The flow analyses that identify a statement by its
+  /// node (the fallthrough annotation of a switch in the handler, which the
+  /// analysis finds in the control flow graph once for each copy) would find
+  /// the node that the copies share as many times as there are copies. This is
+  /// not AlwaysRebuild(): that one rebuilds types and expressions that no node
+  /// of a declaration can be shared by (the pattern of a pack expansion that
+  /// is already substituted is not one to build again).
+  bool RebuildsStatementsOfCopy() { return CaseCopyDepth; }
 
   /// Whether the transformation is forming an expression or statement that
   /// replaces the original. In this case, we'll reuse mangling numbers from
@@ -838,6 +876,7 @@ public:
                                       FunctionProtoTypeLoc TL,
                                       CXXRecordDecl *ThisContext,
                                       Qualifiers ThisTypeQuals,
+                                      bool ThisIsStaticDeclaration,
                                       Fn TransformExceptionSpec);
 
   bool TransformExceptionSpec(SourceLocation Loc,
@@ -916,6 +955,47 @@ public:
                                           int indexAdjustment,
                                           UnsignedOrNone NumExpansions,
                                           bool ExpectParameterPack);
+
+  /// Whether the lambda-expression \p E copies the result name of a
+  /// postcondition that has no type yet (the return type of the function is
+  /// deduced from its body, and it is not yet): the closure type has a member
+  /// of that type. It does when a capture of it is by copy (a capture that
+  /// names it, or an init-capture that is initialized with it), and when the
+  /// lambda has the capture default that copies and names it (a use of it that
+  /// is captured when the lambda is substituted).
+  bool copiesPlaceholderResult(LambdaExpr *E) {
+    struct Finder : RecursiveASTVisitor<Finder> {
+      TreeTransform &Self;
+      const DeclContext *Lambda;
+      bool Found = false;
+      Finder(TreeTransform &Self, const DeclContext *Lambda)
+          : Self(Self), Lambda(Lambda) {}
+      bool VisitDeclRefExpr(DeclRefExpr *DRE) {
+        // The result name of a lambda that is in this one is not substituted
+        // yet: only the one of the function that holds the lambda is.
+        if (auto *Old = dyn_cast<ResultNameDecl>(DRE->getDecl());
+            Old && !Lambda->Encloses(Old->getDeclContext()))
+          if (auto *New = dyn_cast_or_null<ResultNameDecl>(
+                  Self.getDerived().TransformDecl(DRE->getLocation(), Old)))
+            Found |= New->hasInventedPlaceholderType();
+        return !Found;
+      }
+    } Search(*this, E->getCallOperator());
+
+    unsigned I = 0;
+    for (const LambdaCapture &C : E->captures()) {
+      Expr *Init = E->capture_init_begin()[I++];
+      if (C.getCaptureKind() == LCK_ByCopy && Init)
+        Search.TraverseStmt(Init);
+    }
+    if (!Search.Found && E->getCaptureDefault() == LCD_ByCopy) {
+      Search.TraverseStmt(E->getBody());
+      if (ContractSpecifierDecl *Contracts =
+              E->getCallOperator()->getContracts())
+        Search.TraverseDecl(Contracts);
+    }
+    return Search.Found;
+  }
 
   /// Transform the body of a lambda-expression.
   StmtResult TransformLambdaBody(LambdaExpr *E, Stmt *Body);
@@ -1046,8 +1126,16 @@ public:
   TransformCaseHandler(Stmt *Handler,
                        StmtDiscardKind SDK = StmtDiscardKind::Discarded,
                        bool SourceKept = false) {
+    CaseCopyScope Copy(*this);
     return getDerived().TransformStmt(Handler, SDK);
   }
+
+  /// Whether the arguments of the call \p E are transformed before its callee.
+  /// A callee that is a specialization of a function template whose template
+  /// arguments are types that the arguments introduce (the closure type of a
+  /// lambda-expression passed to it) is transformed with the types that the
+  /// transformation of the arguments made.
+  bool transformsArgumentsBeforeCallee(const CallExpr *E) { return false; }
 
 #define GEN_CLANG_CLAUSE_CLASS
 #define CLAUSE_CLASS(Enum, Str, Class)                                         \
@@ -7451,7 +7539,7 @@ TreeTransform<Derived>::TransformFunctionProtoType(TypeLocBuilder &TLB,
                                                    FunctionProtoTypeLoc TL) {
   SmallVector<QualType, 4> ExceptionStorage;
   return getDerived().TransformFunctionProtoType(
-      TLB, TL, nullptr, Qualifiers(),
+      TLB, TL, nullptr, Qualifiers(), /*ThisIsStaticDeclaration=*/false,
       [&](FunctionProtoType::ExceptionSpecInfo &ESI, bool &Changed) {
         return getDerived().TransformExceptionSpec(TL.getBeginLoc(), ESI,
                                                    ExceptionStorage, Changed);
@@ -7461,7 +7549,8 @@ TreeTransform<Derived>::TransformFunctionProtoType(TypeLocBuilder &TLB,
 template<typename Derived> template<typename Fn>
 QualType TreeTransform<Derived>::TransformFunctionProtoType(
     TypeLocBuilder &TLB, FunctionProtoTypeLoc TL, CXXRecordDecl *ThisContext,
-    Qualifiers ThisTypeQuals, Fn TransformExceptionSpec) {
+    Qualifiers ThisTypeQuals, bool ThisIsStaticDeclaration,
+    Fn TransformExceptionSpec) {
 
   // Transform the parameters and return type.
   //
@@ -7504,8 +7593,13 @@ QualType TreeTransform<Derived>::TransformFunctionProtoType(
         ThisScope.emplace(SemaRef,
                           Sema::CXXThisScopeRAII::ExplicitObjectDeclaration{});
       else
+        // [expr.prim.this]: the declaration of a static member function has
+        // the scope of 'this' for the diagnostic of its use, and the name of
+        // a data member in an unevaluated operand (decltype(T::v) in the
+        // return type of a member of a class that has T as a base) is not one.
         ThisScope.emplace(SemaRef, !ThisContext && RD ? RD : ThisContext,
-                          ThisTypeQuals);
+                          ThisTypeQuals, /*Enabled=*/true,
+                          ThisIsStaticDeclaration);
 
       ResultType = getDerived().TransformType(TLB, TL.getReturnLoc());
       if (ResultType.isNull())
@@ -7628,7 +7722,7 @@ bool TreeTransform<Derived>::TransformExceptionSpec(
     Sema::CXXThisScopeRAII ThisScope(
         SemaRef, Method ? Method->getParent() : nullptr,
         Method ? Method->getMethodQualifiers() : Qualifiers{},
-        Method != nullptr);
+        Method != nullptr, Method && Method->isStatic());
     EnterExpressionEvaluationContext Unevaluated(
         getSema(), Sema::ExpressionEvaluationContext::ConstantEvaluated);
     ExprResult NoexceptExpr = getDerived().TransformExpr(ESI.NoexceptExpr);
@@ -9217,7 +9311,13 @@ TreeTransform<Derived>::TransformAttributedStmt(AttributedStmt *S,
       Attrs.push_back(R);
   }
 
-  if (SubStmt.get() == S->getSubStmt() && !AttrsChanged)
+  // A statement that is transformed to be one of several copies is not the
+  // same node as the original (see RebuildsStatementsOfCopy): the analyses that
+  // map the annotations of the code to its control flow (a fallthrough
+  // annotation marks the one block that it ends) find each of them once.
+  if (!getDerived().AlwaysRebuild() &&
+      !getDerived().RebuildsStatementsOfCopy() &&
+      SubStmt.get() == S->getSubStmt() && !AttrsChanged)
     return S;
 
   // If transforming the attributes failed for all of the attributes in the
@@ -15090,6 +15190,22 @@ TreeTransform<Derived>::TransformPredefinedExpr(PredefinedExpr *E) {
 template<typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformDeclRefExpr(DeclRefExpr *E) {
+  // A clause of an OpenMP directive that was analyzed where it was written
+  // (a context that is not a template) holds the reference to the expression
+  // that the directive captured (schedule(static, v), device(v), num_teams(v))
+  // in place of the expression, and the capture is a declaration of the
+  // context the clause is in. The transformation builds the clause again, with
+  // a capture of its own: it starts from the expression that was written. (In
+  // a template the clause is not analyzed until it is instantiated.) A
+  // reference to the capture of the original in the copy of a lambda is an
+  // error: the variable is declared in the enclosing lambda expression. (A
+  // transformation of anything else keeps the declaration that the directive
+  // made for the capture: the rest of the directive refers to it too.)
+  if (CaseCopyDepth)
+    if (auto *Captured = dyn_cast<OMPCapturedExprDecl>(E->getDecl()))
+      if (Expr *Written = Captured->getInit())
+        return getDerived().TransformExpr(Written);
+
   NestedNameSpecifierLoc QualifierLoc;
   if (E->getQualifierLoc()) {
     QualifierLoc
@@ -15130,13 +15246,29 @@ TreeTransform<Derived>::TransformDeclRefExpr(DeclRefExpr *E) {
         return false;
     return true;
   };
+  // The body of a lambda-expression that is rebuilt has a closure type of its
+  // own, which captures what that body uses. A use that is not an odr-use
+  // ([basic.def.odr]: the operand of a discarded-value expression) was marked
+  // as such after the capture of the variable that the original lambda made
+  // (a capture-default captures the name anyway), and marking the node again
+  // does not make the capture in the new closure type: the node would name a
+  // variable of the enclosing function that the closure does not capture, and
+  // code generation cannot find it. Rebuilding the node captures the variable
+  // as the parser did, and the parent marks the use again.
+  auto NeedsRebuildForCapture = [&]() {
+    if (E->isNonOdrUse() != NOUR_Discarded ||
+        !E->refersToEnclosingVariableOrCapture())
+      return false;
+    sema::LambdaScopeInfo *LSI = SemaRef.getCurLambda();
+    return LSI && !LSI->isCaptured(ND);
+  };
   if (!getDerived().AlwaysRebuild() &&
       !E->isCapturedByCopyInLambdaWithExplicitObjectParameter() &&
       QualifierLoc == E->getQualifierLoc() && ND == E->getDecl() &&
       Found == E->getFoundDecl() &&
       NameInfo.getName() == E->getDecl()->getDeclName() &&
       !E->hasExplicitTemplateArgs() &&
-      !NeedsRebuildForExpansion()) {
+      !NeedsRebuildForExpansion() && !NeedsRebuildForCapture()) {
     // Mark it referenced in the new context regardless.
     // FIXME: this is a bit instantiation-specific.
     SemaRef.MarkDeclRefReferenced(E);
@@ -15714,17 +15846,23 @@ TreeTransform<Derived>::TransformOMPIteratorExpr(OMPIteratorExpr *E) {
 template<typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformCallExpr(CallExpr *E) {
-  // Transform the callee.
-  ExprResult Callee = getDerived().TransformExpr(E->getCallee());
-  if (Callee.isInvalid())
-    return ExprError();
-
-  // Transform arguments.
+  ExprResult Callee;
   bool ArgChanged = false;
   SmallVector<Expr*, 8> Args;
-  if (getDerived().TransformExprs(E->getArgs(), E->getNumArgs(), true, Args,
-                                  &ArgChanged))
+  auto TransformCallee = [&] {
+    Callee = getDerived().TransformExpr(E->getCallee());
+    return Callee.isInvalid();
+  };
+  auto TransformArguments = [&] {
+    return getDerived().TransformExprs(E->getArgs(), E->getNumArgs(), true,
+                                       Args, &ArgChanged);
+  };
+  if (getDerived().transformsArgumentsBeforeCallee(E)) {
+    if (TransformArguments() || TransformCallee())
+      return ExprError();
+  } else if (TransformCallee() || TransformArguments()) {
     return ExprError();
+  }
 
   if (!getDerived().AlwaysRebuild() &&
       Callee.get() == E->getCallee() &&
@@ -18026,6 +18164,14 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
         cast<CXXRecordDecl>(DC->getParent())->isGenericLambda()) &&
       (DC->isFileContext() || !DC->getParent()->isDependentContext()))
     DependencyKind = CXXRecordDecl::LDK_NeverDependent;
+
+  // A lambda that copies the result of a postcondition, while the return type
+  // of the function (deduced from its body) is not known and the result has a
+  // placeholder type, has a member of that type: it cannot be laid out, and is
+  // not until the contract is built again with the type that is deduced.
+  if (DependencyKind != CXXRecordDecl::LDK_AlwaysDependent &&
+      getDerived().copiesPlaceholderResult(E))
+    DependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *OldClass = E->getLambdaClass();
   CXXRecordDecl *Class = getSema().createLambdaClosureType(
@@ -20466,6 +20612,10 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     *SelectedHandler = nullptr;
   if (SelectedIncrement)
     *SelectedIncrement = nullptr;
+  // The copies of the code that follows the condition are all made in here: a
+  // diagnostic of one of them that another has is the same diagnostic.
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      getSema(), Sema::CaseCodeDiagnosticsScope::Record);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   VarDecl *HoldingVar = nullptr;
   bool IsSubjectFullExpression = isa<CaseConditionExpr>(E);
@@ -20589,6 +20739,10 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
           E->hasSemanticInstantiations() ? E->getPatternInstantiation()
                                          : nullptr);
       HasViableCandidate = true;
+      // What follows the pattern of this candidate (the guard, the rest of the
+      // condition, the handler, the increment) is a copy of the code that the
+      // other candidates copy: the copies do not share nodes (AlwaysRebuild).
+      CaseCopyScope CopyOfCandidate(*this);
       Sema::MatchPatternSemanticAnalysis Semantic =
           getSema().AnalyzeMatchPatternSemantics(TransformedPattern,
                                                  PatternState);
@@ -20755,6 +20909,10 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
 template <typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
+  // The arms are copied for each alternative of their patterns (see
+  // TransformMatchTestExpr).
+  Sema::CaseCodeDiagnosticsScope CopiedCode(
+      getSema(), Sema::CaseCodeDiagnosticsScope::Record);
   LocalInstantiationScope MatchScope(getSema(),
                                      /*CombineWithOuterScope=*/true);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
@@ -20863,12 +21021,19 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   SmallVector<MatchCase, 32> SourceCases(E->getCases());
   SmallVector<MatchCase, 32> CasesToTransform;
   SmallVector<unsigned, 32> SourceCaseIndices;
+  // Whether the arms are those that an earlier transformation kept for this
+  // one (the body of a generic lambda of a template, instantiated for a call):
+  // the alternatives of their or-patterns that it did not choose are left to
+  // this transformation. The written arms of a match that no transformation
+  // has seen choose theirs here.
+  bool ArmsKeptByEarlierTransformation = false;
   if (E->getCaseInstantiations().empty() ||
       getDerived().transformsExpandedMatchFromWrittenArms()) {
     CasesToTransform.append(E->getCases().begin(), E->getCases().end());
     for (unsigned I = 0; I != E->getNumCases(); ++I)
       SourceCaseIndices.push_back(I);
   } else {
+    ArmsKeptByEarlierTransformation = true;
     CasesToTransform.reserve(E->getNumCaseInstantiations());
     SourceCaseIndices.reserve(E->getNumCaseInstantiations());
     for (const MatchCaseInstantiation &Instantiation :
@@ -20898,17 +21063,18 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   ProjectionCache.DeferAlternativeChoices = KeepUnattached;
   // A constexpr match selects its arm here when it can: a match that is
   // transformed once, and a kept one whose arms are chosen by their patterns
-  // alone (a subject of known type, no guard, no alternative to choose and no
-  // pack in a pattern). The arms that are not selected are kept as written,
-  // their handlers are not instantiated, and only the arm that is selected
-  // takes part in the deduction of the result type.
+  // and guards (a subject of known type, no alternative to choose and no pack
+  // in a pattern). A guard that still depends on a substitution leaves the
+  // arm undecided (SelectionUndecided), like a pattern does. The arms that
+  // are not selected are kept as written, their handlers are not instantiated,
+  // and only the arm that is selected takes part in the deduction of the
+  // result type.
   bool SelectsConstexprArm =
       E->isConstexpr() &&
       (!KeepUnattached ||
        (!LHS.get()->isInstantiationDependent() &&
         llvm::none_of(CasesToTransform, [](const MatchCase &Case) {
-          return Case.Guard.hasGuard() || Case.IfLoc.isValid() ||
-                 Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern) ||
+          return Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern) ||
                  patternDeclaresPack(Case.Pattern);
         })));
   // The other kept constexpr match is in the form the parser gives it: the
@@ -21027,12 +21193,13 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // not redundant before then.
     // The same holds for a pattern that still depends on a substitution (a
     // type that a parameter of a generic lambda gives): it may not apply at
-    // all, and the arms after it are not redundant before then.
+    // all, and the arms after it are not redundant before then
+    // (UpdateMatchUsefulness knows which patterns those are: a pack of a
+    // decomposition that the check expanded is not one).
     bool ContributesCoverage =
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
         !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
-        !LHS.get()->isTypeDependent() &&
-        !(TransformedPattern->getDependence() & ExprDependence::Instantiation);
+        !LHS.get()->isTypeDependent();
     Sema::MatchPatternUsefulness Usefulness = getSema().UpdateMatchUsefulness(
         UsefulnessContext, TransformedPattern, PatternInstantiation, CaseIndex,
         ContributesCoverage);
@@ -21241,12 +21408,17 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // The arm of a kept match (the body of a generic lambda of a template)
     // that no alternative of an or-pattern applies to is skipped, like the arm
     // of a template that is transformed once: whether an alternative applies
-    // was left to this transformation.
+    // was left to the later transformation, which has the subject. Only a match
+    // that was kept leaves it, and the transformation of the arms that it kept:
+    // the written arms of a match in code that is analyzed now (a plain
+    // function, an instantiation) hold the alternatives that the parser did
+    // not choose too, and an arm that none applies to is an error.
     if (!SawViableCandidate && Instantiations.size() == InitialCaseCount &&
         SelectionPlan.SawAlternativeChoice &&
         !E->getSubject()->isTypeDependent() &&
-        !patternHasUnchosenOrAlternative(Case.Pattern,
-                                         Case.PatternInstantiation)) {
+        !((KeepUnattached || ArmsKeptByEarlierTransformation) &&
+          patternHasUnchosenOrAlternative(Case.Pattern,
+                                          Case.PatternInstantiation))) {
       getSema().Diag(Case.Pattern->getBeginLoc(),
                      diag::err_braced_alternative_no_viable_state)
           << LHS.get()->getType();

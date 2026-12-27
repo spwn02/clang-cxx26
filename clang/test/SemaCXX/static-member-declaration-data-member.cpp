@@ -185,3 +185,177 @@ struct Call {
   static auto operator()(long) -> decltype(this->v); // expected-error {{'this' cannot be used in a static member function declaration}}
 };
 #endif
+
+//===----------------------------------------------------------------------===//
+// A data member of a base class that is a template parameter: the declaration
+// of the static member function of the instantiation has the member by its
+// name in the same way as the one of the template.
+//===----------------------------------------------------------------------===//
+namespace DependentBase {
+struct B {
+  int v;
+  char c[2];
+};
+template <class T> struct Derived : T {
+  static auto a() -> decltype(T::v) { return 1; }
+  static auto b() -> decltype(sizeof(T::c)) { return 2; }
+  static int c() noexcept(noexcept(T::v)) { return 3; }
+  static int d() noexcept(sizeof(T::v) > 0);
+  template <class U> static auto e(U) -> decltype(T::v + U()) { return 4; }
+  static int g(int = sizeof(T::v)) { return 5; }
+};
+template <class T> struct UsingBase : T {
+  using T::v;
+  static auto a() -> decltype(v) { return 1; }
+  static auto b() -> decltype(v + 1L) { return 2; }
+};
+template <class T> struct Bad : T {
+  static auto a() -> decltype(this->v); // expected-error {{'this' cannot be used in a static member function declaration}}
+};
+template struct Derived<B>;
+template struct UsingBase<B>;
+static_assert(Same<decltype(Derived<B>::a()), int>::value, "");
+static_assert(Same<decltype(Derived<B>::b()), decltype(sizeof(0))>::value, "");
+static_assert(Same<decltype(Derived<B>::e(1L)), long>::value, "");
+static_assert(noexcept(Derived<B>::c()), "");
+static_assert(noexcept(Derived<B>::d()), "");
+static_assert(Same<decltype(UsingBase<B>::a()), int>::value, "");
+static_assert(Same<decltype(UsingBase<B>::b()), long>::value, "");
+} // namespace DependentBase
+
+//===----------------------------------------------------------------------===//
+// A lambda-expression in the declaration, that defines a local class: its
+// members have 'this' of their own, which is not the one of the declaration.
+//===----------------------------------------------------------------------===//
+#if __cplusplus >= 202002L
+namespace LocalClassInDeclaration {
+struct S {
+  int v;
+  static auto a() -> decltype([] {
+    struct L {
+      int y = 2;
+      auto g() -> decltype(y) { return y; }
+      int h(int z = sizeof(y)) noexcept(noexcept(y)) { return y + z; }
+      static int i() { return 1; }
+    };
+    return 0;
+  }());
+  static int b() noexcept(noexcept([] {
+    struct L {
+      int y = 2;
+      auto g() -> decltype(y) { return y; }
+    };
+    return 0;
+  }()));
+  // 'this' of the declaration of the function itself is still diagnosed, with
+  // the members of the local class around it.
+  static auto c() -> decltype([] { // expected-note {{explicitly capture 'this'}}
+    struct L {
+      int y = 2;
+      auto g() -> decltype(y) { return y; }
+    };
+    return this->v; // expected-error {{'this' cannot be implicitly captured in this context}}
+  }());
+  static auto d() -> decltype([this] { return 1; }()); // expected-error {{'this' cannot be used in a static member function declaration}}
+};
+void local() {
+  struct H {
+    static auto a() -> decltype([] {
+      struct L {
+        int y = 2;
+        auto g() -> decltype(y) { return y; }
+      };
+      return 0;
+    }());
+  };
+}
+} // namespace LocalClassInDeclaration
+#endif
+
+//===----------------------------------------------------------------------===//
+// The definition of a static member function outside of its class does not
+// repeat 'static', and the declaration of the class is the one that has the
+// member by its name.
+//===----------------------------------------------------------------------===//
+namespace OutOfLine {
+struct X {
+  int m;
+  char c[3];
+  bool ok();
+
+  static auto a() -> decltype(m);
+  static auto b() -> decltype(X::m);
+  static auto d() noexcept(noexcept(m)) -> decltype(sizeof(m));
+  static auto e(int) -> decltype(m);
+  static auto e(long) -> decltype(m + 1L);
+  template <class U> static auto f(U) -> decltype(m + U());
+  static auto g() -> decltype(this->m); // expected-error {{'this' cannot be used in a static member function declaration}}
+  static auto h() -> decltype(ok()); // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
+  auto i() -> decltype(m);
+  static auto j(int) -> decltype(m);
+  auto j(long) -> decltype(m);
+#if __cplusplus >= 202302L
+  static auto operator()(int) -> decltype(m);
+#endif
+};
+auto X::a() -> decltype(m) { return 1; }
+auto X::b() -> decltype(X::m) { return 2; }
+auto X::d() noexcept(noexcept(m)) -> decltype(sizeof(m)) { return sizeof(m); }
+auto X::e(int) -> decltype(m) { return 3; }
+auto X::e(long) -> decltype(m + 1L) { return 4; }
+template <class U> auto X::f(U) -> decltype(m + U()) { return 5; }
+auto X::g() -> decltype(this->m) { return 6; } // expected-error {{'this' cannot be used in a static member function declaration}}
+auto X::h() -> decltype(ok()) { return 7; } // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
+auto X::i() -> decltype(m) { return m; }
+// FIXME: A name that is a static and a non-static member function is not known
+// to be either before the definition is matched with one of them.
+auto X::j(int) -> decltype(m) { return 8; } // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
+auto X::j(long) -> decltype(m) { return m; }
+#if __cplusplus >= 202302L
+auto X::operator()(int) -> decltype(m) { return 9; }
+#endif
+static_assert(Same<decltype(X::a()), int>::value, "");
+static_assert(Same<decltype(X::b()), int>::value, "");
+static_assert(Same<decltype(X::d()), decltype(sizeof(0))>::value, "");
+static_assert(Same<decltype(X::e(1L)), long>::value, "");
+static_assert(Same<decltype(X::f(1L)), long>::value, "");
+
+// A different return type is still a different declaration.
+struct Y {
+  int m;
+  static auto a() -> decltype(m);
+};
+auto Y::a() -> decltype(m + 1L) { return 1; } // expected-error {{return type of out-of-line definition of 'OutOfLine::Y::a' differs from that in the declaration}}
+                                              // expected-note@-3 {{previous declaration is here}}
+
+template <class T> struct A {
+  T m;
+  static auto a() -> decltype(m);
+  static auto b() -> decltype(A::m);
+  static auto c() -> decltype(A<T>::m);
+  static auto d() noexcept(noexcept(m)) -> decltype(sizeof(m));
+  auto e() -> decltype(m);
+};
+template <class T> auto A<T>::a() -> decltype(m) { return T(); }
+template <class T> auto A<T>::b() -> decltype(A::m) { return T(); }
+template <class T> auto A<T>::c() -> decltype(A<T>::m) { return T(); }
+template <class T> auto A<T>::d() noexcept(noexcept(m)) -> decltype(sizeof(m)) { return sizeof(m); }
+template <class T> auto A<T>::e() -> decltype(m) { return m; }
+static_assert(Same<decltype(A<char>::a()), char>::value, "");
+static_assert(Same<decltype(A<char>::b()), char>::value, "");
+static_assert(Same<decltype(A<char>::c()), char>::value, "");
+void use() {
+  (void)A<int>::a();
+  (void)A<int>::b();
+  (void)A<int>::c();
+  (void)A<int>::d();
+}
+
+// 'this' is still diagnosed in the declaration of a static member function of
+// a template, and in its definition outside of the class.
+template <class T> struct Bad {
+  T m;
+  static auto f() -> decltype(this->m); // expected-error {{'this' cannot be used in a static member function declaration}}
+};
+template <class T> auto Bad<T>::f() -> decltype(this->m) { return T(); } // expected-error {{'this' cannot be used in a static member function declaration}}
+} // namespace OutOfLine

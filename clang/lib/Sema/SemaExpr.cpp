@@ -2071,7 +2071,12 @@ static PredefinedIdentKind getPredefinedExprKind(tok::TokenKind Kind) {
 /// to determine the value of a PredefinedExpr. This can be either a
 /// block, lambda, captured statement, function, otherwise a nullptr.
 static Decl *getPredefinedExprDecl(DeclContext *DC) {
-  while (DC && !isa<BlockDecl, CapturedDecl, FunctionDecl, ObjCMethodDecl>(DC))
+  // The hidden function of a do-expression or match that is not in a function
+  // (a namespace-scope initializer, a default member initializer, a default
+  // argument) is not one: the identifier is as it is outside of a function.
+  while (DC &&
+         (!isa<BlockDecl, CapturedDecl, FunctionDecl, ObjCMethodDecl>(DC) ||
+          isDoExprBodyContext(DC)))
     DC = DC->getParent();
   return cast_or_null<Decl>(DC);
 }
@@ -8210,48 +8215,106 @@ bool Sema::EvaluateMemberMacroInvocation(
       TemplateArgs);
 }
 
-/// Calls \p Visit with each part of a pattern-matching test or of a match
-/// (C++29), none of which is a child of its node; \p S is anything else, there
-/// is nothing to call. The second argument is true for the parts that are
-/// alternatives of one another (the handlers and the rest of the condition of
-/// each candidate of an expanded condition, the guards and the handlers of the
-/// arms of a match): only one of them runs.
-static void
-forEachMatchPart(const Stmt *S,
-                 llvm::function_ref<void(const Stmt *, bool)> Visit) {
-  auto VisitGuard = [&](const MatchGuard &Guard, bool Alternative) {
-    Visit(Guard.Init, Alternative);
-    if (Guard.ConditionVariable)
-      Visit(Guard.ConditionVariable->getInit(), Alternative);
-    Visit(Guard.Condition, Alternative);
+namespace {
+/// The parts of a pattern-matching test or of a match (C++29), none of which is
+/// a child of its node.
+struct MatchPartList {
+  /// What is evaluated whichever alternative runs: the subject, the
+  /// init-statement and the preamble of a match, the guard that a test was
+  /// written with.
+  SmallVector<const Stmt *, 8> Always;
+
+  /// A path that the evaluation of a match or of an expanded condition can
+  /// take: the code of one candidate of one arm.
+  struct Alternative {
+    /// The source arm that the alternative is a candidate of (the candidates
+    /// of an or-pattern are alternatives of one another, and of the arms that
+    /// follow: a guard that fails goes on to the next arm).
+    unsigned Group;
+    /// The guard: it is evaluated before the rest, and when it fails the
+    /// evaluation goes on to the following groups.
+    SmallVector<const Stmt *, 4> Guard;
+    /// The rest of the condition and the increment, or the handler of an arm.
+    SmallVector<const Stmt *, 4> Body;
+    /// The handler of the statement that a test is the condition of
+    /// (`if (case P = e) handler`): the else branch of the statement is its
+    /// alternative.
+    const Stmt *StatementHandler = nullptr;
   };
+  SmallVector<Alternative, 8> Alternatives;
+};
+} // namespace
+
+static void getMatchGuardParts(const MatchGuard &Guard,
+                               SmallVectorImpl<const Stmt *> &Out) {
+  Out.push_back(Guard.Init);
+  if (Guard.ConditionVariable)
+    Out.push_back(Guard.ConditionVariable->getInit());
+  Out.push_back(Guard.Condition);
+}
+
+/// Collects the parts of a pattern-matching test or of a match; \p S is
+/// anything else, there are none and false is returned.
+static bool getMatchParts(const Stmt *S, MatchPartList &Parts) {
   if (const auto *Test = dyn_cast<MatchTestExpr>(S)) {
     if (const VarDecl *HoldingVar = Test->getHoldingVar())
-      Visit(HoldingVar->getInit(), false);
-    Visit(Test->getSubject(), false);
-    VisitGuard(Test->getGuard(), false);
+      Parts.Always.push_back(HoldingVar->getInit());
+    Parts.Always.push_back(Test->getSubject());
+    // The candidates of an expanded condition are alternatives of one another
+    // (only one runs), and have the guard, the rest of the condition and the
+    // handler of the statement of their own (copies of what was written: the
+    // guard that was written is not run then).
+    if (Test->getInstantiations().empty())
+      getMatchGuardParts(Test->getGuard(), Parts.Always);
     for (const MatchTestInstantiation &Instantiation :
          Test->getInstantiations()) {
-      VisitGuard(Instantiation.Guard, true);
-      Visit(Instantiation.Condition, true);
-      Visit(Instantiation.Handler, true);
-      Visit(Instantiation.Increment, true);
+      MatchPartList::Alternative &Candidate = Parts.Alternatives.emplace_back();
+      Candidate.Group = 0;
+      getMatchGuardParts(Instantiation.Guard, Candidate.Guard);
+      Candidate.Body.push_back(Instantiation.Condition);
+      Candidate.Body.push_back(Instantiation.Increment);
+      Candidate.StatementHandler = Instantiation.Handler;
     }
-  } else if (const auto *Select = dyn_cast<MatchSelectExpr>(S)) {
-    Visit(Select->getInitStmt(), false);
+    return true;
+  }
+  if (const auto *Select = dyn_cast<MatchSelectExpr>(S)) {
+    Parts.Always.push_back(Select->getInitStmt());
     if (const VarDecl *HoldingVar = Select->getHoldingVar())
-      Visit(HoldingVar->getInit(), false);
-    Visit(Select->getSubject(), false);
+      Parts.Always.push_back(HoldingVar->getInit());
+    Parts.Always.push_back(Select->getSubject());
     for (const Stmt *Statement : Select->getPreamble())
-      Visit(Statement, false);
-    for (const MatchCase &Case : Select->getCases()) {
-      VisitGuard(Case.Guard, true);
-      Visit(Case.Handler, true);
+      Parts.Always.push_back(Statement);
+    // The arms are alternatives of one another. The arms as they were written
+    // are the ones that hold the interpolated arguments themselves: the
+    // candidates of an expanded match are copies of them (an or-pattern has a
+    // candidate for each alternative, and a copy of the argument is not the
+    // argument).
+    for (auto [Index, Case] : llvm::enumerate(Select->getCases())) {
+      MatchPartList::Alternative &Candidate = Parts.Alternatives.emplace_back();
+      Candidate.Group = Index;
+      getMatchGuardParts(Case.Guard, Candidate.Guard);
+      Candidate.Body.push_back(Case.Handler);
     }
-    for (const MatchCaseInstantiation &Case : Select->getCaseInstantiations()) {
-      VisitGuard(Case.Guard, true);
-      Visit(Case.Handler, true);
-    }
+    return true;
+  }
+  return false;
+}
+
+/// Calls \p Visit with each part of a pattern-matching test or of a match;
+/// \p S is anything else, there is nothing to call.
+static void
+forEachMatchPart(const Stmt *S, llvm::function_ref<void(const Stmt *)> Visit) {
+  MatchPartList Parts;
+  if (!getMatchParts(S, Parts))
+    return;
+  for (const Stmt *Part : Parts.Always)
+    Visit(Part);
+  for (const MatchPartList::Alternative &Alternative : Parts.Alternatives) {
+    for (const Stmt *Part : Alternative.Guard)
+      Visit(Part);
+    for (const Stmt *Part : Alternative.Body)
+      Visit(Part);
+    Visit(Alternative.StatementHandler);
   }
 }
 
@@ -8263,35 +8326,132 @@ namespace {
 /// chains back to the tracked ones. Lambda bodies are not visited: they are
 /// a separate function, and an expression argument cannot be interpolated
 /// into one.
+///
+/// The arms of a match, the candidates of an expanded case condition and the
+/// branches of an if statement are alternatives of one another (only one of
+/// them runs): what is evaluated whichever of them runs counts as it is
+/// written, and of the alternatives the one that evaluates an argument the most
+/// counts.
 class MacroArgumentUseCounter
     : public ConstEvaluatedExprVisitor<MacroArgumentUseCounter> {
   using Inherited = ConstEvaluatedExprVisitor<MacroArgumentUseCounter>;
+  using UseMap = llvm::SmallDenseMap<const Expr *, unsigned, 8>;
+  using RangeKey = std::pair<SourceLocation::UIntTy, SourceLocation::UIntTy>;
 
   const llvm::SmallPtrSetImpl<const OpaqueValueExpr *> &Tracked;
   llvm::SmallPtrSet<const OpaqueValueExpr *, 16> Visited;
-  /// Whether an appearance counts as an evaluation. The arms of a match and the
-  /// candidates of an expanded case condition are alternatives of one another
-  /// (only one runs): they are searched for lambdas and not counted.
-  bool CountUses = true;
+  /// Where the handlers of the expanded case conditions in the condition of an
+  /// if statement that is visited go: they are its then branch, and the else
+  /// branch is their alternative. Null elsewhere, and the handlers count as
+  /// they are written.
+  UseMap *StatementHandlerUses = nullptr;
+  /// The handlers of expanded case conditions that were counted: a condition
+  /// with one candidate has the statement that it is the condition of for its
+  /// handler (the same node), which is not counted twice.
+  llvm::SmallPtrSet<const Stmt *, 4> CountedHandlers;
+  /// The number of uses counted so far (the sum of the uses), whichever way the
+  /// sets of uses are swapped.
+  unsigned Evaluations = 0;
+  /// The argument that each range of source locations of an interpolated
+  /// argument is the range of (the range of a copy of it is the same).
+  llvm::DenseMap<RangeKey, const Expr *> TrackedByRange;
+
+  /// The uses in \p S, which are not added to the uses so far; the handlers
+  /// of the case conditions in it go to \p Handlers if it is given.
+  UseMap countUses(const Stmt *S, UseMap *Handlers = nullptr) {
+    UseMap Counted;
+    if (!S)
+      return Counted;
+    llvm::SaveAndRestore<UseMap *> Sink(StatementHandlerUses, Handlers);
+    std::swap(Counted, Uses);
+    this->Visit(S);
+    std::swap(Counted, Uses);
+    return Counted;
+  }
+  UseMap countUses(ArrayRef<const Stmt *> Parts, UseMap *Handlers = nullptr) {
+    UseMap Counted;
+    for (const Stmt *Part : Parts)
+      addUses(Counted, countUses(Part, Handlers));
+    return Counted;
+  }
+  static void addUses(UseMap &To, const UseMap &From) {
+    for (const auto &[Argument, N] : From)
+      To[Argument] += N;
+  }
+  static void maxUses(UseMap &To, const UseMap &From) {
+    for (const auto &[Argument, N] : From)
+      To[Argument] = std::max(To[Argument], N);
+  }
 
   void visitMatchParts(const Stmt *S) {
-    forEachMatchPart(S, [&](const Stmt *Part, bool Alternative) {
-      if (!Part)
-        return;
-      llvm::SaveAndRestore<bool> NotCounted(CountUses,
-                                            CountUses && !Alternative);
-      this->Visit(Part);
-    });
+    MatchPartList Parts;
+    if (!getMatchParts(S, Parts))
+      return;
+    for (const Stmt *Part : Parts.Always)
+      if (Part)
+        this->Visit(Part);
+
+    // A path is the guards of the arms that failed before it, and its own
+    // guard and body: the arms that precede an arm are evaluated when it runs.
+    // The handlers of the statement are counted apart from the rest of the
+    // path: the else branch of the statement is their alternative.
+    UseMap Failed, Longest, LongestHandlers;
+    for (size_t I = 0, N = Parts.Alternatives.size(); I != N;) {
+      size_t GroupEnd = I;
+      while (GroupEnd != N && Parts.Alternatives[GroupEnd].Group ==
+                                  Parts.Alternatives[I].Group)
+        ++GroupEnd;
+      UseMap GroupGuard;
+      for (; I != GroupEnd; ++I) {
+        const MatchPartList::Alternative &Candidate = Parts.Alternatives[I];
+        UseMap Guard = countUses(Candidate.Guard);
+        UseMap Handlers;
+        UseMap Path = Failed;
+        addUses(Path, Guard);
+        addUses(Path, countUses(Candidate.Body, &Handlers));
+        addUses(Handlers, countUses(Candidate.StatementHandler));
+        if (Candidate.StatementHandler)
+          CountedHandlers.insert(Candidate.StatementHandler);
+        maxUses(Longest, Path);
+        maxUses(LongestHandlers, Handlers);
+        maxUses(GroupGuard, Guard);
+      }
+      addUses(Failed, GroupGuard);
+    }
+    maxUses(Longest, Failed);
+    addUses(Uses, Longest);
+    addUses(StatementHandlerUses ? *StatementHandlerUses : Uses,
+            LongestHandlers);
   }
 
 public:
-  llvm::SmallDenseMap<const OpaqueValueExpr *, unsigned, 8> Uses;
+  /// The number of evaluations of each argument, by the expression it was
+  /// written as (see getArgumentKey).
+  UseMap Uses;
   SmallVector<const LambdaExpr *, 2> Lambdas;
+
+  static RangeKey getRangeKey(const OpaqueValueExpr *E) {
+    return {E->getBeginLoc().getRawEncoding(), E->getEndLoc().getRawEncoding()};
+  }
+
+  /// What identifies the argument that \p E stands for: each interpolation of
+  /// the argument has an opaque value of its own, and they all have the
+  /// argument as their source. Uses of different interpolations of the same
+  /// argument are uses of one argument: the one that is written in an arm and
+  /// the one that is written in another arm are alternatives of one another,
+  /// and the one in the subject and the one in an arm are not.
+  static const Expr *getArgumentKey(const OpaqueValueExpr *E) {
+    const Expr *Source = E->getSourceExpr();
+    return Source ? Source : E;
+  }
 
   MacroArgumentUseCounter(
       const ASTContext &Ctx,
       const llvm::SmallPtrSetImpl<const OpaqueValueExpr *> &Tracked)
-      : Inherited(Ctx), Tracked(Tracked) {}
+      : Inherited(Ctx), Tracked(Tracked) {
+    for (const OpaqueValueExpr *E : Tracked)
+      TrackedByRange.try_emplace(getRangeKey(E), getArgumentKey(E));
+  }
 
   void VisitOpaqueValueExpr(const OpaqueValueExpr *E) {
     // An interpolated argument is a *unique* opaque value, emitted in place:
@@ -8300,13 +8460,26 @@ public:
     // nested macro's interpolation, whose source leads back to this macro's
     // arguments.
     if (Tracked.contains(E)) {
-      if (CountUses)
-        ++Uses[E];
+      ++Uses[getArgumentKey(E)];
+      ++Evaluations;
       return;
     }
     if (E->isUnique()) {
-      if (const Expr *Src = E->getSourceExpr())
-        this->Visit(Src);
+      const Expr *Src = E->getSourceExpr();
+      if (!Src)
+        return;
+      unsigned Before = Evaluations;
+      this->Visit(Src);
+      // The code that an expanded case condition has for its handler is a
+      // copy of what was written, and a copy of an interpolated argument (and
+      // of the expression that it is the source of) is another node, not the
+      // argument: it is the argument that is written at the place of the
+      // argument.
+      if (Evaluations == Before)
+        if (const Expr *Argument = TrackedByRange.lookup(getRangeKey(E))) {
+          ++Uses[Argument];
+          ++Evaluations;
+        }
       return;
     }
     // A *bound* opaque value (a pseudo-object's, an array-init loop's) can
@@ -8334,6 +8507,24 @@ public:
     Lambdas.push_back(LE);
     Inherited::VisitLambdaExpr(LE);
   }
+  void VisitIfStmt(const IfStmt *S) {
+    // The branches are alternatives of one another; so are the handlers of the
+    // candidates of an expanded case condition (they are not the branch of the
+    // statement) and the else branch.
+    if (const Stmt *Init = S->getInit())
+      this->Visit(Init);
+    if (const Stmt *ConditionVariable = S->getConditionVariableDeclStmt())
+      this->Visit(ConditionVariable);
+    UseMap Then;
+    if (const Expr *Condition = S->getCond()) {
+      llvm::SaveAndRestore<UseMap *> Handlers(StatementHandlerUses, &Then);
+      this->Visit(Condition);
+    }
+    if (!CountedHandlers.contains(S->getThen()))
+      addUses(Then, countUses(S->getThen()));
+    maxUses(Then, countUses(S->getElse()));
+    addUses(Uses, Then);
+  }
   // The parts of a pattern-matching test and of a match (C++29) are not
   // children of their nodes.
   void VisitMatchTestExpr(const MatchTestExpr *E) { visitMatchParts(E); }
@@ -8358,7 +8549,7 @@ static bool stmtContains(const Stmt *Haystack, const Stmt *Needle) {
     if (Child && stmtContains(Child, Needle))
       return true;
   bool Found = false;
-  forEachMatchPart(Haystack, [&](const Stmt *Part, bool) {
+  forEachMatchPart(Haystack, [&](const Stmt *Part) {
     Found = Found || (Part && stmtContains(Part, Needle));
   });
   return Found;
@@ -8391,14 +8582,19 @@ static bool CheckMacroArgumentEvaluation(Sema &S, ArrayRef<Stmt *> Expansion,
         return true;
       }
 
+  // The interpolations of one argument are one argument (MacroArgumentUseCounter
+  // counts them together, so that the ones that are in different alternatives
+  // of a match are not taken for uses on one path).
   SmallVector<OpaqueValueExpr *, 4> Used;
+  llvm::SmallPtrSet<const Expr *, 4> UsedArguments;
   for (OpaqueValueExpr *OVE : ArgOVEs) {
-    unsigned N = Counter.Uses.lookup(OVE);
+    const Expr *Argument = MacroArgumentUseCounter::getArgumentKey(OVE);
+    unsigned N = Counter.Uses.lookup(Argument);
     if (N > 1) {
       S.Diag(OVE->getExprLoc(), diag::err_macro_argument_evaluated_twice);
       return true;
     }
-    if (N == 1)
+    if (N == 1 && UsedArguments.insert(Argument).second)
       Used.push_back(OVE);
   }
   for (OpaqueValueExpr *Outer : Used)
@@ -8429,19 +8625,6 @@ bool Sema::CheckMacroArgumentEvaluation(const TokenSequenceData &Expansion,
   collectInterpolatedArguments(Expansion, ArgOVEs);
   return ::CheckMacroArgumentEvaluation(*this, Stmts, ArgOVEs);
 }
-
-/// The status of a macro invocation record (remark_macro_invocation).
-enum MacroInvocationStatus : unsigned {
-  /// The body returned an expansion.
-  MIS_Expanded = 0,
-  /// The body reported located errors and returned: its records are
-  /// delivered.
-  MIS_LocatedError = 1,
-  /// Every other failure: no records are delivered.
-  MIS_Failed = 2,
-  /// The body asked to wait for instantiation.
-  MIS_Deferred = 3,
-};
 
 /// Drops references past 4096, hovers past 1024 or past 256 KiB of text,
 /// links past 4096, from Diags in place; returns true when it dropped any.
@@ -8524,14 +8707,14 @@ static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
 /// the extent.
 static void emitMacroInvocationRecord(Sema &S, Expr *Fn,
                                       SourceLocation RParenLoc,
-                                      unsigned Status, uint64_t Expansion,
-                                      bool Truncated) {
+                                      MacroInvocationStatus Status,
+                                      uint64_t Expansion, bool Truncated) {
   std::optional<CharSourceRange> Range = mapRecordRange(
       S.getSourceManager(), S.getLangOpts(), Fn->getExprLoc(), RParenLoc);
   if (!Range)
     return;
   PartialDiagnostic PD = S.PDiag(diag::remark_macro_invocation);
-  PD << Status << Expansion << unsigned(Truncated) << *Range;
+  PD << unsigned(Status) << Expansion << unsigned(Truncated) << *Range;
   emitMacroRecordRemark(S, Range->getBegin(), PD);
 }
 
@@ -21727,10 +21910,13 @@ MarkVarDeclODRUsed(ValueDecl *V, SourceLocation Loc, Sema &SemaRef,
                    const unsigned *const FunctionScopeIndexToStopAt = nullptr) {
   // Keep track of used but undefined variables.
   // FIXME: We shouldn't suppress this warning for static data members.
-  VarDecl *Var = V->getPotentiallyDecomposedVarDecl();
-  assert(Var && "expected a capturable variable");
+  // The result name of a postcondition is captured, and is not a variable:
+  // there is nothing to keep track of.
+  VarDecl *Var =
+      isa<ResultNameDecl>(V) ? nullptr : V->getPotentiallyDecomposedVarDecl();
+  assert((Var || isa<ResultNameDecl>(V)) && "expected a capturable variable");
 
-  if (Var->hasDefinition(SemaRef.Context) == VarDecl::DeclarationOnly &&
+  if (Var && Var->hasDefinition(SemaRef.Context) == VarDecl::DeclarationOnly &&
       (!Var->isExternallyVisible() || Var->isInline() ||
        SemaRef.isExternalWithNoLinkageType(Var)) &&
       !(Var->isStaticDataMember() && Var->hasInit())) {
@@ -21746,7 +21932,7 @@ MarkVarDeclODRUsed(ValueDecl *V, SourceLocation Loc, Sema &SemaRef,
                              /*BuildAndDiagnose*/ true, CaptureType,
                              DeclRefType, FunctionScopeIndexToStopAt);
 
-  if (SemaRef.LangOpts.CUDA && Var->hasGlobalStorage()) {
+  if (SemaRef.LangOpts.CUDA && Var && Var->hasGlobalStorage()) {
     auto *FD = dyn_cast_or_null<FunctionDecl>(SemaRef.CurContext);
     auto VarTarget = SemaRef.CUDA().IdentifyTarget(Var);
     auto UserTarget = SemaRef.CUDA().IdentifyTarget(FD);
@@ -22366,6 +22552,14 @@ bool Sema::tryCaptureVariable(
          isa<ExpansionStmtDecl>(VarDC))
     VarDC = VarDC->getParent();
 
+  // The result name is declared in the context that the specifier is in, and
+  // the closure type of a lambda in the predicate is in the context around it
+  // when that context is an export declaration or a linkage specification:
+  // the walk from the lambda to the declaration of the variable would never
+  // meet it.
+  while (isa<ResultNameDecl>(Var) && isa<ExportDecl, LinkageSpecDecl>(VarDC))
+    VarDC = VarDC->getParent();
+
   // A variable declared in a do-expression body is never captured: the body
   // introduces block scope, not function scope, so there is no boundary for a
   // capture to cross. The synthetic DeclContext it lives in only looks like
@@ -22751,57 +22945,6 @@ bool Sema::tryCaptureVariable(
         return true;
     }
   } while (!VarDC->Equals(DC));
-
-
-#if 0
-  const unsigned VarDeclScopeIndex = FunctionScopesIndex;
-
-  struct ContractScope {
-    unsigned Index;
-    SourceLocation Loc;
-  };
-
-  SmallVector<ContractScope, 4> ContractFunctionScopeIdxs;
-  auto *CurContract = getCurrentContractEntry();
-  auto *Currentcontract = Contract
-  while (CurContract) {
-    ContractFunctionScopeIdxs.push_back(
-        {CurContract->FunctionIndex, CurContract->KeywordLoc});
-    CurContract = CurContract->Previous;
-  }
-  // Get rid of contracts in function scopes that we don't care about. Either
-  // because they're non-lexical, or because they fully enclose the variable
-  // declaration we care about.
-  llvm::erase_if(ContractFunctionScopeIdxs, [&](const ContractScope &ScopeLoc) {
-    if (ScopeLoc.Index > MaxFunctionScopesIndex)
-      return true;
-    if (ScopeLoc.Index < VarDeclScopeIndex)
-      return true;
-    return false;
-  });
-
-  SourceLocation InterveiningContractLoc;
-  auto HasInterveningContract = [&](unsigned CurScopeIndex) -> bool {
-    for (auto &IndexLoc : ContractFunctionScopeIdxs) {
-      if (IndexLoc.Index < CurScopeIndex) {
-        InterveiningContractLoc = IndexLoc.Loc;
-        return true;
-      }
-    }
-    return false;
-  };
-  SourceLocation ContractBelowLoc;
-  auto HasContractBelow = [&](unsigned CurScopeIndex) -> bool {
-    for (auto &IndexLoc : ContractFunctionScopeIdxs) {
-      if (IndexLoc.Index >= CurScopeIndex) {
-        ContractBelowLoc = IndexLoc.Loc;
-        return true;
-      }
-    }
-    return false;
-  };
-#endif
-
 
   ConstificationInfo ConstTracker;
 
@@ -23445,15 +23588,30 @@ void Sema::CleanupVarDeclMarking() {
          "MarkVarDeclODRUsed failed to cleanup MaybeODRUseExprs?");
 }
 
-static LambdaScopeInfo *getLambdaForPotentialCapture(Sema &SemaRef,
-                                                     ValueDecl *Var) {
-  VarDecl *VD = Var->getPotentiallyDecomposedVarDecl();
-  if (!VD)
-    return nullptr;
-
-  const bool RefersToEnclosingScope =
-      (SemaRef.CurContext != VD->getDeclContext() &&
-       VD->getDeclContext()->isFunctionOrMethod() && VD->hasLocalStorage());
+/// \param InContractOfDeclarator whether the entities that the function
+/// contract specifier of a declarator that is parsed with the declarator
+/// refers to are considered too: the parameters of the declarator, which are
+/// declared in the context that the declarator is in until the function is
+/// made, and the result name, which is not a variable.
+static LambdaScopeInfo *
+getLambdaForPotentialCapture(Sema &SemaRef, ValueDecl *Var,
+                             bool InContractOfDeclarator = false) {
+  // A result name is neither of the two.
+  VarDecl *VD = isa<VarDecl, BindingDecl>(Var)
+                    ? Var->getPotentiallyDecomposedVarDecl()
+                    : nullptr;
+  bool RefersToEnclosingScope = false;
+  if (VD) {
+    RefersToEnclosingScope =
+        (SemaRef.CurContext != VD->getDeclContext() &&
+         VD->getDeclContext()->isFunctionOrMethod() && VD->hasLocalStorage());
+    if (!RefersToEnclosingScope && InContractOfDeclarator &&
+        isa<ParmVarDecl>(VD) && !VD->getDeclContext()->isFunctionOrMethod())
+      RefersToEnclosingScope =
+          SemaRef.getContractScopeForContext(VD->getDeclContext()) != nullptr;
+  } else if (InContractOfDeclarator && isa<ResultNameDecl>(Var)) {
+    RefersToEnclosingScope = SemaRef.CurContext != Var->getDeclContext();
+  }
   if (!RefersToEnclosingScope)
     return nullptr;
 
@@ -23467,7 +23625,8 @@ static LambdaScopeInfo *getLambdaForPotentialCapture(Sema &SemaRef,
 
 static void DoMarkPotentialCapture(Sema &SemaRef, SourceLocation Loc,
                                    ValueDecl *Var, Expr *E) {
-  if (LambdaScopeInfo *LSI = getLambdaForPotentialCapture(SemaRef, Var)) {
+  if (LambdaScopeInfo *LSI = getLambdaForPotentialCapture(
+          SemaRef, Var, /*InContractOfDeclarator=*/true)) {
     // If a variable could potentially be odr-used, defer marking it so
     // until we finish analyzing the full expression for any lvalue-to-rvalue
     // or discarded value conversions that would obviate odr-use.
@@ -23478,8 +23637,10 @@ static void DoMarkPotentialCapture(Sema &SemaRef, SourceLocation Loc,
     //
     // FIXME: We can simplify this a lot after implementing P0588R1.
     assert(E && "Capture variable should be used in an expression.");
-    VarDecl *VD = Var->getPotentiallyDecomposedVarDecl();
-    if (!Var->getType()->isReferenceType() ||
+    VarDecl *VD = isa<VarDecl, BindingDecl>(Var)
+                      ? Var->getPotentiallyDecomposedVarDecl()
+                      : nullptr;
+    if (!Var->getType()->isReferenceType() || !VD ||
         !VD->isUsableInConstantExpressions(SemaRef.Context))
       LSI->addPotentialCapture(E->IgnoreParens());
   }
@@ -23853,12 +24014,19 @@ MarkExprReferenced(Sema &SemaRef, SourceLocation Loc, Decl *D, Expr *E,
 
   if (auto *Result = dyn_cast<ResultNameDecl>(D)) {
     Result->setReferenced();
-    if (!Result->isInvalidDecl() &&
-        isOdrUseContext(SemaRef) == OdrUseContext::Used) {
-      QualType CaptureType, DeclRefType;
-      SemaRef.tryCaptureVariable(Result, Loc, TryCaptureKind::Implicit,
-                                SourceLocation(), true, CaptureType,
-                                DeclRefType, nullptr);
+    if (!Result->isInvalidDecl()) {
+      OdrUseContext OdrUse = isOdrUseContext(SemaRef);
+      if (OdrUse == OdrUseContext::Used) {
+        QualType CaptureType, DeclRefType;
+        SemaRef.tryCaptureVariable(Result, Loc, TryCaptureKind::Implicit,
+                                   SourceLocation(), true, CaptureType,
+                                   DeclRefType, nullptr);
+      } else if (OdrUse == OdrUseContext::Dependent) {
+        // As a variable that a generic lambda names: the lambda captures it
+        // (when it has the capture default that does) where it is defined, and
+        // the specializations of it that are made later find the capture.
+        DoMarkPotentialCapture(SemaRef, Loc, Result, E);
+      }
     }
     return;
   }

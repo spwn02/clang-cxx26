@@ -949,14 +949,21 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
   ParseIdentifier: {    // primary-expression: identifier
                         // unqualified-id: identifier
                         // constant: enumeration-constant
-    if (isPrefixMatchTestExpression())
-      return ParseMatchTestExpression();
+    // A match test and a match selection are primary-expressions
+    // ([P2688R6] 5.1), so the postfix operators apply to them: `match (...) {
+    // ... }.member`, like the do-expression, which is the same grammar.
+    if (isPrefixMatchTestExpression()) {
+      Res = ParseMatchTestExpression();
+      break;
+    }
 
     bool MissingSubjectParens = false;
     if (isPrefixMatchSelection(/*StatementContext=*/false,
                                /*MissingCasePatternLoc=*/nullptr,
-                               &MissingSubjectParens))
-      return ParseMatchSelection(/*IsStatement=*/false, MissingSubjectParens);
+                               &MissingSubjectParens)) {
+      Res = ParseMatchSelection(/*IsStatement=*/false, MissingSubjectParens);
+      break;
+    }
 
     // Turn a potentially qualified name into a annot_typename or
     // annot_cxxscope if it would be valid.  This handles things like x::y, etc.

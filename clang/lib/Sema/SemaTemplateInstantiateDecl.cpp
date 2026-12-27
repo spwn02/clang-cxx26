@@ -5786,14 +5786,16 @@ TemplateDeclInstantiator::SubstFunctionType(FunctionDecl *D,
 
   CXXRecordDecl *ThisContext = nullptr;
   Qualifiers ThisTypeQuals;
+  bool ThisIsStaticDeclaration = false;
   if (CXXMethodDecl *Method = dyn_cast<CXXMethodDecl>(D)) {
     ThisContext = cast<CXXRecordDecl>(Owner);
     ThisTypeQuals = Method->getFunctionObjectParameterType().getQualifiers();
+    ThisIsStaticDeclaration = Method->isStatic();
   }
 
   TypeSourceInfo *NewTInfo = SemaRef.SubstFunctionDeclType(
       OldTInfo, TemplateArgs, D->getTypeSpecStartLoc(), D->getDeclName(),
-      ThisContext, ThisTypeQuals, EvaluateConstraints);
+      ThisContext, ThisTypeQuals, EvaluateConstraints, ThisIsStaticDeclaration);
   if (!NewTInfo)
     return nullptr;
 
@@ -7873,6 +7875,28 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   //  - as long as we have a ParmVarDecl whose parent is non-dependent and
   //    whose type is not instantiation dependent, do nothing to the decl
   //  - otherwise find its instantiated decl.
+  // The closure type of a lambda-expression that the transformation made again
+  // in a function that does not depend on the template arguments (the lambda in
+  // the handler of a case condition, copied for each candidate) is the type
+  // of the copy: what names the original closure type (the template argument
+  // of a specialization that the lambda was passed to) names the new one.
+  if (auto *Closure = dyn_cast<CXXRecordDecl>(D);
+      Closure && Closure->isLambda() && !ParentDependsOnArgs &&
+      CurrentInstantiationScope)
+    if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
+      if (auto *Rebuilt = Found->dyn_cast<Decl *>())
+        return cast<NamedDecl>(Rebuilt);
+  // The result name of a postcondition of a function that is not a template, as
+  // a generic lambda in the predicate names it (the lambda captures it): the
+  // generic lambda is instantiated when it is called, in the predicate, and the
+  // result name is not a local of that instantiation.
+  if (isa<ResultNameDecl>(D) && !ParentDependsOnArgs) {
+    if (CurrentInstantiationScope)
+      if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
+        if (auto *Rebuilt = Found->dyn_cast<Decl *>())
+          return cast<NamedDecl>(Rebuilt);
+    return D;
+  }
   if (isa<ParmVarDecl>(D) && !ParentDependsOnArgs) {
     // A function that is rebuilt although nothing in it depends on the
     // template arguments (a lambda in the handler of a case condition that is

@@ -304,7 +304,13 @@ static const Decl *getOutermostFuncOrBlockContext(const Decl *D) {
   const Decl *Ret = nullptr;
   const DeclContext *DC = D->getDeclContext();
   while (DC->getDeclKind() != Decl::TranslationUnit) {
-    if (isa<FunctionDecl>(DC) || isa<BlockDecl>(DC))
+    // The hidden function of a do-expression or match body is not a function of
+    // the program (see FunctionDecl::isDoExprBody): it is not inline and has no
+    // linkage, and a static local variable or a local class of a lambda in the
+    // initializer that holds the body takes its linkage from that lambda, as it
+    // does in an initializer without the body.
+    if ((isa<FunctionDecl>(DC) && !isDoExprBodyContext(DC)) ||
+        isa<BlockDecl>(DC))
       Ret = cast<Decl>(DC);
     DC = DC->getParent();
   }
