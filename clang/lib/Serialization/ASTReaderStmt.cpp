@@ -3693,6 +3693,13 @@ Expr *ASTReader::ReadSubExpr() {
 // stack. Evaluation terminates when we see a STMT_STOP record, and
 // the single remaining expression on the stack is our result.
 Stmt *ASTReader::ReadStmtFromStream(ModuleFile &F) {
+  // Whether the statement is read for something that is being read (the
+  // expression of a type, of a declaration), and not for itself (the body of a
+  // function, the initializer of a variable, that Sema asks for), and where the
+  // variables with a deduced type that it declares begin in the list of those
+  // whose type is not read yet.
+  const bool ReadForAnotherRead = ReadingKind != Read_None;
+  const size_t FirstPendingVarType = PendingDeducedVarTypes.size();
   ReadingKindTracker ReadingKind(Read_Stmt, *this);
   llvm::BitstreamCursor &Cursor = F.DeclsCursor;
 
@@ -5375,5 +5382,33 @@ Stmt *ASTReader::ReadStmtFromStream(ModuleFile &F) {
 Done:
   assert(StmtStack.size() > PrevNumStmts && "Read too many sub-stmts!");
   assert(StmtStack.size() == PrevNumStmts + 1 && "Extra expressions on stack!");
-  return StmtStack.pop_back_val();
+  Stmt *Result = StmtStack.pop_back_val();
+
+  // The type of a variable that has a deduced type is read when the outermost
+  // read is done (finishPendingActions), because it can refer back to the
+  // variable. A statement that is read for another read can be used before
+  // that: a type that has an expression is made as soon as the expression is
+  // read, and what identifies the type is the profile of the expression, in
+  // which a variable that a do-expression declares has its type (see
+  // StmtProfiler). The variables are complete once the statement is read, so
+  // the types of the ones that a body of a do-expression declares are read
+  // now. Those of a function that is read for itself have theirs at the end of
+  // the read, as before.
+  if (ReadForAnotherRead &&
+      FirstPendingVarType < PendingDeducedVarTypes.size()) {
+    using PendingVarType = std::pair<VarDecl *, serialization::TypeID>;
+    auto Declared = std::stable_partition(
+        PendingDeducedVarTypes.begin() + FirstPendingVarType,
+        PendingDeducedVarTypes.end(), [](const PendingVarType &Pending) {
+          return !isDoExprBodyContext(Pending.first->getDeclContext());
+        });
+    // Taken out of the list before any type is read: reading one adds to the
+    // list, and can read a statement that takes its own out of it.
+    SmallVector<PendingVarType, 4> Resolve(Declared,
+                                           PendingDeducedVarTypes.end());
+    PendingDeducedVarTypes.erase(Declared, PendingDeducedVarTypes.end());
+    for (const auto &[VD, DeferredTypeID] : Resolve)
+      VD->setType(GetType(DeferredTypeID));
+  }
+  return Result;
 }
