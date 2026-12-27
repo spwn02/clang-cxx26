@@ -3006,8 +3006,11 @@ static bool macro_located_diagnostic(APValue &Result, ASTContext &C,
             "macro diagnostic message argument is not a constant string",
             Message))
       return true;
+    // A declaration without a source location (a builtin typedef, an
+    // implicit declaration) has no place for the note either: it is not
+    // moved to the invocation.
     const NamedDecl *ND = getReflectedNamedDecl(Entity);
-    if (!ND)
+    if (!ND || ND->getLocation().isInvalid())
       return SetAndSucceed(Result, makeBool(C, false));
     PartialDiagnostic &PD = Diagnoser(ND->getLocation(), DiagID);
     PD << StringRef(Message);
