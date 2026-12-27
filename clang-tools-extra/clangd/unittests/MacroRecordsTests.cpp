@@ -766,6 +766,68 @@ int d = owned!(e); // error-ok
               ElementsAre(Field(&Note::Message, "the error's note")));
 }
 
+TEST(MacroRecords, HeaderLoneNoteKeepsIncludedError) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A located note shown on its own is never an error: from a header it does
+  // not take the #include line, which belongs to the header's first error.
+  // (The note of a hidden warning has no located diagnostic to follow.)
+  Annotations Main(R"cpp(#include $inc[["hdr.h"]]
+int main() { return 0; } // error-ok
+)cpp");
+  llvm::StringRef Header = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro warned(token_sequence ts) {
+  (void)mx::__warning(ts[0], "hidden warning");
+  (void)mx::__note(ts[0], "warning's note");
+  return @@{ 0 };
+}
+inline int b = warned!(w);
+inline int c = undeclared_name;
+)cpp";
+  TestTU TU = TestTU::withCode(Main.code());
+  useRealLibcxx(TU);
+  TU.ExtraArgs.push_back("-Wno-macro-located-diagnostics");
+  TU.AdditionalFiles["hdr.h"] = withReflectionOperator(Header);
+  ParsedAST AST = TU.build();
+  const Diag *Error = findDiag(
+      AST, "in included file: use of undeclared identifier 'undeclared_name'");
+  ASSERT_NE(Error, nullptr);
+  EXPECT_EQ(Error->Severity, DiagnosticsEngine::Error);
+  EXPECT_EQ(Error->Range, Main.range("inc"));
+  for (const Diag &D : AST.getDiagnostics())
+    EXPECT_EQ(llvm::StringRef(D.Message).find("warning's note"),
+              llvm::StringRef::npos)
+        << D.Message;
+}
+
+TEST(MacroRecords, HeaderLoneNoteIsNotPublished) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A lone note at a declaration in a header is, like a header's warnings,
+  // not published: it is not moved to the #include line.
+  Annotations Main(R"cpp(
+#include <__meta/token_locations.h>
+#include "hdr.h"
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro plain(token_sequence ts) { return @@{ 0 }; }
+__macro lone(token_sequence ts) {
+  (void)mx::__note(@@hdr::thing, "declared in header");
+  return @@{ 0 };
+}
+int a = plain!(x);
+int b = lone!(t);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Main.code()));
+  useRealLibcxx(TU);
+  TU.AdditionalFiles["hdr.h"] = "namespace hdr { inline int thing = 0; }\n";
+  ParsedAST AST = TU.build();
+  EXPECT_THAT(AST.getDiagnostics(), IsEmpty());
+}
+
 // The [Begin, End) offsets of the first occurrence of Text in Code.
 std::pair<unsigned, unsigned> span(llvm::StringRef Code, llvm::StringRef Text) {
   size_t Begin = Code.find(Text);

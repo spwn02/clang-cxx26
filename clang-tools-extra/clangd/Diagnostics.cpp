@@ -800,11 +800,13 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
   case MacroRecordKind::Link:
     return;
   }
-  // A located note of an expression macro belongs to the located error or
-  // warning that its macro body reported just before it. Without one (a
-  // lone note, or the note of a warning that is not shown) it is shown on its
-  // own, as a diagnostic of note severity: it is the macro author's message,
-  // and no other diagnostic's note.
+  // A located note of an expression macro is a note of the last located
+  // error or warning of its expansion that is shown (LocatedParent): after
+  // a located error, the note of a hidden warning of the same body is the
+  // error's. Without one (a lone note, or a note whose located diagnostics
+  // are all hidden) it is shown on its own, as a diagnostic of note
+  // severity: it is the macro author's message, and no unrelated
+  // diagnostic's note.
   bool LoneLocatedNote = isNote(DiagLevel) &&
                          Info.getID() == diag::note_macro_located_note &&
                          (!LocatedParent || !LastDiag);
@@ -818,7 +820,12 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
   }
 
   DiagnosticConsumer::HandleDiagnostic(DiagLevel, Info);
+  // A note maps to fatal by default; a located note shown on its own is still
+  // a note, never an error: from a header it is not moved to the #include
+  // line (whose place belongs to the header's first error) and, like a
+  // header's warnings, it is not published.
   bool OriginallyError =
+      !LoneLocatedNote &&
       Info.getDiags()->getDiagnosticIDs()->isDefaultMappingAsError(
           Info.getID());
 
