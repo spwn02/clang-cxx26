@@ -1983,8 +1983,11 @@ Decl *TemplateDeclInstantiator::InstantiateTypedefNameDecl(TypedefNameDecl *D,
                                                            bool IsTypeAlias) {
   bool Invalid = false;
   TypeSourceInfo *TSI = D->getTypeSourceInfo();
+  // The type that a copy of the handler of a case condition names may be
+  // another one in the copy (the closure type of a lambda-expression, a
+  // specialization with it as an argument): SubstType tells.
   if (TSI->getType()->isInstantiationDependentType() ||
-      TSI->getType()->isVariablyModifiedType()) {
+      TSI->getType()->isVariablyModifiedType() || SemaRef.isCopyingCaseCode()) {
     TSI = SemaRef.SubstType(TSI, TemplateArgs, D->getLocation(),
                             D->getDeclName());
     if (!TSI) {
@@ -6272,6 +6275,13 @@ void Sema::InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
                                         FunctionDecl *Function) {
   if (Function->isInvalidDecl() || Function->isDependentContext() ||
       Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    return;
+  // A reference to the function from its own definition (a recursive call) is
+  // the first reference when the definition is instantiated for the deduction
+  // of the return type or by an explicit instantiation: the specifier is
+  // instantiated when the body is done (InstantiateFunctionDefinition), with
+  // the scope of the definition, which maps the parameters already.
+  if (Function->Encloses(CurContext))
     return;
   const FunctionDecl *Pattern =
       Function->getTemplateInstantiationPattern(/*ForDefinition=*/false);

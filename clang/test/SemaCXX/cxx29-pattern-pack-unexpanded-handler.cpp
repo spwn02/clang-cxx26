@@ -76,7 +76,7 @@ template <class... Ts>
 int outer_pack(Ts... ts) { return (match (1) { case _ => ts; } + ... + 0); }
 
 int expands(Pair w) {
-  return match (w) { case [auto &&first, auto &&...rest] => (int)sizeof...(rest); case _ => -1; };
+  return match (w) { case [auto &&first, auto &&...rest] => (int)sizeof...(rest); };
 }
 
 int use() { return outer_pack(1, 2) + expands(Pair{}); }

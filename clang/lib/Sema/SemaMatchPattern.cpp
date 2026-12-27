@@ -1406,12 +1406,28 @@ bool Sema::isMatchSubjectProductType(QualType Type) const {
       Type.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+/// Whether the subject of a match names a pack for an expansion outside the
+/// match: the subject itself does (see ActOnMatchSubject), or it is the product
+/// of subjects of which one does, which the variable of the product holds as
+/// they were written (see ActOnMatchSubjects).
+static bool matchSubjectNamesPack(const Sema &S, const Expr *Subject) {
+  if (Subject->containsUnexpandedParameterPack())
+    return true;
+  if (!S.isMatchSubjectProductType(Subject->getType()))
+    return false;
+  const auto *Ref = dyn_cast<DeclRefExpr>(Subject->IgnoreImpCasts());
+  const auto *Holder = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  return Holder && Holder->getInit() &&
+         Holder->getInit()->containsUnexpandedParameterPack();
+}
+
 bool Sema::isMatchLeftForInstantiation(
     Expr *Subject, ArrayRef<MatchPattern *> Patterns) const {
   Scope *S = getCurScope();
   if (!S || !S->getTemplateParamParent())
     return false;
   return Subject->isInstantiationDependent() ||
+         matchSubjectNamesPack(*this, Subject) ||
          llvm::any_of(Patterns, [](const MatchPattern *Pattern) {
            return static_cast<bool>(Pattern->getDependence() &
                                     ExprDependence::Instantiation);
@@ -1484,6 +1500,27 @@ ExprResult Sema::ActOnMatchSubjects(ArrayRef<Expr *> Subjects,
   if (Init.isInvalid())
     return ExprError();
   QualType ProductType = Context.getCanonicalTagType(Product);
+  // A subject that names a pack for an expansion outside the match
+  // (`(match (Ns, 5) {...} + ...)`) is not initialized into a variable here,
+  // as ActOnMatchSubject does not hold it: a variable cannot be declared with a
+  // pack in its initializer. The product keeps the subjects as written, and the
+  // expansion makes the product of the match that it expands (see
+  // TreeTransform::TransformMatchSelectExpr).
+  if (llvm::any_of(RebuiltSubjects, [](const Expr *Subject) {
+        return Subject->containsUnexpandedParameterPack();
+      })) {
+    HoldingVar = VarDecl::Create(
+        Context, CurContext, MatchLoc, MatchLoc, /*Id=*/nullptr, ProductType,
+        Context.getTrivialTypeSourceInfo(ProductType, MatchLoc), SC_None);
+    HoldingVar->setImplicit();
+    HoldingVar->setInit(Init.get());
+    ExprResult Ref =
+        BuildDeclRefExpr(HoldingVar, ProductType, VK_LValue, MatchLoc);
+    if (Ref.isInvalid())
+      return ExprError();
+    return ImplicitCastExpr::Create(Context, ProductType, CK_NoOp, Ref.get(),
+                                    nullptr, VK_XValue, FPOptionsOverride());
+  }
   HoldingVar = BuildVarDecl(*this, MatchLoc, ProductType, Init.get(),
                             /*IsConstexpr=*/false, IsFullExpression);
   if (HoldingVar->isInvalidDecl())
@@ -3179,7 +3216,7 @@ bool Sema::CheckCompleteMatchPatternImpl(
   // it is for a subject of a dependent type, and the pack cannot be probed
   // with an opaque value of its type.
   if (Subject && !Subject->isTypeDependent() &&
-      Subject->containsUnexpandedParameterPack())
+      matchSubjectNamesPack(*this, Subject))
     return CheckCompleteMatchPattern(nullptr, Pattern, State);
   bool PatternIsInstantiationDependent = static_cast<bool>(
       Pattern->getDependence() & ExprDependence::Instantiation);
@@ -3210,7 +3247,12 @@ bool Sema::CheckCompleteMatchPatternImpl(
       return false;
     ExpressionPattern *P = static_cast<ExpressionPattern *>(Pattern);
     MatchPatternInfo &PatternInfo = State.get(P);
-    if (P->getExpr()->isTypeDependent()) {
+    // An expression that names a pack of the template (`case Ns`) is not
+    // probed with opaque values (an opaque value does not hold an unexpanded
+    // pack): the comparison is built as it is, as for a dependent expression,
+    // and checked again for each element of the pack by the expansion.
+    if (P->getExpr()->isTypeDependent() ||
+        P->getExpr()->containsUnexpandedParameterPack()) {
       ExprResult Cond = ActOnBinOp(S, Loc, tok::TokenKind::equalequal, Subject,
                                    P->getExpr());
       if (Cond.isInvalid())

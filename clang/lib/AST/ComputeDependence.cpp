@@ -1261,9 +1261,22 @@ getMatchPatternDependence(const MatchPattern *Pattern,
   return Pattern->getDependence();
 }
 
+// The subjects of a product, as they were written: a subject that names a pack
+// for an expansion outside the match is not held by the variable of the product
+// (it is not initialized there), and the reference to the variable does not
+// show the pack.
+template <typename MatchExpr>
+static ExprDependence getMatchSubjectProductDependence(const MatchExpr *E) {
+  ExprDependence D = ExprDependence::None;
+  if (E->hasSubjectProduct())
+    for (const Expr *Element : E->getSubjectProductElements())
+      D |= Element->getDependence();
+  return D;
+}
+
 ExprDependence clang::computeDependence(MatchTestExpr *E) {
   return turnTypeToValueDependence(
-      E->getSubject()->getDependence() |
+      E->getSubject()->getDependence() | getMatchSubjectProductDependence(E) |
       getMatchPatternDependence(E->getPattern(), E->getPatternInstantiation()) |
       getMatchGuardDependence(E->getGuard()));
 }
@@ -1274,6 +1287,7 @@ ExprDependence clang::computeDependence(MatchSelectExpr *E) {
   if (const Stmt *Init = E->getInitStmt())
     D |= turnTypeToValueDependence(getMatchStmtDependence(Init));
   D |= turnTypeToValueDependence(E->getSubject()->getDependence());
+  D |= turnTypeToValueDependence(getMatchSubjectProductDependence(E));
   for (const Stmt *Statement : E->getPreamble())
     D |= turnTypeToValueDependence(getMatchStmtDependence(Statement));
   for (const MatchCaseInstantiation &Case : E->getCaseInstantiations()) {

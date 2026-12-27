@@ -20534,7 +20534,10 @@ bool Sema::checkThisInStaticMemberFunctionType(CXXMethodDecl *Method) {
   return checkThisInStaticMemberFunctionAttributes(Method);
 }
 
-bool Sema::declaratorNamesOnlyStaticMemberFunctions(const Declarator &D) {
+bool Sema::declaratorRedeclaresOnlyStaticMemberFunctions(
+    const Declarator &D,
+    std::optional<ArrayRef<DeclaratorChunk::ParamInfo>> Params,
+    bool HasEllipsis) {
   const auto *RD = dyn_cast<CXXRecordDecl>(CurContext);
   if (!RD || !D.getCXXScopeSpec().isValid())
     return false;
@@ -20557,18 +20560,109 @@ bool Sema::declaratorNamesOnlyStaticMemberFunctions(const Declarator &D) {
     return false;
   }
 
-  // An overload set of static and non-static member functions is not known to
-  // be either until the definition is matched with one of them.
   DeclContext::lookup_result Found = RD->lookup(Name);
   if (Found.empty())
     return false;
+
+  // The parameters that the declarator has. The member functions of that name
+  // that it cannot redeclare, by what is known of it before its type is
+  // complete, are not what it is: the same parameter-type-list is not both a
+  // static and a non-static member function ([over.load]), and a function
+  // template is not redeclared by a declarator that has no template-head of its
+  // own nor a function by one that has.
+  SmallVector<QualType, 8> ParamTypes;
+  bool ParamsKnown = Params.has_value();
+  bool InventedParams = false;
+  for (const DeclaratorChunk::ParamInfo &Param :
+       Params.value_or(ArrayRef<DeclaratorChunk::ParamInfo>())) {
+    const auto *PVD = dyn_cast_or_null<ParmVarDecl>(Param.Param);
+    if (!PVD || PVD->isInvalidDecl() || PVD->getType().isNull()) {
+      ParamsKnown = false;
+      break;
+    }
+    ParamTypes.push_back(PVD->getType());
+    // 'auto' in the parameter-declaration-clause makes a function template of
+    // a declarator that has no template-head of its own.
+    const auto *TTP =
+        PVD->getType().getNonReferenceType()->getAs<TemplateTypeParmType>();
+    InventedParams |= TTP && TTP->getDecl() && TTP->getDecl()->isImplicit();
+  }
+  if (ParamsKnown && ParamTypes.size() == 1 && !HasEllipsis &&
+      ParamTypes[0]->isVoidType())
+    ParamTypes.clear();
+
+  // The template-heads of the declarator that are its own: the others are those
+  // of the class templates (and partial specializations) that the declarator
+  // names the member of. Not known for an explicit specialization ('template<>')
+  // nor for a member of an implicit instantiation.
+  enum { UnknownHead, NoHead, TemplateHead } OwnHead = UnknownHead;
+  {
+    unsigned ScopeHeads = 0;
+    bool Known = true;
+    for (const DeclContext *DC = RD; DC && DC->isRecord(); DC = DC->getParent()) {
+      const auto *R = cast<CXXRecordDecl>(DC);
+      if (R->getDescribedClassTemplate() ||
+          isa<ClassTemplatePartialSpecializationDecl>(R))
+        ++ScopeHeads;
+      else if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(R))
+        Known &= CTSD->getSpecializationKind() == TSK_ExplicitSpecialization;
+    }
+    ArrayRef<TemplateParameterList *> Heads = D.getTemplateParameterLists();
+    Known &= llvm::none_of(Heads, [](const TemplateParameterList *TPL) {
+      return TPL->size() == 0;
+    });
+    if (Known && Heads.size() >= ScopeHeads)
+      OwnHead = Heads.size() == ScopeHeads ? NoHead : TemplateHead;
+  }
+
+  bool FoundStatic = false;
   for (const NamedDecl *ND : Found) {
     const FunctionDecl *FD = ND->getAsFunction();
     const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
-    if (!MD || !MD->isStatic())
+    // Something that is not a member function (a using-declaration, say) is
+    // not known to be static.
+    if (!MD)
       return false;
+
+    bool CanRedeclare = true;
+    if (ParamsKnown) {
+      const bool IsTemplate = isa<FunctionTemplateDecl>(ND->getUnderlyingDecl());
+      if (IsTemplate && OwnHead == NoHead && !InventedParams)
+        CanRedeclare = false;
+      else if (!IsTemplate && OwnHead == TemplateHead)
+        CanRedeclare = false;
+    }
+    if (CanRedeclare && ParamsKnown) {
+      // A pack is any number of parameters.
+      const bool HasPack = llvm::any_of(MD->parameters(), [](const ParmVarDecl *P) {
+        return P->isParameterPack();
+      });
+      if (!HasPack) {
+        if (MD->isVariadic() != HasEllipsis ||
+            MD->getNumParams() != ParamTypes.size()) {
+          CanRedeclare = false;
+        } else {
+          for (unsigned I = 0, N = ParamTypes.size(); I != N; ++I) {
+            QualType Old = MD->getParamDecl(I)->getType();
+            // A type that depends on a template parameter is not known to
+            // differ from the other.
+            if (Old->isDependentType() || ParamTypes[I]->isDependentType())
+              continue;
+            if (!Context.hasSameUnqualifiedType(Old, ParamTypes[I])) {
+              CanRedeclare = false;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (!CanRedeclare)
+      continue;
+    if (!MD->isStatic())
+      return false;
+    FoundStatic = true;
   }
-  return true;
+  return FoundStatic;
 }
 
 bool Sema::checkThisInStaticMemberFunctionExceptionSpec(CXXMethodDecl *Method) {

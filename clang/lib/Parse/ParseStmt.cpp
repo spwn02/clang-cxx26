@@ -327,7 +327,15 @@ Retry:
         TemplateParameterDepthRAII TParamDepthGuard(TemplateParameterDepth);
         ++TParamDepthGuard;
 
-        unsigned Errors = Diags.getNumErrors();
+        // Only an error that code cannot be generated after makes the
+        // declaration invalid: a warning that -Werror made an error (a body
+        // that is not a compound statement, an unused value) leaves the
+        // statement as it was parsed, and the expansion statement of a generic
+        // lambda or a template is instantiated with the rest of the function.
+        // An invalid declaration is instantiated as an invalid one without a
+        // diagnostic, the call of the lambda is then an expression with errors
+        // that is not an error for the code generator, and it was handed it.
+        DiagnosticErrorTrap Errors(Diags);
         StmtResult SR = ParseForStatement(TrailingElseLoc, PrecedingLabel);
         if (SR.isInvalid())
           return SR;
@@ -339,7 +347,7 @@ Retry:
           return StmtError();
         }
         ExpansionDecl->setStmt(Expansion);
-        if (Diags.getNumErrors() != Errors)
+        if (Errors.hasUnrecoverableErrorOccurred())
           ExpansionDecl->setInvalidDecl();
       }
 
@@ -2132,9 +2140,17 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   bool SelectedConstexprHandler =
       Kind == IfStatementKind::Constexpr &&
       Preparation == CaseConditionPreparation::Expanded && Then;
-  if (!Then)
+  if (!Then) {
+    // The handler of an expanded case condition is in the candidates and the
+    // statement holds an empty compound statement in its place: the check of
+    // the body that ActOnIfStmt makes would see the placeholder and not the
+    // `;` that was written.
+    if (!IsConsteval && !ElseStmt.get())
+      Actions.DiagnoseEmptyStmtBody(RParen, ThenStmt.get(),
+                                    diag::warn_empty_if_body);
     Then = new (Actions.Context) CompoundStmt(ThenStmt.get()->getBeginLoc(),
                                               ThenStmt.get()->getEndLoc());
+  }
   Source.Else = ElseStmt.get();
   if (SelectedConstexprHandler && ElseStmt.get()) {
     Source.RestoreElse = true;

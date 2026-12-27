@@ -14013,7 +14013,70 @@ void Sema::CheckBoolLikeConversion(Expr *E, SourceLocation CC) {
   ::CheckBoolLikeConversion(*this, E, CC);
 }
 
+namespace {
+/// Tells the diagnostic engine's client about what the evaluation of an
+/// expression reports (the library of the AST does not know Sema, and reports
+/// to the engine itself), but not a diagnostic that was told for the same code
+/// of a case condition already (see Sema::CaseCodeDiagnostics).
+class RepeatedCaseCodeDiagnosticFilter final : public DiagnosticConsumer {
+  Sema &S;
+  DiagnosticConsumer &Target;
+  /// Whether the last diagnostic that is not a note was not told.
+  bool Dropped = false;
+
+public:
+  RepeatedCaseCodeDiagnosticFilter(Sema &S, DiagnosticConsumer &Target)
+      : S(S), Target(Target) {}
+
+  bool IncludeInDiagnosticCounts() const override {
+    return !Dropped && Target.IncludeInDiagnosticCounts();
+  }
+
+  void HandleDiagnostic(DiagnosticsEngine::Level Level,
+                        const Diagnostic &Info) override {
+    if (Level != DiagnosticsEngine::Note) {
+      SmallString<128> Text;
+      Info.FormatDiagnostic(Text);
+      Dropped = S.isRepeatedCaseCodeDiagnostic(Info.getLocation(), Info.getID(),
+                                               Text);
+    }
+    if (!Dropped)
+      Target.HandleDiagnostic(Level, Info);
+  }
+};
+
+/// Puts a RepeatedCaseCodeDiagnosticFilter in front of the client of the
+/// engine while the code of a case condition is being analyzed.
+class RepeatedCaseCodeDiagnosticFilterScope {
+  DiagnosticsEngine &Diags;
+  DiagnosticConsumer *Client = nullptr;
+  bool OwnedClient = false;
+  std::optional<RepeatedCaseCodeDiagnosticFilter> Filter;
+
+public:
+  explicit RepeatedCaseCodeDiagnosticFilterScope(Sema &S)
+      : Diags(S.getDiagnostics()) {
+    if (!S.CaseCodeDiags.Recording || !Diags.getClient())
+      return;
+    Client = Diags.getClient();
+    OwnedClient = Diags.ownsClient();
+    // The engine does not own the filter, and keeps what it owned.
+    (void)Diags.takeClient().release();
+    Filter.emplace(S, *Client);
+    Diags.setClient(&*Filter, /*ShouldOwnClient=*/false);
+  }
+  ~RepeatedCaseCodeDiagnosticFilterScope() {
+    if (Filter)
+      Diags.setClient(Client, OwnedClient);
+  }
+};
+} // namespace
+
 void Sema::CheckForIntOverflow (const Expr *E) {
+  // The evaluation of an operation that overflows reports it to the engine
+  // itself: a copy of the code of a case condition tells it again.
+  RepeatedCaseCodeDiagnosticFilterScope Once(*this);
+
   // Use a work list to deal with nested struct initializers.
   SmallVector<const Expr *, 2> Exprs(1, E);
 

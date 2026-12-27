@@ -7,13 +7,16 @@
 
 // expected-no-diagnostics
 
+// The pattern with the pack covers the whole subject (`[auto &&first,
+// auto &&...rest]` is any aggregate of one or more elements), and there is no
+// arm after it: one that followed would be redundant.
+
 struct Agg3 { int a, b, c; };
 struct Agg1 { int a; };
 
 constexpr int by_copy(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [=] { return first * (rest + ... + 0); }();
-    case _ => -1;
   };
 }
 static_assert(by_copy(Agg3{2, 3, 4}) == 14);
@@ -21,7 +24,6 @@ static_assert(by_copy(Agg3{2, 3, 4}) == 14);
 constexpr int init_capture(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [first, ...r = rest] { return (r + ... + first); }();
-    case _ => -1;
   };
 }
 static_assert(init_capture(Agg3{2, 3, 4}) == 9);
@@ -29,7 +31,6 @@ static_assert(init_capture(Agg3{2, 3, 4}) == 9);
 constexpr int explicit_capture(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [rest...] { return (rest + ... + 0); }();
-    case _ => -1;
   };
 }
 static_assert(explicit_capture(Agg3{2, 3, 4}) == 7);
@@ -37,7 +38,6 @@ static_assert(explicit_capture(Agg3{2, 3, 4}) == 7);
 constexpr int by_reference(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [&] { return (rest + ... + 0); }();
-    case _ => -1;
   };
 }
 static_assert(by_reference(Agg3{2, 3, 4}) == 7);
@@ -45,7 +45,6 @@ static_assert(by_reference(Agg3{2, 3, 4}) == 7);
 constexpr int no_pack_named(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [=] { return first + (int)sizeof...(rest); }();
-    case _ => -1;
   };
 }
 static_assert(no_pack_named(Agg3{2, 3, 4}) == 4);
@@ -53,7 +52,6 @@ static_assert(no_pack_named(Agg3{2, 3, 4}) == 4);
 constexpr int nested_lambda(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [=] { return [=] { return (rest + ... + first); }(); }();
-    case _ => -1;
   };
 }
 static_assert(nested_lambda(Agg3{2, 3, 4}) == 9);
@@ -77,7 +75,6 @@ static_assert(binding_pack_in_condition(Agg3{2, 3, 4}) == 9);
 constexpr int arms(Agg1 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [=] { return first + (rest + ... + 10); }();
-    case _ => -1;
   };
 }
 static_assert(arms(Agg1{3}) == 13);
@@ -86,7 +83,6 @@ constexpr int statement_arm(Agg3 w) {
   int result = 0;
   match (w) {
     case [auto &&first, auto &&...rest] => { result = [=] { return (rest + ... + first); }(); }
-    case _ => { result = -1; }
   }
   return result;
 }

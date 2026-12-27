@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 #include "clang/Lex/Token.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/ContractPredicateEquivalence.h"
 #include "clang/AST/DeclCXX.h"
@@ -23,6 +24,7 @@
 #include "clang/AST/ExprOpenMP.h"
 #include "clang/AST/ODRHash.h"
 #include "clang/AST/OpenMPClause.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtVisitor.h"
 #include "llvm/ADT/FoldingSet.h"
 using namespace clang;
@@ -98,6 +100,45 @@ namespace {
     void VisitTemplateArgument(const TemplateArgument &Arg);
   };
 
+  /// Whether the canonical type of \p T is not what two declarations of a
+  /// predicate that spell the type the same name the same type by (see
+  /// hasSameContractPredicate): the type of an expression that depends on a
+  /// parameter of the lambda that the predicate holds ('decltype(a)'; the
+  /// canonical type of a dependent one is made for the expression where it is
+  /// written, and the parameters that the expression names are of the
+  /// declaration they are in), or a type that the predicate declares (a local
+  /// class or enumeration: each declaration declares one of its own).
+  bool typeHasStructureOfItsOwn(QualType T) {
+    if (T->hasUnnamedOrLocalType())
+      return true;
+    if (!T->isInstantiationDependentType())
+      return false;
+    struct Finder : RecursiveASTVisitor<Finder> {
+      bool Found = false;
+      bool VisitDecltypeType(DecltypeType *) { return Found = true, false; }
+      bool VisitTypeOfExprType(TypeOfExprType *) { return Found = true, false; }
+    } F;
+    F.TraverseType(T);
+    return F.Found;
+  }
+
+  /// Whether \p D is the closure type of a lambda or one of its members.
+  bool isLambdaClassOrMember(const Decl *D) {
+    const auto *Class = dyn_cast<CXXRecordDecl>(D);
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
+      Class = Method->getParent();
+    return Class && Class->isLambda();
+  }
+
+  /// Whether \p D is declared in the code of a lambda or of a do-expression
+  /// (or in a class that is), not outside the predicate.
+  bool isDeclaredByPredicateCode(const Decl *D) {
+    for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
+      if (isLambdaCallOperator(DC) || isDoExprBodyContext(DC))
+        return true;
+    return false;
+  }
+
   class StmtProfilerWithPointers : public StmtProfiler {
     const ASTContext &Context;
     /// The index of each local that the profiled statement declares, in the
@@ -151,6 +192,35 @@ namespace {
         // A label that the statement declares: the order that it is met in.
         if (isa<LabelDecl>(D)) {
           ID.AddInteger(declaredLocalIndex(D));
+          return;
+        }
+        // A class, an enumeration (and its enumerators), a type alias, or a
+        // member of a class that a lambda or a do-expression of the statement
+        // declares: each declaration of the statement declares its own, and
+        // what is the same is what is declared in the same order.
+        if (isa<TagDecl, EnumConstantDecl, TypedefNameDecl, FieldDecl,
+                CXXMethodDecl>(D) &&
+            !isLambdaClassOrMember(D) && isDeclaredByPredicateCode(D)) {
+          auto [Pos, IsNew] = DeclaredLocals.try_emplace(
+              D->getCanonicalDecl(), DeclaredLocals.size());
+          ID.AddInteger(Pos->second);
+          if (IsNew) {
+            if (const auto *Typedef = dyn_cast<TypedefNameDecl>(D)) {
+              VisitType(Typedef->getUnderlyingType());
+            } else if (const auto *Tag = dyn_cast<TagDecl>(D)) {
+              // What the declaration holds: the members and their types, the
+              // enumerators and their values.
+              ODRHash TagHash;
+              TagHash.setHashLambdaBodies();
+              if (const auto *Enum = dyn_cast<EnumDecl>(Tag);
+                  Enum && Enum->isCompleteDefinition())
+                TagHash.AddEnumDecl(Enum->getDefinition());
+              else if (const auto *Class = dyn_cast<CXXRecordDecl>(Tag);
+                       Class && Class->hasDefinition())
+                TagHash.AddCXXRecordDecl(Class->getDefinition());
+              ID.AddInteger(TagHash.CalculateHash());
+            }
+          }
           return;
         }
         // A lambda that the statement declares, and what a call of it names:
@@ -245,6 +315,12 @@ namespace {
           ID.AddInteger(T->isLValueReferenceType() + 2 * T->isRValueReferenceType());
           return;
         }
+        if (typeHasStructureOfItsOwn(T)) {
+          ODRHash TypeHash;
+          TypeHash.AddQualType(T);
+          ID.AddInteger(TypeHash.CalculateHash());
+          return;
+        }
       }
 
       ID.AddPointer(T.getAsOpaquePtr());
@@ -329,13 +405,33 @@ namespace {
         // the variables it declares: the hash of a variable is its name, and
         // two lambdas that declare 'int a;' and 'long a;' are not the same.
         if (Structural) {
-          if (const auto *Var = dyn_cast<VarDecl>(D))
+          if (const auto *Var = dyn_cast<VarDecl>(D)) {
             Hash.AddQualType(Var->getType());
-          // A class that the lambda defines is the code of its members as
-          // well, whose bodies the hash of a name is not.
-          else if (const auto *Class = dyn_cast<CXXRecordDecl>(D);
-                   Class && !Class->isLambda() && Class->isLocalClass() &&
-                   Class->hasDefinition()) {
+            // What a variable that the lambda declares is told apart by
+            // besides its name and type: 'static' or 'thread_local',
+            // 'constexpr', and the attributes. (Not those of a variable that
+            // a redeclaration changes: 'extern' on a declaration, not on the
+            // definition.)
+            if (Var->isLocalVarDecl()) {
+              ID.AddInteger(Var->getStorageClass());
+              ID.AddInteger(Var->getTSCSpec());
+              ID.AddBoolean(Var->isConstexpr());
+              Hash.AddAttributes(Var);
+            }
+          } else if (const auto *Enum = dyn_cast<EnumDecl>(D);
+                     Enum && Enum->getDeclContext()->isFunctionOrMethod() &&
+                     Enum->isCompleteDefinition()) {
+            // An enumeration that the lambda defines: its enumerators, their
+            // values and its underlying type.
+            ODRHash EnumHash;
+            EnumHash.setHashLambdaBodies();
+            EnumHash.AddEnumDecl(Enum->getDefinition());
+            ID.AddInteger(EnumHash.CalculateHash());
+          } else if (const auto *Class = dyn_cast<CXXRecordDecl>(D);
+                     Class && !Class->isLambda() && Class->isLocalClass() &&
+                     Class->hasDefinition()) {
+            // A class that the lambda defines is the code of its members as
+            // well, whose bodies the hash of a name is not.
             ODRHash ClassHash;
             ClassHash.setHashLambdaBodies();
             ClassHash.AddCXXRecordDecl(Class->getDefinition());
@@ -462,15 +558,29 @@ void StmtProfiler::VisitLabelStmt(const LabelStmt *S) {
 
 void StmtProfiler::VisitAttributedStmt(const AttributedStmt *S) {
   VisitStmt(S);
-  // Only which attributes there are: their arguments and spellings are not
-  // part of the identity of the statement.
+  // Which attributes there are: their arguments and spellings are not part of
+  // the identity of the statement, but they are of what the code of a
+  // lambda-expression is ('[[assume(x > 0)]]' is not '[[assume(x > 1)]]').
   for (const Attr *A : S->getAttrs())
     ID.AddInteger(A->getKind());
+  if (Structural) {
+    ODRHash Attrs;
+    Attrs.AddAttributes(S->getAttrs());
+    ID.AddInteger(Attrs.CalculateHash());
+  }
 }
 
 void StmtProfiler::VisitIfStmt(const IfStmt *S) {
   VisitStmt(S);
   VisitDecl(S->getConditionVariable());
+  // 'if consteval { A } else { B }' and 'if !consteval { A } else { B }' have
+  // the same operands, as do 'if constexpr (c)' and 'if (c)': the code is not
+  // the same.
+  if (Structural) {
+    ID.AddBoolean(S->isConstexpr());
+    ID.AddBoolean(S->isConsteval());
+    ID.AddBoolean(S->isNegatedConsteval());
+  }
 }
 
 void StmtProfiler::VisitSwitchStmt(const SwitchStmt *S) {
@@ -2361,24 +2471,29 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
         VisitDecl(Capture.getCapturedVar());
     }
     ODRHash Hasher;
+    Hasher.setHashLambdaBodies();
     for (auto *SubDecl : Lambda->decls()) {
       FunctionDecl *Call = nullptr;
-      if (auto *FTD = dyn_cast<FunctionTemplateDecl>(SubDecl))
+      if (auto *FTD = dyn_cast<FunctionTemplateDecl>(SubDecl)) {
         Call = FTD->getTemplatedDecl();
-      else if (auto *FD = dyn_cast<FunctionDecl>(SubDecl))
+        // The template-head: the parameters (a type or a value, deduced or
+        // not, with a default argument or not) and its requires-clause, which
+        // the signature of the call operator does not tell.
+        const TemplateParameterList *Params = FTD->getTemplateParameters();
+        Hasher.AddTemplateParameterList(Params);
+        if (const Expr *Requires = Params->getRequiresClause())
+          Visit(Requires);
+        else
+          ID.AddInteger(0);
+      } else if (auto *FD = dyn_cast<FunctionDecl>(SubDecl))
         Call = FD;
       if (Call) {
         Hasher.AddFunctionDecl(Call, /*SkipBody=*/true);
         // What the hash of a function leaves out and a lambda is told apart
-        // by: the specifiers, the exception specification, the requires-clause
-        // and the contract assertions of its call operator.
-        ID.AddInteger(llvm::to_underlying(Call->getConstexprKind()));
-        ID.AddInteger(Call->getStorageClass());
-        if (const auto *FPT = Call->getType()->getAs<FunctionProtoType>()) {
-          ID.AddInteger(FPT->getExceptionSpecType());
-          if (Expr *Noexcept = FPT->getNoexceptExpr())
-            Visit(Noexcept);
-        }
+        // by: the specifiers, the exception specification, the ellipsis, the
+        // attributes, the requires-clause and the contract assertions of its
+        // call operator.
+        Hasher.AddFunctionSpecifiers(Call);
         if (const Expr *Requires = Call->getTrailingRequiresClause().ConstraintExpr)
           Visit(Requires);
         ID.AddInteger(Call->contracts().size());

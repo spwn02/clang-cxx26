@@ -7178,6 +7178,11 @@ static bool EvaluateContract(const ContractStmt *S, EvalInfo &Info) {
     return true;
 
   const Expr *E = S->getCond();
+  // A predicate that did not parse (or substitute) has been diagnosed where it
+  // is written; evaluating what is left of it only adds that the call of the
+  // function that has it is not a constant expression.
+  if (E->containsErrors())
+    return true;
   bool Result;
   if (!EvaluateCond(Info,nullptr, E, Result))
     return false;

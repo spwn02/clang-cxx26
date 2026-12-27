@@ -14,9 +14,14 @@
 
 #include "clang/AST/ODRHash.h"
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/DeclVisitor.h"
 #include "clang/AST/NestedNameSpecifier.h"
+#include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/TypeVisitor.h"
+#include "clang/Basic/LangOptions.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace clang;
 
@@ -322,7 +327,23 @@ public:
 
   void Visit(const Decl *D) {
     ID.AddInteger(D->getKind());
+    // The members of a class that a lambda-expression defines: what the
+    // attributes of a member say is part of the code (see AddAttributes).
+    if (Hash.hashesLambdaBodies())
+      Hash.AddAttributes(D);
     Inherited::Visit(D);
+  }
+
+  // The hash of a function that is a member of a class that a lambda-expression
+  // defines: its code is the code of the lambda-expressions in it as well (the
+  // hash of a function is the one of its code with the lambda-expressions told
+  // by their signature, which is what the ODR check of a function needs).
+  unsigned getStructuralFunctionHash(const FunctionDecl *D) {
+    ODRHash FunctionHash;
+    FunctionHash.setHashLambdaBodies();
+    FunctionHash.AddFunctionDecl(D);
+    FunctionHash.AddFunctionSpecifiers(D);
+    return FunctionHash.CalculateHash();
   }
 
   void VisitNamedDecl(const NamedDecl *D) {
@@ -398,7 +419,8 @@ public:
 
   void VisitFunctionDecl(const FunctionDecl *D) {
     // Handled by the ODRHash for FunctionDecl
-    ID.AddInteger(D->getODRHash());
+    ID.AddInteger(Hash.hashesLambdaBodies() ? getStructuralFunctionHash(D)
+                                            : D->getODRHash());
 
     Inherited::VisitFunctionDecl(D);
   }
@@ -549,7 +571,9 @@ public:
 
   void VisitFunctionTemplateDecl(const FunctionTemplateDecl *D) {
     AddDecl(D->getTemplatedDecl());
-    ID.AddInteger(D->getTemplatedDecl()->getODRHash());
+    ID.AddInteger(Hash.hashesLambdaBodies()
+                      ? getStructuralFunctionHash(D->getTemplatedDecl())
+                      : D->getTemplatedDecl()->getODRHash());
     Inherited::VisitFunctionTemplateDecl(D);
   }
 
@@ -607,6 +631,14 @@ void ODRHash::AddCXXRecordDecl(const CXXRecordDecl *Record) {
   }
 
   AddDecl(Record);
+
+  // A class that a lambda-expression defines is a struct, a class or a union
+  // (the access of its members is told by the access specifiers only when the
+  // default is changed), with the attributes it is written with.
+  if (HashLambdaBodies) {
+    ID.AddInteger(llvm::to_underlying(Record->getTagKind()));
+    AddAttributes(Record);
+  }
 
   // Filter out sub-Decls which will not be processed in order to get an
   // accurate count of Decl's.
@@ -779,6 +811,61 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   }
 }
 
+void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs) {
+  // The implicit attributes are what the language or the build adds (a
+  // calling convention, the CUDA target, a pragma), the same code can have
+  // them in one translation unit and not in another.
+  SmallVector<const Attr *, 4> Written;
+  for (const Attr *A : Attrs)
+    if (!A->isImplicit() && !A->isInherited())
+      Written.push_back(A);
+  ID.AddInteger(Written.size());
+  if (Written.empty())
+    return;
+
+  // The arguments are expressions, which the printer writes the same way in
+  // every translation unit: there is no pointer in what is hashed.
+  LangOptions LangOpts;
+  LangOpts.CPlusPlus = true;
+  LangOpts.CPlusPlus11 = true;
+  PrintingPolicy Policy(LangOpts);
+  for (const Attr *A : Written) {
+    ID.AddInteger(A->getKind());
+    SmallString<64> Text;
+    llvm::raw_svector_ostream OS(Text);
+    A->printPretty(OS, Policy);
+    ID.AddString(Text);
+  }
+}
+
+void ODRHash::AddAttributes(const Decl *D) {
+  if (D->hasAttrs())
+    AddAttributes(ArrayRef<const Attr *>(D->getAttrs().begin(),
+                                          D->getAttrs().end()));
+  else
+    ID.AddInteger(0);
+}
+
+void ODRHash::AddFunctionSpecifiers(const FunctionDecl *Function) {
+  AddBoolean(Function->isVariadic());
+  // What the exception specification and the constexpr-ness of a destructor or
+  // of a defaulted function are is worked out when it is needed (the same
+  // function has one in a translation unit that uses it and another in one
+  // that does not): it is not part of the code.
+  const bool WorkedOut =
+      isa<CXXDestructorDecl>(Function) || Function->isDefaulted();
+  AddBoolean(WorkedOut);
+  if (!WorkedOut) {
+    ID.AddInteger(llvm::to_underlying(Function->getConstexprKind()));
+    if (const auto *FPT = Function->getType()->getAs<FunctionProtoType>()) {
+      ID.AddInteger(FPT->getExceptionSpecType());
+      if (const Expr *Noexcept = FPT->getNoexceptExpr())
+        AddStmt(Noexcept);
+    }
+  }
+  AddAttributes(Function);
+}
+
 void ODRHash::AddEnumDecl(const EnumDecl *Enum) {
   assert(Enum);
   AddDeclarationName(Enum->getDeclName());
@@ -789,6 +876,9 @@ void ODRHash::AddEnumDecl(const EnumDecl *Enum) {
 
   if (Enum->getIntegerTypeSourceInfo())
     AddQualType(Enum->getIntegerType().getCanonicalType());
+
+  if (HashLambdaBodies)
+    AddAttributes(Enum);
 
   // Filter out sub-Decls which will not be processed in order to get an
   // accurate count of Decl's.

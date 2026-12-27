@@ -2823,6 +2823,20 @@ static const Stmt *getRightmostLeaf(const Stmt *Condition) {
   }
   return nullptr;
 }
+
+// Whether `Operand` is `Condition` or one of the operands that are the right
+// operand of a logical operator of `Condition`, at any depth.
+static bool isOnRightmostSpine(const Stmt *Condition, const Stmt *Operand) {
+  while (Condition) {
+    if (Condition == Operand)
+      return true;
+    const auto *BO = dyn_cast<BinaryOperator>(Condition);
+    if (!BO || !BO->isLogicalOp())
+      return false;
+    Condition = BO->getRHS()->IgnoreParens();
+  }
+  return false;
+}
 #endif
 
 // Returns the condition the branch at the end of 'B' depends on and whose value
@@ -2910,7 +2924,16 @@ static const Stmt *ResolveCondition(const Stmt *Condition,
     if (!CS)
       continue;
     const Stmt *LastStmt = CS->getStmt();
-    assert(LastStmt == Condition || LastStmt == getRightmostLeaf(Condition));
+    // The rest of a condition that holds a case condition (`case P = e and
+    // (a or b)`) is not sunk into the blocks of its logical operators the way
+    // the operands of a plain condition are: the block that ends in the
+    // statement evaluates the right operand of the `and` as a whole, the `||`
+    // that merges the values of `a` and `b`, so the last statement of the block
+    // is that operand and not its rightmost leaf.
+    assert(LastStmt == Condition ||
+           (IsCaseConditionChain
+                ? isOnRightmostSpine(Condition, LastStmt)
+                : LastStmt == getRightmostLeaf(Condition)));
     return LastStmt;
   }
   llvm_unreachable("could not resolve condition");
@@ -3506,6 +3529,28 @@ void ExprEngine::VisitCommonDeclRefExpr(const Expr *Ex, const NamedDecl *D,
     Bldr.generateNode(Ex, Pred, state->BindExpr(Ex, LCtx, V), nullptr,
                       ProgramPoint::PostLValueKind);
 
+    return;
+  }
+
+  if (const auto *RND = dyn_cast<ResultNameDecl>(D)) {
+    // The result name of a postcondition is not a variable of any function
+    // that is analyzed: the only code that names it is a lambda in the
+    // predicate, which captures it as it does a variable (the field of the
+    // closure holds the copy or the reference). Without a field there is no
+    // object that the analysis knows of.
+    SVal V = UnknownVal();
+    if (std::optional<std::pair<SVal, QualType>> VInfo =
+            resolveAsLambdaCapturedVar(RND)) {
+      V = VInfo->first;
+      if (VInfo->second->isReferenceType()) {
+        if (const MemRegion *R = V.getAsRegion())
+          V = state->getSVal(R);
+        else
+          V = UnknownVal();
+      }
+    }
+    Bldr.generateNode(Ex, Pred, state->BindExpr(Ex, LCtx, V), nullptr,
+                      ProgramPoint::PostLValueKind);
     return;
   }
 

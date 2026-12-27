@@ -96,13 +96,15 @@ template<class T> constexpr int in_function_template(T v) {
 static_assert(in_function_template(1) == 4);
 
 void negative_controls() {
-  int outside = 0; // expected-note 4{{'outside' declared here}}
+  int outside = 0; // expected-note 2{{'outside' declared here}}
   auto ordinary = [] { // expected-note {{lambda expression begins here}} expected-note {{capture 'outside' by value}} expected-note {{capture 'outside' by reference}} expected-note {{default capture by value}} expected-note {{default capture by reference}}
     return outside; // expected-error {{variable 'outside' cannot be implicitly captured in a lambda with no capture-default specified}}
   };
-  auto expanded = [](auto v) { // expected-note 3{{lambda expression begins here}} expected-note 3{{capture 'outside' by value}} expected-note 3{{capture 'outside' by reference}} expected-note 3{{default capture by value}} expected-note 3{{default capture by reference}}
-    template for (auto x : {v, v}) { // expected-note 2{{in instantiation of expansion statement requested here}}
-      outside += x; // expected-error 3{{variable 'outside' cannot be implicitly captured in a lambda with no capture-default specified}}
+  // The body of the expansion statement is written once and copied for each
+  // element: what is wrong with it is told once.
+  auto expanded = [](auto v) { // expected-note {{lambda expression begins here}} expected-note {{capture 'outside' by value}} expected-note {{capture 'outside' by reference}} expected-note {{default capture by value}} expected-note {{default capture by reference}}
+    template for (auto x : {v, v}) { // expected-note {{in instantiation of expansion statement requested here}}
+      outside += x; // expected-error {{variable 'outside' cannot be implicitly captured in a lambda with no capture-default specified}}
     }
   };
 }

@@ -264,6 +264,27 @@ static const Expr *getRightmostCaseCondition(const Expr *Cond) {
   return isa_and_nonnull<MatchTestExpr>(Cond) ? Cond : nullptr;
 }
 
+/// Whether \p Block tests the pattern of a case condition (C++29, P2688) that
+/// was expanded, and ends in the statement that holds the case condition.
+/// \p Cond is the condition that the terminator of \p Block branches on.
+///
+/// The statement has one such block for every candidate (the alternatives of
+/// an or-pattern), and for every copy of the rest of the condition that has a
+/// case condition of its own. They all branch on the same expression, the
+/// condition of the statement, and each gives it a value of its own: the
+/// outcome of the pattern test that the block performs.
+static bool isExpandedCaseConditionTest(const CFGBlock &Block,
+                                        const Expr *Cond) {
+  const Stmt *Terminator = Block.getTerminatorStmt();
+  if (Cond == nullptr ||
+      !isa_and_nonnull<IfStmt, WhileStmt, ForStmt>(Terminator) ||
+      !MatchTestExpr::containsCaseCondition(Cond) ||
+      getLastOperandOfExpandedRest(Block) != nullptr)
+    return false;
+  const ExpandedCaseCondition Expanded = getExpandedCaseCondition(Cond);
+  return Expanded.Handler != nullptr || !Expanded.Continuations.empty();
+}
+
 /// Computes the input state for a given basic block by joining the output
 /// states of its predecessors.
 ///
@@ -363,6 +384,19 @@ computeBlockInputState(const CFGBlock &Block, AnalysisContext &AC) {
     }
     AC.Analysis.transferBranchTypeErased(BranchVal, Cond, Copy.Lattice,
                                          Copy.Env);
+    // The value of the condition of a pattern test is dead once the branch is
+    // taken, and it must not leave the block: the other pattern tests of the
+    // statement evaluate the same expression to a value of their own (one for
+    // every alternative), and a join that keeps expression state (the states
+    // of two alternatives meet where the statement ends, when one of the
+    // blocks before it has an expression that is consumed in another block)
+    // needs the values of an expression to agree.
+    if (isExpandedCaseConditionTest(*Pred, Cond)) {
+      Copy.Env.clearValue(*Cond);
+      if (const Expr *Case = getRightmostCaseCondition(Cond);
+          Case != nullptr && Case != Cond)
+        Copy.Env.clearValue(*Case);
+    }
     Builder.addOwned(std::move(Copy));
   }
   return std::move(Builder).take();

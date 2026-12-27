@@ -133,3 +133,78 @@ void flag_in_a_disjunction_of_the_inner_condition_expanded(Pair p, bool flag) {
 // CHECK-MESSAGES: :[[@LINE-5]]:5: warning: redundant condition 'flag' [bugprone-redundant-branch-condition]
 // CHECK-FIXES: if (case [0, int a12] or [int a12, 0] = p and (flag || cnd())) {
 // CHECK-FIXES-NEXT: sink(a12);
+
+// A second case condition in the rest of the condition has a rest of its own,
+// in each of its alternatives. The assignment to the flag is in the rest of the
+// last case condition, as an expression in parentheses: the statement changes
+// the flag before the inner one tests it, whichever case condition has
+// alternatives.
+
+void flag_changed_after_two_expanded_case_conditions(Pair p, bool flag, Pair r) {
+  if (case [0, int v1] or [int v1, 0] = p and flag and case [0, int w1] or [int w1, 0] = r and (flag = false)) {
+    if (flag) {
+      sink(v1 + w1);
+    }
+  }
+}
+
+void flag_changed_after_an_expanded_and_a_plain_case_condition(Pair p, bool flag, Pair r) {
+  if (case [0, int v2] or [int v2, 0] = p and flag and case [0, int w2] = r and (flag = false)) {
+    if (flag) {
+      sink(v2 + w2);
+    }
+  }
+}
+
+void flag_changed_after_a_plain_and_an_expanded_case_condition(Pair p, bool flag, Pair r) {
+  if (case [0, int v3] = p and flag and case [0, int w3] or [int w3, 0] = r and (flag = false)) {
+    if (flag) {
+      sink(v3 + w3);
+    }
+  }
+}
+
+void flag_changed_after_two_plain_case_conditions(Pair p, bool flag, Pair r) {
+  if (case [0, int v4] = p and flag and case [0, int w4] = r and (flag = false)) {
+    if (flag) {
+      sink(v4 + w4);
+    }
+  }
+}
+
+void flag_changed_after_three_expanded_case_conditions(Pair p, bool flag, Pair r, Pair s) {
+  if (case [0, int v5] or [int v5, 0] = p and flag and case [0, int w5] or [int w5, 0] = r and
+      case [0, int x5] or [int x5, 0] = s and (flag = false)) {
+    if (flag) {
+      sink(v5 + w5 + x5);
+    }
+  }
+}
+
+void flag_changed_with_a_compound_assignment_after_two_expanded_case_conditions(Pair p, bool flag, Pair r) {
+  if (case [0, int v6] or [int v6, 0] = p and flag and case [0, int w6] or [int w6, 0] = r and (flag |= cnd())) {
+    if (flag) {
+      sink(v6 + w6);
+    }
+  }
+}
+
+// The flag is not changed: both case conditions leave it as it was.
+
+void flag_not_changed_after_two_expanded_case_conditions(Pair p, bool flag, Pair r) {
+  if (case [0, int v7] or [int v7, 0] = p and flag and case [0, int w7] or [int w7, 0] = r and cnd()) {
+    if (flag) {
+      sink(v7 + w7);
+    }
+  }
+}
+// CHECK-MESSAGES: :[[@LINE-5]]:5: warning: redundant condition 'flag' [bugprone-redundant-branch-condition]
+
+void flag_not_changed_after_an_expanded_and_a_plain_case_condition(Pair p, bool flag, Pair r) {
+  if (case [0, int v8] or [int v8, 0] = p and flag and case [0, int w8] = r and cnd()) {
+    if (flag) {
+      sink(v8 + w8);
+    }
+  }
+}
+// CHECK-MESSAGES: :[[@LINE-5]]:5: warning: redundant condition 'flag' [bugprone-redundant-branch-condition]

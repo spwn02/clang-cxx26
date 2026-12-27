@@ -1320,6 +1320,14 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
 
   if (!BodyStmt) return StmtError();
 
+  // The labels that the handler of an expanded case condition has are in every
+  // copy of it: what the switch tells about them (a value that is the same as
+  // that of another label) is told once for them (see
+  // CaseCodeDiagnosticsScope).
+  std::optional<CaseCodeDiagnosticsScope> Once;
+  if (getCurFunction()->HasCopiesOfCaseCode)
+    Once.emplace(*this, CaseCodeDiagnosticsScope::Isolated);
+
   // OpenACC3.3 2.14.4:
   // The update directive is executable.  It must not appear in place of the
   // statement following an 'if', 'while', 'do', 'switch', or 'label' in C or

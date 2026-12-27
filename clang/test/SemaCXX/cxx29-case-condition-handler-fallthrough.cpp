@@ -120,14 +120,14 @@ int in_arm(P p, int k) {
 
 // What the control flow analysis finds in the handler is found for each copy
 // (the copies are the code of the handler written once for each candidate, see
-// cxx29-case-condition-lambda-analysis-per-candidate.cpp): an annotation that
-// nothing reaches is warned about for each of them.
+// cxx29-case-condition-copy-diagnostics-once.cpp): an annotation that nothing
+// reaches is warned about once, for the place that it is written at.
 int unreachable_annotation(P p, int k) {
   if (case [0, int v] or [int v, 0] = p) {
     switch (k) {
     case 1:
       return v;
-      [[fallthrough]]; // expected-warning 2 {{fallthrough annotation in unreachable code}}
+      [[fallthrough]]; // expected-warning {{fallthrough annotation in unreachable code}}
     default:
       return 0;
     }

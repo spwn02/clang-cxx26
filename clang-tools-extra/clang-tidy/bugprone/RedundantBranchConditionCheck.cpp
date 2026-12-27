@@ -33,6 +33,12 @@ static const char FuncStr[] = "func";
 /// Returns whether `Var` is changed in range (`PrevS`..`NextS`).
 static bool isChangedBefore(const Stmt *S, const Stmt *NextS, const Stmt *PrevS,
                             const VarDecl *Var, ASTContext *Context) {
+  // The rest of an expanded case condition is an expression of its own (an
+  // assignment in parentheses is an implicit cast of a parenthesized
+  // expression), and the analyzer does not look for the mutation below a root
+  // that is an implicit node: it only sees what the root contains.
+  if (const auto *E = dyn_cast<Expr>(S))
+    S = E->IgnoreParenImpCasts();
   ExprMutationAnalyzer MutAn(*S, *Context);
   const auto &SM = Context->getSourceManager();
   const Stmt *MutS = MutAn.findMutation(Var);
@@ -40,6 +46,31 @@ static bool isChangedBefore(const Stmt *S, const Stmt *NextS, const Stmt *PrevS,
          SM.isBeforeInTranslationUnit(PrevS->getEndLoc(),
                                       MutS->getBeginLoc()) &&
          SM.isBeforeInTranslationUnit(MutS->getEndLoc(), NextS->getBeginLoc());
+}
+
+/// Collects the rest of the condition after each case condition in \p Cond
+/// (C++29): the case conditions are operands of the `&&` chain, and every
+/// alternative of one owns a copy of the rest, which can hold case conditions
+/// as well.
+static void collectContinuations(const Expr *Cond,
+                                 SmallVectorImpl<const Stmt *> &Continuations) {
+  Cond = MatchTestExpr::getConditionSubExpr(Cond);
+  if (Cond == nullptr)
+    return;
+  if (const auto *Match = dyn_cast<MatchTestExpr>(Cond)) {
+    for (const MatchTestInstantiation &Instantiation :
+         Match->getInstantiations())
+      if (const auto *Rest = dyn_cast_or_null<Expr>(Instantiation.Condition)) {
+        Continuations.push_back(Rest);
+        collectContinuations(Rest, Continuations);
+      }
+    return;
+  }
+  if (const auto *And = dyn_cast<BinaryOperator>(Cond);
+      And && And->getOpcode() == BO_LAnd) {
+    collectContinuations(And->getLHS(), Continuations);
+    collectContinuations(And->getRHS(), Continuations);
+  }
 }
 
 /// Whether \p Var is the condition \p Cond or an operand of its logical
@@ -117,9 +148,11 @@ void RedundantBranchConditionCheck::check(
       return;
 
     // The rest of the condition of an expanded case condition: the statement's
-    // condition is the case condition alone.
-    for (const Stmt *Continuation :
-         getExpandedCaseCondition(OuterIf->getCond()).Continuations)
+    // condition is the case condition alone, and the rest is in each of its
+    // alternatives (the alternatives that the matchers did not follow too).
+    SmallVector<const Stmt *, 4> Continuations;
+    collectContinuations(OuterIf->getCond(), Continuations);
+    for (const Stmt *Continuation : Continuations)
       if (isChangedBefore(Continuation, InnerIfVar, OuterIfVar, CondVar,
                           Result.Context))
         return;

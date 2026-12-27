@@ -18,6 +18,7 @@
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TemplateBase.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/PointerUnion.h"
@@ -26,6 +27,7 @@
 namespace clang {
 
 class APValue;
+class Attr;
 class Decl;
 class IdentifierInfo;
 class NestedNameSpecifier;
@@ -95,6 +97,22 @@ public:
   // Process SubDecls of the main Decl.  This method calls the DeclVisitor
   // while AddDecl does not.
   void AddSubDecl(const Decl *D);
+
+  /// The attributes that a declaration or a statement has been given in the
+  /// source (not the implicit ones, which depend on how the code is built), by
+  /// kind and by how they are written, arguments included (the condition of an
+  /// assumption, the alignment of a variable). The other methods do not hash
+  /// attributes: for ODR checking they are not part of what makes two
+  /// definitions the same, for the code of a lambda-expression they are (see
+  /// setHashLambdaBodies).
+  void AddAttributes(ArrayRef<const Attr *> Attrs);
+  void AddAttributes(const Decl *D);
+
+  /// What the hash of a function leaves out and the code of a
+  /// lambda-expression is told apart by (see setHashLambdaBodies): the
+  /// specifiers, the exception specification, the ellipsis of the parameters
+  /// and the attributes.
+  void AddFunctionSpecifiers(const FunctionDecl *Function);
 
   // Reset the object for reuse.
   void clear();

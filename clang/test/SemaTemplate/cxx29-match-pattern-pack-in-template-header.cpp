@@ -82,3 +82,64 @@ constexpr auto trailing_return(T t) -> decltype(match (t) -> int {
   return 3;
 }
 static_assert(trailing_return(Agg3{}) == 3);
+static_assert(trailing_return(0) == 3);
+
+// The handler of the match that names the pack (`sizeof...(xs)`): the match
+// is expanded by the deduction that substitutes the type of the parameter, and
+// not left to be transformed again (nothing is, for a declaration), with the
+// pack of the pattern as written instead of the one it was expanded to. The
+// function was a candidate that was ignored, or the type of the call stayed
+// dependent in the code generator.
+struct Agg2 { int a = 1, b = 2; };
+template <class T>
+constexpr auto trailing_pack(T t) -> decltype(match (t) -> int {
+  case [auto&&... xs] => sizeof...(xs);
+  case _ => 0;
+}) {
+  return 4;
+}
+static_assert(trailing_pack(Agg3{}) == 4);
+static_assert(trailing_pack(0) == 4);
+static_assert(__is_same(decltype(trailing_pack(Agg3{})), int));
+static_assert(sizeof(trailing_pack(Agg3{})) == sizeof(int));
+constexpr int (*trailing_pack_pointer)(Agg3) = trailing_pack<Agg3>;
+static_assert(trailing_pack_pointer(Agg3{}) == 4);
+
+// The return type before the name.
+template <class T>
+constexpr decltype(match (T{}) -> int {
+  case [auto&&... xs] => sizeof...(xs);
+  case _ => 0;
+}) leading_pack(T) {
+  return 5;
+}
+static_assert(leading_pack(Agg3{}) == 5);
+static_assert(leading_pack(Agg2{}) == 5);
+static_assert(__is_same(decltype(leading_pack(Agg3{})), int));
+
+// The bound of an array that the type of the function names: its value is the
+// number of the elements the subject decomposes to (plus one), or one.
+template <class T>
+char (*array_bound(T))[match (T{}) -> int {
+  case [auto&&... xs] => sizeof...(xs) + 1;
+  case _ => 1;
+}] {
+  return nullptr;
+}
+static_assert(sizeof(*array_bound(Agg3{})) == 4);
+static_assert(sizeof(*array_bound(Agg2{})) == 3);
+static_assert(sizeof(*array_bound(7)) == 1);
+char (*array_bound_pointer)[4] = array_bound(Agg3{});
+
+// The same in a member template of a class template.
+template <class C> struct Holder {
+  template <class U>
+  static constexpr auto member(U u) -> decltype(match (u) -> int {
+    case [auto&&... xs] => sizeof...(xs);
+    case _ => 0;
+  }) {
+    return 6;
+  }
+};
+static_assert(Holder<int>::member(Agg2{}) == 6);
+static_assert(Holder<long>::member(0) == 6);

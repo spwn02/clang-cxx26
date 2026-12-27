@@ -5,9 +5,10 @@
 // transformed once for every candidate, and a lambda in it with it. The lambda
 // that is parsed in the handler is only the pattern of those transformations: it
 // is not analyzed as it is parsed, and the lambdas that the transformations
-// build are the analysis of it, one for each candidate. The counts are those of
-// the lambda written in the handler of each candidate by hand (the warnings of
-// the lambda that was parsed were reported in addition to those).
+// build are the analysis of it, one for each candidate. What an analysis finds
+// is told once, at the place that the code is written at, however many
+// candidates (and copies of the handlers that hold it) there are: the copies
+// are one code (see cxx29-case-condition-copy-diagnostics-once.cpp).
 
 struct P { int a, b; };
 
@@ -15,8 +16,8 @@ struct P { int a, b; };
 int uninitialized_in_lambda(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [&] {
-      int x; // expected-note 2 {{initialize the variable 'x' to silence this warning}}
-      return x; // expected-warning 2 {{variable 'x' is uninitialized when used here}}
+      int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+      return x; // expected-warning {{variable 'x' is uninitialized when used here}}
     };
     return l() + v;
   }
@@ -26,8 +27,8 @@ int uninitialized_in_lambda(P p) {
 int three_candidates(P p) {
   if (case [0, int v] or [int v, 0] or [3, int v] = p) {
     auto l = [&] {
-      int x; // expected-note 3 {{initialize the variable 'x' to silence this warning}}
-      return x; // expected-warning 3 {{variable 'x' is uninitialized when used here}}
+      int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+      return x; // expected-warning {{variable 'x' is uninitialized when used here}}
     };
     return l() + v;
   }
@@ -38,8 +39,8 @@ int three_candidates(P p) {
 int in_while(P p) {
   while (case [0, int v] or [int v, 0] = p) {
     auto l = [&] {
-      int x; // expected-note 2 {{initialize the variable 'x' to silence this warning}}
-      return x; // expected-warning 2 {{variable 'x' is uninitialized when used here}}
+      int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+      return x; // expected-warning {{variable 'x' is uninitialized when used here}}
     };
     return l() + v;
   }
@@ -50,8 +51,8 @@ int in_for(P p) {
   int s = 0;
   for (int i = 0; case [0, int v] or [int v, 0] = p; ++i) {
     auto l = [&] {
-      int x; // expected-note 2 {{initialize the variable 'x' to silence this warning}}
-      return x; // expected-warning 2 {{variable 'x' is uninitialized when used here}}
+      int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+      return x; // expected-warning {{variable 'x' is uninitialized when used here}}
     };
     s += l() + v;
     if (i > 2)
@@ -67,7 +68,7 @@ int dead_code_in_inner_handler(P p) {
     auto l = [&] {
       if (case [1, int w] or [int w, 1] = p) {
         return w + v;
-        return 2; // expected-warning 4 {{'return' will never be executed}}
+        return 2; // expected-warning {{'return' will never be executed}}
       }
       return 3;
     };
@@ -101,14 +102,14 @@ int in_match_arm(P p) {
 }
 
 // Handlers that nest: the statement of the inner handler is expanded for every
-// candidate of the outer one. A lambda in it is reported once for each pair of
-// candidates, 2 * 2, as when the nest is written by hand.
+// candidate of the outer one, 2 * 2 copies of the lambda in it: the warning of
+// the one place is told once.
 int nested_handlers(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
     if (case [0, int w] or [int w, 0] = q) {
       auto l = [&] {
-        int x; // expected-note 4 {{initialize the variable 'x' to silence this warning}}
-        return x; // expected-warning 4 {{variable 'x' is uninitialized when used here}}
+        int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+        return x; // expected-warning {{variable 'x' is uninitialized when used here}}
       };
       return l() + v + w;
     }
@@ -121,11 +122,11 @@ int nested_handlers(P p, P q) {
 // candidate of the inner one, and the lambda in that.
 int lambda_with_nested_handler(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
-    auto l = [&] { // expected-note 2 {{while substituting into a lambda expression here}}
+    auto l = [&] { // expected-note {{while substituting into a lambda expression here}}
       if (case [0, int w] or [int w, 0] = q) {
         auto m = [&] {
-          int x; // expected-note 4 {{initialize the variable 'x' to silence this warning}}
-          return x; // expected-warning 4 {{variable 'x' is uninitialized when used here}}
+          int x; // expected-note {{initialize the variable 'x' to silence this warning}}
+          return x; // expected-warning {{variable 'x' is uninitialized when used here}}
         };
         return m() + w;
       }

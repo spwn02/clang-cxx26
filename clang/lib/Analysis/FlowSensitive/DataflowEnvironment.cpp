@@ -952,6 +952,10 @@ void Environment::setValue(const Expr &E, Value &Val) {
   ExprToVal[&CanonE] = &Val;
 }
 
+void Environment::clearValue(const Expr &E) {
+  ExprToVal.erase(&ignoreCFGOmittedNodes(E));
+}
+
 Value *Environment::getValue(const StorageLocation &Loc) const {
   // Records should not be associated with values.
   assert(!isa<RecordStorageLocation>(Loc));

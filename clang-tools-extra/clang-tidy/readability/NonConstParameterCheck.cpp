@@ -8,11 +8,29 @@
 
 #include "NonConstParameterCheck.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/MatchPattern.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
+#include "llvm/ADT/STLExtras.h"
 
 using namespace clang::ast_matchers;
 
 namespace clang::tidy::readability {
+
+/// Whether a pattern (C++29, P2688) binds a variable to a part of the subject
+/// by a reference to non-const (`[int &a, 0]`, `{int &v}`).
+static bool bindsNonConstReference(const MatchPattern *Pattern) {
+  if (Pattern == nullptr)
+    return false;
+  if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
+    if (const VarDecl *Var = Declaration->getDeclaration()) {
+      const QualType T = Var->getType();
+      if (T->isLValueReferenceType() &&
+          !T.getNonReferenceType().isConstQualified())
+        return true;
+    }
+  return llvm::any_of(Pattern->children(), bindsNonConstReference);
+}
 
 void NonConstParameterCheck::registerMatchers(MatchFinder *Finder) {
   // Add parameters to Parameters.
@@ -32,6 +50,10 @@ void NonConstParameterCheck::registerMatchers(MatchFinder *Finder) {
                          .bind("Mark"),
                      this);
   Finder->addMatcher(varDecl(hasInitializer(anything())).bind("Mark"), this);
+  // The variable that a pattern of a case condition or a match declares is not
+  // in a declaration statement: what it is bound to is not seen above.
+  Finder->addMatcher(
+      stmt(anyOf(matchTestExpr(), matchSelectExpr())).bind("Pattern"), this);
 }
 
 void NonConstParameterCheck::check(const MatchFinder::MatchResult &Result) {
@@ -100,6 +122,28 @@ void NonConstParameterCheck::check(const MatchFinder::MatchResult &Result) {
     } else if (const auto *U = dyn_cast<UnaryOperator>(S)) {
       markCanNotBeConst(U, true);
     }
+  } else if (const auto *Pattern = Result.Nodes.getNodeAs<Stmt>("Pattern")) {
+    // A reference to non-const that a pattern binds to a part of the subject
+    // writes to the data the subject points to, as one that a declaration
+    // statement binds does.
+    const Expr *Subject = nullptr;
+    bool BindsReference = false;
+    if (const auto *Test = dyn_cast<MatchTestExpr>(Pattern)) {
+      Subject = Test->getHoldingVar() && Test->getHoldingVar()->getInit()
+                    ? Test->getHoldingVar()->getInit()
+                    : Test->getSubject();
+      BindsReference = bindsNonConstReference(Test->getPattern());
+    } else if (const auto *Select = dyn_cast<MatchSelectExpr>(Pattern)) {
+      Subject = Select->getHoldingVar() && Select->getHoldingVar()->getInit()
+                    ? Select->getHoldingVar()->getInit()
+                    : Select->getSubject();
+      BindsReference =
+          llvm::any_of(Select->getCases(), [](const MatchCase &Case) {
+            return bindsNonConstReference(Case.Pattern);
+          });
+    }
+    if (BindsReference)
+      markCanNotBeConst(Subject, true);
   } else if (const auto *VD = Result.Nodes.getNodeAs<VarDecl>("Mark")) {
     const QualType T = VD->getType();
     if ((T->isPointerType() && !T->getPointeeType().isConstQualified()) ||

@@ -1011,8 +1011,17 @@ public:
     /// The number of copies of code that are being made: a diagnostic that was
     /// emitted already is not emitted again.
     unsigned Copying = 0;
+    /// The number of contexts of code synthesis there were when the outermost
+    /// of the copies that are being made began (see isCopyingCaseCode).
+    size_t CopyContexts = 0;
   };
   CaseCodeDiagnostics CaseCodeDiags;
+
+  /// Whether the code that is transformed is a copy of the code of a case
+  /// condition that is being made. The instantiation of a template that the
+  /// copy causes (the class of a library, a function whose return type is
+  /// deduced) is not one: the code of the template is what it was written.
+  bool isCopyingCaseCode() const;
 
   /// Records a diagnostic of the code that a case condition copies (see
   /// CaseCodeDiagnostics), and tells whether it is the one of a copy that was
@@ -1029,39 +1038,49 @@ public:
   /// diagnostics of that parse are the first of the diagnostics of the
   /// copies); a transformation of a copy has one that is.
   ///
-  /// The warnings that the analyses of a function body issue are not subject
-  /// to it (an \c Analysis scope): each copy of a lambda is analyzed on its
-  /// own, and what each analysis tells is told once for each of them. What the
-  /// analysis of one function queued, that of the original and of its copies
-  /// (the unused values, the comparisons), is told once, with nothing of what
-  /// other code told in mind (an \c Isolated scope).
+  /// What the analysis of one function tells, and what it queued (the unused
+  /// values, the comparisons), is told once for the original and its copies,
+  /// with nothing of what other code told in mind (an \c Isolated scope). A
+  /// diagnostic whose text is not the same in each copy is told for each. Code
+  /// that is analyzed while a copy is made (the lambda that a copy builds)
+  /// tells what it tells with the statement's: an \c Isolated scope inside a
+  /// \c Copy or another \c Isolated scope is that one.
   class CaseCodeDiagnosticsScope {
   public:
-    enum Kind { Record, Copy, Analysis, Isolated };
+    enum Kind { Record, Copy, Isolated };
 
   private:
     Sema &S;
     Kind K;
     unsigned SavedRecording = 0;
     unsigned SavedCopying = 0;
+    size_t SavedCopyContexts = 0;
     llvm::StringSet<> SavedEmitted;
+    /// Whether an \c Isolated scope is one of its own.
+    bool Isolates = false;
 
   public:
     CaseCodeDiagnosticsScope(Sema &S, Kind K) : S(S), K(K) {
       CaseCodeDiagnostics &D = S.CaseCodeDiags;
       switch (K) {
-      case Analysis:
-        SavedCopying = D.Copying;
-        D.Copying = 0;
-        break;
       case Isolated:
+        // The code of a copy is told once with the rest of the statement's (see
+        // the class comment); the code that is parsed (the original) is the
+        // function's own, and told with nothing of what the statement told.
+        if (D.Copying)
+          break;
+        Isolates = true;
         SavedRecording = D.Recording;
         SavedCopying = D.Copying;
+        SavedCopyContexts = D.CopyContexts;
         SavedEmitted = std::move(D.Emitted);
         D.Emitted.clear();
         D.Recording = D.Copying = 1;
+        D.CopyContexts = S.CodeSynthesisContexts.size();
         break;
       case Copy:
+        if (!D.Copying)
+          D.CopyContexts = S.CodeSynthesisContexts.size();
         ++D.Copying;
         // What the function tells at its end is told once for the copies too.
         if (sema::FunctionScopeInfo *Function = S.getCurFunction())
@@ -1075,12 +1094,12 @@ public:
     ~CaseCodeDiagnosticsScope() {
       CaseCodeDiagnostics &D = S.CaseCodeDiags;
       switch (K) {
-      case Analysis:
-        D.Copying = SavedCopying;
-        break;
       case Isolated:
+        if (!Isolates)
+          break;
         D.Recording = SavedRecording;
         D.Copying = SavedCopying;
+        D.CopyContexts = SavedCopyContexts;
         D.Emitted = std::move(SavedEmitted);
         break;
       case Copy:
@@ -6191,12 +6210,20 @@ public:
   /// \returns true if an error occurred.
   bool checkThisInStaticMemberFunctionType(CXXMethodDecl *Method);
 
-  /// Whether the declarator-id of an out-of-line member function declarator
-  /// (whose declarator scope, the current context, is its class) names static
-  /// member functions of the class only. The definition of one does not repeat
-  /// 'static': this is what tells, before the function type is parsed, that
-  /// 'this' shall not appear in it ([expr.prim.this]).
-  bool declaratorNamesOnlyStaticMemberFunctions(const Declarator &D);
+  /// Whether an out-of-line member function declarator (whose declarator
+  /// scope, the current context, is its class) can only redeclare static member
+  /// functions of the class: the member functions that its declarator-id names
+  /// and its parameter-declaration-clause (\p Params, \p HasEllipsis) does not
+  /// rule out are all static. The definition of one does not repeat 'static':
+  /// this is what tells, before the function type is parsed, that 'this' shall
+  /// not appear in it ([expr.prim.this]). The overloads of a name that are
+  /// static and those that are not are told apart by their parameters (the same
+  /// parameter-type-list cannot be both), and a function template from a
+  /// function by the template-head. \p Params is empty if they are not known.
+  bool declaratorRedeclaresOnlyStaticMemberFunctions(
+      const Declarator &D,
+      std::optional<ArrayRef<DeclaratorChunk::ParamInfo>> Params,
+      bool HasEllipsis);
 
   /// Whether this' shows up in the exception specification of a static
   /// member function.

@@ -721,6 +721,18 @@ void AnalysisConsumer::HandleCode(Decl *D, AnalysisMode Mode,
                            [D]() { return timeTraceScopeDeclMetadata(D); });
   if (!D->hasBody())
     return;
+  // A function that is defined and whose return type has no type deduced (a
+  // placeholder that is dependent is deduced, as far as isUndeducedType() is
+  // concerned) was not instantiated completely: the specialization of the
+  // call operator of a lambda that the contract of a function with a deduced
+  // return type was first instantiated with, before the type was known (the
+  // specifier is then rebuilt, with another lambda). Its body holds what the
+  // result name had for its type, which is not a type.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    if (const DeducedType *Placeholder =
+            FD->getReturnType()->getContainedDeducedType();
+        Placeholder && Placeholder->getDeducedType().isNull())
+      return;
   Mode = getModeForDecl(D, Mode);
   if (Mode == AM_None)
     return;

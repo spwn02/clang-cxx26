@@ -450,6 +450,11 @@ void CodeGenFunction::EmitStaticVarDecl(const VarDecl &D,
   // If this value has an initializer, emit it.
   if (D.getInit() && !isCudaSharedVar) {
     ApplyAtomGroup Grp(getDebugInfo());
+    // Each path to the declaration of a variable that the copies of a handler
+    // share emits the initializer, which is one expression: the variables
+    // that its code declares (those of a match, a do-expression) are the
+    // emission's own.
+    EmittedLocalsScope InitLocals(*this, D.getInit());
     var = AddInitializerToStaticVarDecl(D, var);
   }
 

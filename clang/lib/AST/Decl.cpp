@@ -1814,6 +1814,12 @@ void NamedDecl::printNestedNameSpecifier(raw_ostream &OS,
     if (Ctx->isTransparentContext())
       continue;
 
+    // The hidden function of a do-expression or match body is not a named
+    // entity (see FunctionDecl::isDoExprBody): what is declared in it is
+    // named as it is in the initializer that holds the body.
+    if (isDoExprBodyContext(Ctx))
+      continue;
+
     // Skip non-named contexts such as linkage specifications and ExportDecls.
     const NamedDecl *ND = dyn_cast<NamedDecl>(Ctx);
     if (!ND)

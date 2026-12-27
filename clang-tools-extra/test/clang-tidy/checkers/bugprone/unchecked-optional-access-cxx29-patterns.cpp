@@ -434,3 +434,86 @@ void argument_by_value_in_the_handler_with_a_rest_expanded(Pair p, Wrapper w, co
   opt.value();
   // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
 }
+
+// A case condition that has alternatives is tested once for each of them, and
+// every test branches on the condition of the statement and gives it a value
+// of its own. The states of two alternatives meet where the statement ends, and
+// the values of an expression must agree there: the value of the condition does
+// not leave the block that tests the pattern. The condition has an operand
+// before the case condition (`condition() and`), which is consumed in a block
+// other than the one that evaluates it, and a rest that joins control flow.
+
+void alternatives_joined_with_or_in_the_rest(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a50] or [int a50, 0] = p and (condition() or condition())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void alternatives_joined_with_a_case_condition_in_the_rest(Pair p, int r, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a51] or [int a51, 0] = p and case 7 = r) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void alternatives_joined_after_a_checked_operand(Pair p, const absl::optional<int> &opt) {
+  if (opt.has_value() and case [0, int a52] or [int a52, 0] = p and (condition() or condition())) {
+    sink(*opt);
+  }
+  sink(*opt);
+  // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void alternatives_joined_three_alternatives(Pair p, const absl::optional<int> &opt) {
+  if (!condition() and case [0, int a53] or [int a53, 0] or [3, int a53] = p and (condition() or condition())) {
+    sink(1);
+  } else {
+    sink(2);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void alternatives_joined_in_a_while(Pair p, const absl::optional<int> &opt) {
+  while (condition() and case [0, int a54] or [int a54, 0] = p and (condition() or condition())) {
+    sink(1);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+void alternatives_joined_in_a_for(Pair p, const absl::optional<int> &opt) {
+  for (int i = 0; condition() and case [0, int a55] or [int a55, 0] = p and (condition() or condition()); ++i) {
+    sink(i);
+  }
+  opt.value();
+  // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+}
+
+// The rest still tells what it checks: only the conjunction proves the value.
+
+void rest_checks_the_value_in_a_conjunction(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a56] or [int a56, 0] = p and (opt.has_value() and condition())) {
+    sink(*opt);
+  }
+}
+
+void rest_checks_the_value_in_a_disjunction(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a57] or [int a57, 0] = p and (opt.has_value() or condition())) {
+    sink(*opt);
+    // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}
+
+void else_of_alternatives_joined(Pair p, const absl::optional<int> &opt) {
+  if (condition() and case [0, int a58] or [int a58, 0] = p and case 7 = a58) {
+    sink(*opt);
+    // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  } else {
+    sink(*opt);
+    // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: unchecked access to optional value [bugprone-unchecked-optional-access]
+  }
+}

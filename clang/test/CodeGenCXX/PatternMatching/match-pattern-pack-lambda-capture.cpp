@@ -11,14 +11,12 @@ struct Agg3 { int a, b, c; };
 int by_copy(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [=] { return first * (rest + ... + 0); }();
-    case _ => -1;
   };
 }
 
 int init_capture(Agg3 w) {
   return match (w) {
     case [auto &&first, auto &&...rest] => [first, ...r = rest] { return (r + ... + first); }();
-    case _ => -1;
   };
 }
 

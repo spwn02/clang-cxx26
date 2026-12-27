@@ -1450,7 +1450,8 @@ static StringRef getFallthroughAttrSpelling(Preprocessor &PP,
 }
 
 static void DiagnoseSwitchLabelsFallthrough(Sema &S, AnalysisDeclContext &AC,
-                                            bool PerFunction) {
+                                            bool PerFunction,
+                                            bool IsTemplateInstantiation) {
   FallthroughMapper FM(S);
   FM.TraverseStmt(AC.getBody());
 
@@ -1475,9 +1476,6 @@ static void DiagnoseSwitchLabelsFallthrough(Sema &S, AnalysisDeclContext &AC,
 
     int AnnotatedCnt;
 
-    bool IsTemplateInstantiation = false;
-    if (const FunctionDecl *Function = dyn_cast<FunctionDecl>(AC.getDecl()))
-      IsTemplateInstantiation = Function->isTemplateInstantiation();
     if (!FM.checkFallThroughIntoBlock(*B, AnnotatedCnt,
                                       IsTemplateInstantiation))
       continue;
@@ -3110,11 +3108,17 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     sema::AnalysisBasedWarnings::Policy P, sema::FunctionScopeInfo *fscope,
     const Decl *D, QualType BlockType) {
 
-  // The analysis of each copy of a lambda that a case condition makes tells
-  // what it finds: the warnings are one for each copy (see
-  // CaseCodeDiagnosticsScope).
-  Sema::CaseCodeDiagnosticsScope EachCopyIsAnalyzed(
-      S, Sema::CaseCodeDiagnosticsScope::Analysis);
+  // The analysis of a function with copies of the code of a case condition
+  // tells what it finds once for the copies: the warning that each of them has
+  // at the same place, with the same text, is one warning (see
+  // CaseCodeDiagnosticsScope). What is told in some of the copies only (the
+  // text differs: another type) is told. A lambda that is made in the copy of
+  // a handler is analyzed while the statement is transformed, and what it tells
+  // is told once for the copies of the statement too, with the rest of the
+  // diagnostics of the statement.
+  std::optional<Sema::CaseCodeDiagnosticsScope> OnceForCopies;
+  if (fscope->HasCopiesOfCaseCode)
+    OnceForCopies.emplace(S, Sema::CaseCodeDiagnosticsScope::Isolated);
 
   // We avoid doing analysis-based warnings when there are errors for
   // two reasons:
@@ -3310,7 +3314,18 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
       diag::warn_unannotated_fallthrough_per_function, D->getBeginLoc());
   if (FallThroughDiagFull || FallThroughDiagPerFunction ||
       fscope->HasFallthroughStmt) {
-    DiagnoseSwitchLabelsFallthrough(S, AC, !FallThroughDiagFull);
+    // An annotation that is unreachable in a template instantiation may not be
+    // in another one. The lambda that the expansion of a case condition builds
+    // for a candidate is not an instantiation of a template (see
+    // isCandidateOfSkippedLambda): its annotation is the one of the code of the
+    // handler, which nothing else analyzes.
+    bool IsTemplateInstantiation = false;
+    if (const FunctionDecl *Function = dyn_cast<FunctionDecl>(D))
+      IsTemplateInstantiation = Function->isTemplateInstantiation() &&
+                                !isCandidateOfSkippedLambda(
+                                    S, LambdasAnalyzedByExpansion, Function);
+    DiagnoseSwitchLabelsFallthrough(S, AC, !FallThroughDiagFull,
+                                    IsTemplateInstantiation);
   }
 
   if (S.getLangOpts().ObjCWeak &&

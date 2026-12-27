@@ -2344,6 +2344,12 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
     Context = getParentContext();
   }
 
+  // The hidden function that holds the body of a do-expression, or of a match
+  // expression, that is not in a function is not one: the name of the function
+  // is what it is outside of a function (see isDoExprBodyContext).
+  while (Context && isDoExprBodyContext(Context))
+    Context = Context->getParent();
+
   // If we are currently parsing a lambda declarator, we might not have a fully
   // formed call operator declaration yet, and we could not form a function name
   // for it. Because we do not have access to Sema/function scopes here, we

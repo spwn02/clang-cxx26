@@ -7534,7 +7534,9 @@ void Parser::ParseParenDeclarator(Declarator &D) {
 
 void Parser::InitCXXThisScopeForDeclaratorIfRelevant(
     const Declarator &D, const DeclSpec &DS,
-    std::optional<Sema::CXXThisScopeRAII> &ThisScope, bool AddConst) {
+    std::optional<Sema::CXXThisScopeRAII> &ThisScope, bool AddConst,
+    std::optional<ArrayRef<DeclaratorChunk::ParamInfo>> Params,
+    SourceLocation EllipsisLoc) {
   // C++11 [expr.prim.general]p3:
   //   If a declaration declares a member function or member function
   //   template of a class X, the expression this is a prvalue of type
@@ -7575,11 +7577,25 @@ void Parser::InitCXXThisScopeForDeclaratorIfRelevant(
   // static member function, but the name of a data member in an unevaluated
   // operand is not an implicit use of it (the one of a member function
   // declared 'static' is known here, and so is the definition of one outside
-  // of its class: it does not repeat 'static', but the class has it).
+  // of its class: it does not repeat 'static', but the class has it, and the
+  // function it redeclares is told by its name and its parameters).
   bool IsStaticMemberFunction =
-      D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_static ||
-      (D.getContext() == DeclaratorContext::File &&
-       Actions.declaratorNamesOnlyStaticMemberFunctions(D));
+      D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_static;
+  if (!IsStaticMemberFunction && D.getContext() == DeclaratorContext::File) {
+    // The parameters of the function that the declarator declares, which
+    // are in the declarator when it is complete (a requires-clause, a contract
+    // assertion) and are what is passed while it is parsed.
+    std::optional<ArrayRef<DeclaratorChunk::ParamInfo>> Known = Params;
+    bool HasEllipsis = EllipsisLoc.isValid();
+    if (D.isFunctionDeclarator()) {
+      const DeclaratorChunk::FunctionTypeInfo &FTI = D.getFunctionTypeInfo();
+      Known = ArrayRef(FTI.Params, FTI.NumParams);
+      HasEllipsis = FTI.isVariadic;
+    }
+    IsStaticMemberFunction =
+        Actions.declaratorRedeclaresOnlyStaticMemberFunctions(D, Known,
+                                                              HasEllipsis);
+  }
   ThisScope.emplace(Actions, dyn_cast<CXXRecordDecl>(Actions.CurContext), Q,
                     IsCXX11MemberFunction, IsStaticMemberFunction);
 }
@@ -7683,7 +7699,15 @@ void Parser::ParseFunctionDeclarator(Declarator &D,
         EndLoc = RefQualifierLoc;
 
       std::optional<Sema::CXXThisScopeRAII> ThisScope;
-      InitCXXThisScopeForDeclaratorIfRelevant(D, DS, ThisScope);
+      // The parameters are those of the function that the declarator declares
+      // when this is the first function declarator of it (the others are of
+      // the function types it returns).
+      InitCXXThisScopeForDeclaratorIfRelevant(
+          D, DS, ThisScope, /*AddConst=*/false,
+          D.getNumTypeObjects() == 0
+              ? std::optional(ArrayRef<DeclaratorChunk::ParamInfo>(ParamInfo))
+              : std::nullopt,
+          EllipsisLoc);
 
       // C++ [class.mem.general]p8:
       //   A complete-class context of a class (template) is a

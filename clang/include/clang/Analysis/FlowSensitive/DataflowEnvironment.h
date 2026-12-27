@@ -505,6 +505,13 @@ public:
   /// Clears any association between `Loc` and a value in the environment.
   void clearValue(const StorageLocation &Loc) { LocToVal.erase(&Loc); }
 
+  /// Clears any association between the prvalue `E` and a value in the
+  /// environment. The environment of a block that evaluates `E` (the condition
+  /// of a branch, say) can then be joined with the environment of a block that
+  /// evaluates the same expression to another value, when joining requires
+  /// the values of an expression to agree (`KeepExprState`).
+  void clearValue(const Expr &E);
+
   /// Assigns `Val` as the value of the prvalue `E` in the environment.
   ///
   /// Requirements:

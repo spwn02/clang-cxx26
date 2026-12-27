@@ -2883,10 +2883,15 @@ private:
   void ParseFunctionDeclarator(Declarator &D, ParsedAttributes &FirstArgAttrs,
                                BalancedDelimiterTracker &Tracker,
                                bool IsAmbiguous, bool RequiresArg = false);
+  /// \p Params are the parameters of the function declarator that is being
+  /// parsed, when the declarator \p D does not have it yet (an out-of-line
+  /// member function declarator is told to redeclare static member functions
+  /// only by them, see Sema::declaratorRedeclaresOnlyStaticMemberFunctions).
   void InitCXXThisScopeForDeclaratorIfRelevant(
       const Declarator &D, const DeclSpec &DS,
-      std::optional<Sema::CXXThisScopeRAII> &ThisScope,
-      bool AddConst = false);
+      std::optional<Sema::CXXThisScopeRAII> &ThisScope, bool AddConst = false,
+      std::optional<ArrayRef<DeclaratorChunk::ParamInfo>> Params = std::nullopt,
+      SourceLocation EllipsisLoc = SourceLocation());
 
   /// ParseRefQualifier - Parses a member function ref-qualifier. Returns
   /// true if a ref-qualifier is found.

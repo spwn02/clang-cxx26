@@ -23635,9 +23635,28 @@ getLambdaForPotentialCapture(Sema &SemaRef, ValueDecl *Var,
         (SemaRef.CurContext != VD->getDeclContext() &&
          VD->getDeclContext()->isFunctionOrMethod() && VD->hasLocalStorage());
     if (!RefersToEnclosingScope && InContractOfDeclarator &&
-        isa<ParmVarDecl>(VD) && !VD->getDeclContext()->isFunctionOrMethod())
-      RefersToEnclosingScope =
-          SemaRef.getContractScopeForContext(VD->getDeclContext()) != nullptr;
+        isa<ParmVarDecl>(VD) && !VD->getDeclContext()->isFunctionOrMethod()) {
+      // The parameters of a declarator are in the translation unit until the
+      // function is made, whatever the declarator is in (a namespace, a class
+      // that a qualified name enters), and the contract specifier is pushed in
+      // the context that the declarator is in. What says that the parameter is
+      // one of the declarator whose specifier is being parsed is that the
+      // parameter is declared in a function prototype scope of the scopes
+      // around the lambda, while a specifier is pushed before the function.
+      bool InSpecifierOfDeclarator =
+          llvm::any_of(SemaRef.getContractScopes(),
+                       [](const Sema::ContractScopeRecord &Record) {
+                         return Record.ScopeOffset == CSO_ParentContext;
+                       });
+      if (InSpecifierOfDeclarator)
+        for (Scope *S = SemaRef.getCurScope(); S && !RefersToEnclosingScope;
+             S = S->getParent())
+          RefersToEnclosingScope =
+              S->isFunctionPrototypeScope() && S->isDeclScope(VD);
+      if (!RefersToEnclosingScope)
+        RefersToEnclosingScope =
+            SemaRef.getContractScopeForContext(VD->getDeclContext()) != nullptr;
+    }
   } else if (InContractOfDeclarator && isa<ResultNameDecl>(Var)) {
     RefersToEnclosingScope = SemaRef.CurContext != Var->getDeclContext();
   }

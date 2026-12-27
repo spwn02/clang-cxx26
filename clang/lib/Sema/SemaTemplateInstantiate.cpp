@@ -1489,10 +1489,11 @@ namespace {
     // (recursively) by another function parameter.
     bool maybeInstantiateFunctionParameterToScope(ParmVarDecl *OldParm);
 
-    /// The variable with static storage duration that stands for each of the
+    /// The variables with static storage duration that stand for each of the
     /// declarations of such variables that the copies of a handler share (see
-    /// TransformDefinition).
-    llvm::DenseMap<const VarDecl *, VarDecl *> SharedStaticLocals;
+    /// TransformDefinition): one for each type that the copies give it.
+    llvm::DenseMap<const VarDecl *, SmallVector<VarDecl *, 2>>
+        SharedStaticLocals;
 
     /// Whether the copies of a handler share the variable \p Var, which
     /// declares a variable with static storage duration in the code that is
@@ -1505,7 +1506,7 @@ namespace {
     /// instantiator than the one of the statement that declares it, and that
     /// one has not entered the copy: the state of Sema is what they share.
     bool copiesCaseCode() const {
-      return CaseCopyDepth || SemaRef.CaseCodeDiags.Copying;
+      return CaseCopyDepth || SemaRef.isCopyingCaseCode();
     }
 
   public:
@@ -1773,9 +1774,29 @@ namespace {
     /// when the class it is a member of is instantiated, and again when the
     /// member template is: a match in it is transformed again, like one in the
     /// body of a generic lambda, and keeps its arms for that transformation.
+    ///
+    /// The declaration of a function template specialization is substituted
+    /// into by the deduction with the function template's pattern as the
+    /// current context (a dependent one), and nothing of that substitution is
+    /// transformed again: the match in its trailing return type is settled by
+    /// it, whatever the context it is made in is.
     bool caseConditionsStayUnattached() const {
-      return TemplateArgs.isPartialSubstitution() ||
-             inherited::caseConditionsStayUnattached();
+      if (TemplateArgs.isPartialSubstitution())
+        return true;
+      if (llvm::any_of(SemaRef.CodeSynthesisContexts,
+                       [&](const Sema::CodeSynthesisContext &Ctx) {
+                         if (Ctx.Kind != Sema::CodeSynthesisContext::
+                                             DeducedTemplateArgumentSubstitution &&
+                             Ctx.Kind != Sema::CodeSynthesisContext::
+                                             ExplicitTemplateArgumentSubstitution)
+                           return false;
+                         const auto *FTD =
+                             dyn_cast_or_null<FunctionTemplateDecl>(Ctx.Entity);
+                         return FTD && FTD->getTemplatedDecl() ==
+                                           SemaRef.CurContext;
+                       }))
+        return false;
+      return inherited::caseConditionsStayUnattached();
     }
 
     /// The expansion of case conditions and matches in the code of a function
@@ -2066,6 +2087,31 @@ namespace {
     TransformSubstBuiltinTemplatePackType(TypeLocBuilder &TLB,
                                           SubstBuiltinTemplatePackTypeLoc TL);
 
+    /// The declaration of a specialization of the call operator of a generic
+    /// lambda is substituted with the arguments of all the template parameters
+    /// of the call operator, once they are all known and are not dependent
+    /// (the transformation of a lambda-expression that is a template is not:
+    /// the arguments of its own parameters are not there yet).
+    ///
+    /// The call operator is that of a lambda that is complete: the one that the
+    /// transformation of a lambda-expression is making is not (its template
+    /// parameters are numbered for what is left to substitute, so that their
+    /// depth is one of an argument that is not theirs).
+    bool isGenericLambdaFullySubstituted(const DeclContext *DC) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(DC);
+      const FunctionTemplateDecl *CallOperator =
+          Method ? Method->getDescribedFunctionTemplate() : nullptr;
+      if (!CallOperator || Method->getParent()->isBeingDefined() ||
+          TemplateArgs.getNumRetainedOuterLevels() ||
+          TemplateArgs.isPartialSubstitution())
+        return false;
+      const TemplateParameterList *Params = CallOperator->getTemplateParameters();
+      return Params->getDepth() < TemplateArgs.getNumLevels() &&
+             TemplateArgs.getNumSubsitutedArgs(Params->getDepth()) ==
+                 Params->size() &&
+             !TemplateArgs.isAnyArgInstantiationDependent();
+    }
+
     CXXRecordDecl::LambdaDependencyKind
     ComputeLambdaDependency(LambdaScopeInfo *LSI) {
       if (auto TypeAlias =
@@ -2247,6 +2293,10 @@ namespace {
   };
 }
 
+namespace {
+bool typeNamesLocalType(QualType T);
+} // namespace
+
 bool TemplateInstantiator::AlreadyTransformed(QualType T) {
   if (T.isNull())
     return true;
@@ -2259,7 +2309,7 @@ bool TemplateInstantiator::AlreadyTransformed(QualType T) {
   // a lambda-expression that a copy of a handler makes again (a template
   // argument of a specialization that the lambda is passed to): the type of the
   // copy is another.
-  if (copiesCaseCode() && T->hasUnnamedOrLocalType())
+  if (copiesCaseCode() && typeNamesLocalType(T))
     return false;
 
   getSema().MarkDeclarationsReferencedInType(Loc, T);
@@ -2267,12 +2317,19 @@ bool TemplateInstantiator::AlreadyTransformed(QualType T) {
 }
 
 namespace {
+bool typeNamesLocalType(QualType T);
+
+/// Whether \p RD is a specialization of a class template with a template
+/// argument that names a local type, or a member of one (the iterator of a view
+/// of a closure type).
+bool classNamesLocalType(const CXXRecordDecl *RD);
+
 /// Whether the template argument \p Arg names a type that is local to a
 /// function or unnamed (the closure type of a lambda-expression is both).
 bool templateArgumentNamesLocalType(const TemplateArgument &Arg) {
   switch (Arg.getKind()) {
   case TemplateArgument::Type:
-    return Arg.getAsType()->hasUnnamedOrLocalType();
+    return typeNamesLocalType(Arg.getAsType());
   case TemplateArgument::Pack:
     return llvm::any_of(Arg.pack_elements(), templateArgumentNamesLocalType);
   default:
@@ -2280,11 +2337,72 @@ bool templateArgumentNamesLocalType(const TemplateArgument &Arg) {
   }
 }
 
+/// Whether \p T is, or is made of, a type that is local to a function or
+/// unnamed. The specialization of a class template with such a type as a
+/// template argument is not one itself (it has the external linkage of the
+/// class template, in the way that its arguments give it), and names one.
+bool typeNamesLocalType(QualType T) {
+  while (!T.isNull()) {
+    if (T->hasUnnamedOrLocalType())
+      return true;
+    if (const CXXRecordDecl *RD = T->getAsCXXRecordDecl())
+      if (classNamesLocalType(RD))
+        return true;
+    if (T->isPointerType() || T->isReferenceType() ||
+        T->isMemberPointerType()) {
+      T = T->getPointeeType();
+      continue;
+    }
+    if (const auto *Array = T->getAsArrayTypeUnsafe()) {
+      T = Array->getElementType();
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+bool classNamesLocalType(const CXXRecordDecl *RD) {
+  auto NamesLocalType = [](const DeclContext *DC) {
+    const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(DC);
+    return Spec && !isa<ClassTemplatePartialSpecializationDecl>(Spec) &&
+           llvm::any_of(Spec->getTemplateArgs().asArray(),
+                        templateArgumentNamesLocalType);
+  };
+  for (const DeclContext *DC = RD; DC && DC->isRecord(); DC = DC->getParent())
+    if (NamesLocalType(DC))
+      return true;
+  return false;
+}
+
 /// Whether \p FD is a specialization of a function template with a template
 /// argument that names a local type.
 bool specializationNamesLocalType(const FunctionDecl *FD) {
   const TemplateArgumentList *Args = FD->getTemplateSpecializationArgs();
   return Args && llvm::any_of(Args->asArray(), templateArgumentNamesLocalType);
+}
+
+/// The class that \p D is a member of, when it is a specialization of a class
+/// template whose template arguments name a local type, or a member of one (the
+/// iterator of a view of a closure type).
+const CXXRecordDecl *memberOfClassNamingLocalType(const Decl *D) {
+  // A friend function that the class defines is in the namespace, and
+  // declared by the class.
+  const auto *RD = dyn_cast<CXXRecordDecl>(
+      D->getFriendObjectKind() != Decl::FOK_None ? D->getLexicalDeclContext()
+                                                 : D->getDeclContext());
+  return RD && classNamesLocalType(RD) ? RD : nullptr;
+}
+
+/// The declaration in the class template that the member \p D of a
+/// specialization is an instantiation of (null for a member that the compiler
+/// declares).
+const Decl *patternOfMember(const NamedDecl *D) {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
+    return Method->getInstantiatedFromMemberFunction();
+  if (const auto *Template = dyn_cast<FunctionTemplateDecl>(D))
+    return Template->getInstantiatedFromMemberTemplate();
+  return nullptr;
 }
 
 /// Finds out whether the initializer of a variable with static storage
@@ -2316,6 +2434,39 @@ Decl *TemplateInstantiator::TransformDecl(SourceLocation Loc, Decl *D) {
   if (isa<TranslationUnitDecl>(D))
     return D;
 
+  // Substitutes the template arguments of a specialization (see below), and
+  // tells whether any of them is another one (Changed).
+  auto TransformArguments = [&](ArrayRef<TemplateArgument> Args,
+                                SmallVectorImpl<TemplateArgument> &NewArgs,
+                                bool &Changed) {
+    auto TransformArg = [&](auto &&Self,
+                            const TemplateArgument &Arg) -> TemplateArgument {
+      if (Arg.getKind() == TemplateArgument::Pack) {
+        SmallVector<TemplateArgument, 4> Pack;
+        for (const auto &Element : Arg.pack_elements()) {
+          TemplateArgument New = Self(Self, Element);
+          if (New.isNull())
+            return {};
+          Pack.push_back(New);
+        }
+        return TemplateArgument::CreatePackCopy(SemaRef.Context, Pack);
+      }
+      TemplateArgumentLoc Input, Output;
+      InventTemplateArgumentLoc(Arg, Input);
+      if (TransformTemplateArgument(Input, Output))
+        return {};
+      return Output.getArgument();
+    };
+    for (const auto &Arg : Args) {
+      TemplateArgument New = TransformArg(TransformArg, Arg);
+      if (New.isNull())
+        return false;
+      Changed |= !New.structurallyEquals(Arg);
+      NewArgs.push_back(New);
+    }
+    return true;
+  };
+
   // A non-dependent expression can bind a reference template parameter to a
   // local static in a template. The resulting specialization still depends on
   // the identity of that local, even though its enclosing context does not.
@@ -2327,48 +2478,204 @@ Decl *TemplateInstantiator::TransformDecl(SourceLocation Loc, Decl *D) {
     // template arguments name a local type: the closure type of a lambda in the
     // handler is a type of the copy (see transformsArgumentsBeforeCallee), and
     // the specialization that the lambda is passed to is the one of that type.
+    // So does a member template of a class that names one (see below).
+    bool MemberOfCopiedClass =
+        copiesCaseCode() && memberOfClassNamingLocalType(FD);
     if (Args && (llvm::any_of(Args->asArray(),
                               [](const TemplateArgument &Arg) {
                                 return Arg.isInstantiationDependent();
                               }) ||
-                 (copiesCaseCode() && specializationNamesLocalType(FD)))) {
-      auto TransformArg = [&](auto &&Self,
-                              const TemplateArgument &Arg) -> TemplateArgument {
-        if (Arg.getKind() == TemplateArgument::Pack) {
-          SmallVector<TemplateArgument, 4> Pack;
-          for (const auto &Element : Arg.pack_elements()) {
-            TemplateArgument New = Self(Self, Element);
-            if (New.isNull())
-              return {};
-            Pack.push_back(New);
-          }
-          return TemplateArgument::CreatePackCopy(SemaRef.Context, Pack);
-        }
-        TemplateArgumentLoc Input, Output;
-        InventTemplateArgumentLoc(Arg, Input);
-        if (TransformTemplateArgument(Input, Output))
-          return {};
-        return Output.getArgument();
-      };
+                 (copiesCaseCode() && specializationNamesLocalType(FD)) ||
+                 MemberOfCopiedClass)) {
       SmallVector<TemplateArgument, 4> NewArgs;
       bool Changed = false;
-      for (const auto &Arg : Args->asArray()) {
-        TemplateArgument New = TransformArg(TransformArg, Arg);
-        if (New.isNull())
-          return nullptr;
-        Changed |= !New.structurallyEquals(Arg);
-        NewArgs.push_back(New);
-      }
-      if (Changed) {
+      if (!TransformArguments(Args->asArray(), NewArgs, Changed))
+        return nullptr;
+      if (Changed || MemberOfCopiedClass) {
         auto *FTD = cast_or_null<FunctionTemplateDecl>(
             TransformDecl(Loc, FD->getPrimaryTemplate()));
         if (!FTD)
           return nullptr;
-        return SemaRef.InstantiateFunctionDeclaration(
-            FTD, TemplateArgumentList::CreateCopy(SemaRef.Context, NewArgs), Loc);
+        if (Changed || FTD != FD->getPrimaryTemplate())
+          return SemaRef.InstantiateFunctionDeclaration(
+              FTD, TemplateArgumentList::CreateCopy(SemaRef.Context, NewArgs),
+              Loc);
       }
     }
   }
+
+  // The class that is a specialization of a class template whose template
+  // arguments name a local type is another class in a copy of a handler, for
+  // the type of the copy (`std::optional<decltype(l)>` of a lambda that the
+  // handler declares, the `overloaded<A, B>` that a class template argument
+  // deduction makes of two of them).
+  if (auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(D);
+      Spec && !isa<ClassTemplatePartialSpecializationDecl>(Spec) &&
+      copiesCaseCode() &&
+      llvm::any_of(Spec->getTemplateArgs().asArray(),
+                   templateArgumentNamesLocalType)) {
+    SmallVector<TemplateArgument, 4> NewArgs;
+    bool Changed = false;
+    if (!TransformArguments(Spec->getTemplateArgs().asArray(), NewArgs,
+                            Changed))
+      return nullptr;
+    if (Changed) {
+      // The arguments are the converted ones: a pack is the elements that it
+      // stands for, as they are written.
+      TemplateArgumentListInfo ArgInfo(Loc, Loc);
+      auto AddArgument = [&](auto &&Self, const TemplateArgument &Arg) -> void {
+        if (Arg.getKind() == TemplateArgument::Pack) {
+          for (const TemplateArgument &Element : Arg.pack_elements())
+            Self(Self, Element);
+          return;
+        }
+        ArgInfo.addArgument(
+            SemaRef.getTrivialTemplateArgumentLoc(Arg, QualType(), Loc));
+      };
+      for (const TemplateArgument &Arg : NewArgs)
+        AddArgument(AddArgument, Arg);
+      QualType Type = SemaRef.CheckTemplateIdType(
+          ElaboratedTypeKeyword::None,
+          TemplateName(Spec->getSpecializedTemplate()), Loc, ArgInfo,
+          /*Scope=*/nullptr, /*ForNestedNameSpecifier=*/false);
+      if (Type.isNull())
+        return nullptr;
+      if (CXXRecordDecl *New = Type->getAsCXXRecordDecl())
+        return New;
+    }
+  }
+
+  // A member of such a class (a constructor, a member function, a member
+  // template) that the code of the copy names is the member of the class of the
+  // copy: the one that is declared for the same member of the class template.
+  if (copiesCaseCode() && isa<NamedDecl>(D))
+    if (const auto *Old = memberOfClassNamingLocalType(D)) {
+      auto *New = dyn_cast_or_null<CXXRecordDecl>(
+          TransformDecl(Loc, const_cast<CXXRecordDecl *>(Old)));
+      if (!New)
+        return nullptr;
+      if (New != Old) {
+        if (SemaRef.RequireCompleteType(Loc,
+                                        SemaRef.Context.getCanonicalTagType(New),
+                                        diag::err_incomplete_type))
+          return nullptr;
+        New = New->getDefinitionOrSelf();
+        SemaRef.ForceDeclarationOfImplicitMembers(New);
+        auto *Member = cast<NamedDecl>(D);
+        DeclarationName Name = Member->getDeclName();
+        // The names of constructors and destructors are the names of the class.
+        CanQualType NewType = SemaRef.Context.getCanonicalTagType(New);
+        if (Name.getNameKind() == DeclarationName::CXXConstructorName)
+          Name = SemaRef.Context.DeclarationNames.getCXXConstructorName(NewType);
+        else if (Name.getNameKind() == DeclarationName::CXXDestructorName)
+          Name = SemaRef.Context.DeclarationNames.getCXXDestructorName(NewType);
+        else if (Name.getNameKind() == DeclarationName::CXXConversionFunctionName)
+          return D;
+        // A friend function that the class defines (the comparison of the
+        // iterator of a view): the one that the class of the copy defines
+        // in the place of that one.
+        if (Member->getFriendObjectKind() != Decl::FOK_None) {
+          auto FriendsNamed = [&](const CXXRecordDecl *Class) {
+            SmallVector<NamedDecl *, 4> Result;
+            for (const FriendDecl *Friend : Class->friends())
+              if (NamedDecl *Declared = Friend->getFriendDecl();
+                  Declared && Declared->getDeclName() == Member->getDeclName())
+                Result.push_back(Declared);
+            return Result;
+          };
+          SmallVector<NamedDecl *, 4> OldFriends = FriendsNamed(Old);
+          SmallVector<NamedDecl *, 4> NewFriends = FriendsNamed(New);
+          for (auto [Index, Declared] : llvm::enumerate(OldFriends))
+            if (Declared->getCanonicalDecl() == Member->getCanonicalDecl() &&
+                Index < NewFriends.size())
+              return NewFriends[Index];
+          return D;
+        }
+        // A class that the class declares (a specialization of a member
+        // template, such as the iterator of a view, or a nested class).
+        if (auto *Nested = dyn_cast<CXXRecordDecl>(Member)) {
+          auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(Nested);
+          for (NamedDecl *Candidate : New->lookup(Name)) {
+            if (Spec) {
+              auto *NewTemplate = dyn_cast<ClassTemplateDecl>(Candidate);
+              ClassTemplateDecl *OldTemplate = Spec->getSpecializedTemplate();
+              if (!NewTemplate ||
+                  !OldTemplate->getInstantiatedFromMemberTemplate() ||
+                  !NewTemplate->getInstantiatedFromMemberTemplate() ||
+                  OldTemplate->getInstantiatedFromMemberTemplate()
+                          ->getCanonicalDecl() !=
+                      NewTemplate->getInstantiatedFromMemberTemplate()
+                          ->getCanonicalDecl())
+                continue;
+              SmallVector<TemplateArgument, 4> NewArgs;
+              bool Changed = false;
+              if (!TransformArguments(Spec->getTemplateArgs().asArray(),
+                                      NewArgs, Changed))
+                return nullptr;
+              TemplateArgumentListInfo ArgInfo(Loc, Loc);
+              auto AddArgument = [&](auto &&Self,
+                                     const TemplateArgument &Arg) -> void {
+                if (Arg.getKind() == TemplateArgument::Pack) {
+                  for (const TemplateArgument &Element : Arg.pack_elements())
+                    Self(Self, Element);
+                  return;
+                }
+                ArgInfo.addArgument(SemaRef.getTrivialTemplateArgumentLoc(
+                    Arg, QualType(), Loc));
+              };
+              for (const TemplateArgument &Arg : NewArgs)
+                AddArgument(AddArgument, Arg);
+              QualType Type = SemaRef.CheckTemplateIdType(
+                  ElaboratedTypeKeyword::None, TemplateName(NewTemplate), Loc,
+                  ArgInfo, /*Scope=*/nullptr, /*ForNestedNameSpecifier=*/false);
+              if (Type.isNull())
+                return nullptr;
+              if (CXXRecordDecl *Found = Type->getAsCXXRecordDecl())
+                return Found;
+              continue;
+            }
+            auto *NewNested = dyn_cast<CXXRecordDecl>(Candidate);
+            if (NewNested && Nested->getInstantiatedFromMemberClass() &&
+                NewNested->getInstantiatedFromMemberClass() ==
+                    Nested->getInstantiatedFromMemberClass())
+              return NewNested;
+          }
+          return D;
+        }
+        for (NamedDecl *Candidate : New->lookup(Name)) {
+          if (Candidate->getKind() != Member->getKind())
+            continue;
+          const Decl *Pattern = patternOfMember(Member);
+          if (Pattern) {
+            const Decl *CandidatePattern = patternOfMember(Candidate);
+            if (CandidatePattern &&
+                CandidatePattern->getCanonicalDecl() ==
+                    Pattern->getCanonicalDecl())
+              return Candidate;
+            continue;
+          }
+          // What the compiler declares (the copy constructor) or a member of
+          // another kind that has the name of its own.
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(Member)) {
+            const auto *Other = cast<CXXMethodDecl>(Candidate);
+            if (Other->isImplicit() == Method->isImplicit() &&
+                Other->getNumParams() == Method->getNumParams() &&
+                Other->isCopyAssignmentOperator() ==
+                    Method->isCopyAssignmentOperator() &&
+                Other->isMoveAssignmentOperator() ==
+                    Method->isMoveAssignmentOperator() &&
+                (!isa<CXXConstructorDecl>(Method) ||
+                 (cast<CXXConstructorDecl>(Method)->isCopyConstructor() ==
+                      cast<CXXConstructorDecl>(Other)->isCopyConstructor() &&
+                  cast<CXXConstructorDecl>(Method)->isMoveConstructor() ==
+                      cast<CXXConstructorDecl>(Other)->isMoveConstructor())))
+              return Candidate;
+            continue;
+          }
+          return Candidate;
+        }
+      }
+    }
 
   if (TemplateTemplateParmDecl *TTP = dyn_cast<TemplateTemplateParmDecl>(D)) {
     if (TTP->getDepth() < TemplateArgs.getNumLevels()) {
@@ -2506,13 +2813,26 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   // the expansion makes ([stmt.dcl]: the handler is one statement): the
   // copies do not declare a variable each. The first copy declares it, and
   // the others name it.
+  //
+  // The copies that give the variable another type declare another variable
+  // (`static decltype(a) n;`, where `a` has a type that depends on the
+  // candidate): the one that has their type is the one that they share.
   auto *Var = dyn_cast<VarDecl>(D);
   bool Shares = Var && sharesStaticLocal(Var);
   if (Shares) {
     auto Found = SharedStaticLocals.find(Var);
     if (Found != SharedStaticLocals.end()) {
-      getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Found->second);
-      return Found->second;
+      QualType Type = Var->getType();
+      if (TypeSourceInfo *Written = Var->getTypeSourceInfo()) {
+        TypeSourceInfo *Substituted = TransformType(Written);
+        Type = Substituted ? Substituted->getType() : QualType();
+      }
+      if (!Type.isNull())
+        for (VarDecl *Shared : Found->second)
+          if (SemaRef.Context.hasSameType(Shared->getType(), Type)) {
+            getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Shared);
+            return Shared;
+          }
     }
   }
 
@@ -2522,7 +2842,7 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
 
   getSema().CurrentInstantiationScope->InstantiatedLocal(D, Inst);
   if (Shares)
-    SharedStaticLocals[Var] = cast<VarDecl>(Inst);
+    SharedStaticLocals[Var].push_back(cast<VarDecl>(Inst));
   return Inst;
 }
 
@@ -3534,6 +3854,15 @@ TemplateInstantiator::TransformNestedRequirement(
   return new (C) concepts::NestedRequirement(C, NewConstraint, Satisfaction);
 }
 
+/// Whether substituting into \p T has something to do. A type that is local to
+/// a function has something: in a copy of the handler of a case condition the
+/// closure type of a lambda-expression (`decltype(l)`, a class template
+/// specialization that has it as an argument) is the type of the copy.
+static bool needsSubstitution(Sema &S, QualType T) {
+  return T->isInstantiationDependentType() || T->isVariablyModifiedType() ||
+         (S.isCopyingCaseCode() && typeNamesLocalType(T));
+}
+
 TypeSourceInfo *Sema::SubstType(TypeSourceInfo *T,
                                 const MultiLevelTemplateArgumentList &Args,
                                 SourceLocation Loc,
@@ -3543,8 +3872,7 @@ TypeSourceInfo *Sema::SubstType(TypeSourceInfo *T,
          "Cannot perform an instantiation without some context on the "
          "instantiation stack");
 
-  if (!T->getType()->isInstantiationDependentType() &&
-      !T->getType()->isVariablyModifiedType())
+  if (!needsSubstitution(*this, T->getType()))
     return T;
 
   TemplateInstantiator Instantiator(*this, Args, Loc, Entity);
@@ -3563,8 +3891,7 @@ TypeSourceInfo *Sema::SubstType(TypeLoc TL,
   if (TL.getType().isNull())
     return nullptr;
 
-  if (!TL.getType()->isInstantiationDependentType() &&
-      !TL.getType()->isVariablyModifiedType()) {
+  if (!needsSubstitution(*this, TL.getType())) {
     // FIXME: Make a copy of the TypeLoc data here, so that we can
     // return a new TypeSourceInfo. Inefficient!
     TypeLocBuilder TLB;
@@ -3593,7 +3920,7 @@ QualType Sema::SubstType(QualType T,
 
   // If T is not a dependent type or a variably-modified type, there
   // is nothing to do.
-  if (!T->isInstantiationDependentType() && !T->isVariablyModifiedType())
+  if (!needsSubstitution(*this, T))
     return T;
 
   TemplateInstantiator Instantiator(
@@ -5233,6 +5560,24 @@ ExprResult Sema::ExpandDeferredMatchTestExpr(MatchTestExpr *E) {
   TemplateInstantiator Instantiator(*this, TemplateArgs, E->getMatchLoc(),
                                     DeclarationName());
   return Instantiator.TransformExpr(E);
+}
+
+bool Sema::isCopyingCaseCode() const {
+  if (!CaseCodeDiags.Copying)
+    return false;
+  // What a copy pushes is the substitution into a lambda-expression; any other
+  // context is the instantiation of a template (a class, a function whose
+  // return type is deduced) that the copy made necessary.
+  for (size_t I = CaseCodeDiags.CopyContexts; I < CodeSynthesisContexts.size();
+       ++I)
+    switch (CodeSynthesisContexts[I].Kind) {
+    case CodeSynthesisContext::LambdaExpressionSubstitution:
+    case CodeSynthesisContext::PatternMatchingExpansion:
+      continue;
+    default:
+      return false;
+    }
+  return true;
 }
 
 bool Sema::ExpandMatchCondition(ConditionResult &Condition, SourceLocation Loc,

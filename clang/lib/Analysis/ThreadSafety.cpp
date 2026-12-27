@@ -19,6 +19,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclGroup.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/OperationKinds.h"
@@ -1657,6 +1658,36 @@ const CallExpr* ThreadSafetyAnalyzer::getTrylockCallExpr(const Stmt *Cond,
   return nullptr;
 }
 
+/// The expression that \p Block branches on when it evaluates the rest of the
+/// condition of an expanded case condition (C++29, P2688): the if, while or for
+/// statement holds the case condition alone, and the rest after its `and`
+/// (`mu.try_lock()` in `if (case [int x] or [int x] = y and mu.try_lock())`) is
+/// in each instantiation of the case condition. The block that evaluates it
+/// ends in the statement all the same, and it is the rest that holds the
+/// try-lock. Null if \p Block is not that block.
+static const Expr *getExpandedRestCondition(const CFGBlock *Block,
+                                            const Expr *Cond) {
+  const Stmt *Terminator = Block->getTerminatorStmt();
+  if (Cond == nullptr ||
+      !isa_and_nonnull<IfStmt, WhileStmt, ForStmt>(Terminator) ||
+      Block->empty())
+    return nullptr;
+  const std::optional<CFGStmt> Last = Block->back().getAs<CFGStmt>();
+  const auto *Rest = Last ? dyn_cast<Expr>(Last->getStmt()) : nullptr;
+  if (Rest == nullptr)
+    return nullptr;
+  // A rest that is a logical operation is evaluated as a value: the last
+  // element of the block is the operation, and the operand that it ends in is
+  // the one that the condition of the statement ends in.
+  const Expr *Operand = Rest->IgnoreParens();
+  while (const auto *BO = dyn_cast<BinaryOperator>(Operand)) {
+    if (!BO->isLogicalOp())
+      break;
+    Operand = BO->getRHS()->IgnoreParens();
+  }
+  return isLastOperandOfExpandedRest(Cond, Operand) ? Rest : nullptr;
+}
+
 /// Find the lockset that holds on the edge between PredBlock
 /// and CurrBlock.  The edge set is the exit set of PredBlock (passed
 /// as the ExitSet parameter) plus any trylocks, which are conditionally held.
@@ -1670,6 +1701,9 @@ void ThreadSafetyAnalyzer::getEdgeLockset(FactSet& Result,
   // We don't acquire try-locks on ?: branches, only when its result is used.
   if (!Cond || isa<ConditionalOperator>(PredBlock->getTerminatorStmt()))
     return;
+  if (const Expr *Rest =
+          getExpandedRestCondition(PredBlock, dyn_cast<Expr>(Cond)))
+    Cond = Rest;
 
   bool Negate = false;
   const CFGBlockInfo *PredBlockInfo = &BlockInfo[PredBlock->getBlockID()];

@@ -271,6 +271,33 @@ StmtResult Sema::ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
   return ActOnFinishFullStmt(Res.get());
 }
 
+/// The type that stands for the type of a result name until the return type is
+/// deduced: the placeholder \p T is (a deduced return type 'auto' or
+/// 'decltype(auto)', with qualifiers, or a reference or a pointer to it:
+/// 'auto &', 'const auto &', 'auto &&', 'auto *') made dependent, so that what
+/// uses the result name is not analyzed for a type that it does not have yet.
+/// Null when \p T holds no placeholder.
+static QualType inventResultNamePlaceholder(ASTContext &Context, QualType T) {
+  if (T->isUndeducedAutoType())
+    return Context.getQualifiedType(
+        Context.getAutoType(QualType(), AutoTypeKeyword::Auto, true, false,
+                            TemplateName(), {}),
+        T.getQualifiers());
+  if (T->isLValueReferenceType() || T->isRValueReferenceType() ||
+      T->isPointerType()) {
+    QualType Inner = inventResultNamePlaceholder(Context, T->getPointeeType());
+    if (Inner.isNull())
+      return QualType();
+    QualType Rebuilt = T->isLValueReferenceType()
+                           ? Context.getLValueReferenceType(Inner)
+                       : T->isRValueReferenceType()
+                           ? Context.getRValueReferenceType(Inner)
+                           : Context.getPointerType(Inner);
+    return Context.getQualifiedType(Rebuilt, T.getQualifiers());
+  }
+  return QualType();
+}
+
 /// ActOnResultNameDeclarator - Called from Parser::ParseFunctionDeclarator()
 /// to introduce parameters into function prototype scope.
 ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
@@ -295,11 +322,12 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
   // This is needed when we encounter a deduced return type on a non-template
   // function. We'll replace this once we've completed the function definition
   // (which must be attached to this declaration).
-  bool HasInventedPlaceholderTypes =
-      RetType->isUndeducedAutoType() && !RetType->isDependentType();
+  QualType InventedType;
+  if (!RetType->isDependentType())
+    InventedType = inventResultNamePlaceholder(Context, RetType);
+  bool HasInventedPlaceholderTypes = !InventedType.isNull();
   if (HasInventedPlaceholderTypes)
-    RetType = Context.getAutoType(QualType(), AutoTypeKeyword::Auto, true,
-                                  false, TemplateName(), {});
+    RetType = InventedType;
   auto *New = ResultNameDecl::Create(Context, CurContext, IDLoc, II, RetType,
                                      nullptr, HasInventedPlaceholderTypes, FunctionScopeDepth);
 
@@ -944,7 +972,7 @@ struct RebuildFunctionContracts
     auto *Var = dyn_cast<VarDecl>(D);
     bool IsStaticAssert = isa<StaticAssertDecl>(D);
     if (!IsStaticAssert &&
-        (!Var || isa<ParmVarDecl, DecompositionDecl, ImplicitParamDecl>(Var) ||
+        (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
          !Var->isLocalVarDecl()))
       return Inherited::TransformDefinition(Loc, D);
     if (!getSema().CurrentInstantiationScope)
@@ -962,6 +990,15 @@ struct RebuildFunctionContracts
     if (!New)
       return nullptr;
     getDerived().transformedLocalDecl(D, {New});
+    // The names that a structured binding declares are the ones that the
+    // predicate refers to, in a lambda body that is rebuilt as well: they are
+    // declared again with the structure.
+    if (auto *OldDecomposition = dyn_cast<DecompositionDecl>(D))
+      if (auto *NewDecomposition = dyn_cast<DecompositionDecl>(New))
+        for (auto [OldBinding, NewBinding] :
+             llvm::zip(OldDecomposition->bindings(),
+                       NewDecomposition->bindings()))
+          getDerived().transformedLocalDecl(OldBinding, {NewBinding});
     return New;
   }
 

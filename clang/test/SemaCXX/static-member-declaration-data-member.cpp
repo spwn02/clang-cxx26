@@ -294,6 +294,17 @@ struct X {
   auto i() -> decltype(m);
   static auto j(int) -> decltype(m);
   auto j(long) -> decltype(m);
+  static auto k(int) -> decltype(m);
+  template <class U> auto k(U) -> decltype(m);
+  template <class U> static auto l(U) -> decltype(m);
+  auto l(int) -> decltype(m);
+  static auto n(...) -> decltype(m);
+  auto n(int) -> decltype(m);
+  static auto p(int, char) -> decltype(m);
+  auto p(int) -> decltype(m);
+  auto p(long) -> decltype(m);
+  static auto q(int) -> decltype(m);
+  auto q(long) -> decltype(m);
 #if __cplusplus >= 202302L
   static auto operator()(int) -> decltype(m);
 #endif
@@ -307,10 +318,22 @@ template <class U> auto X::f(U) -> decltype(m + U()) { return 5; }
 auto X::g() -> decltype(this->m) { return 6; } // expected-error {{'this' cannot be used in a static member function declaration}}
 auto X::h() -> decltype(ok()) { return 7; } // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
 auto X::i() -> decltype(m) { return m; }
-// FIXME: A name that is a static and a non-static member function is not known
-// to be either before the definition is matched with one of them.
-auto X::j(int) -> decltype(m) { return 8; } // expected-error {{'this' cannot be implicitly used in a static member function declaration}}
+// A name that is a static and a non-static member function: the definition is
+// told to be one of them by its parameters (the same parameter-type-list is not
+// both), and a function template by the template-head.
+auto X::j(int) -> decltype(m) { return 8; }
 auto X::j(long) -> decltype(m) { return m; }
+auto X::k(int) -> decltype(m) { return 10; }
+template <class U> auto X::k(U) -> decltype(m) { return m; }
+template <class U> auto X::l(U) -> decltype(m) { return 11; }
+auto X::l(int) -> decltype(m) { return m; }
+auto X::n(...) -> decltype(m) { return 12; }
+auto X::n(int) -> decltype(m) { return m; }
+auto X::p(int, char) -> decltype(m) { return 13; }
+auto X::p(int) -> decltype(m) { return m; }
+auto X::p(long) -> decltype(this->m) { return m; }
+auto X::q(int) -> decltype(this->m) { return 14; } // expected-error {{'this' cannot be used in a static member function declaration}}
+auto X::q(long) -> decltype(this->m) { return m; }
 #if __cplusplus >= 202302L
 auto X::operator()(int) -> decltype(m) { return 9; }
 #endif
@@ -350,6 +373,21 @@ void use() {
   (void)A<int>::c();
   (void)A<int>::d();
 }
+
+// An overload set of static and non-static member functions of a template.
+template <class T> struct Overloads {
+  T m;
+  static auto f(int) -> decltype(m);
+  auto f(long) -> decltype(m);
+  static auto g(int) -> decltype(m);
+  template <class U> auto g(U) -> decltype(m);
+};
+template <class T> auto Overloads<T>::f(int) -> decltype(m) { return T(); }
+template <class T> auto Overloads<T>::f(long) -> decltype(m) { return m; }
+template <class T> auto Overloads<T>::g(int) -> decltype(m) { return T(); }
+template <class T> template <class U> auto Overloads<T>::g(U) -> decltype(m) { return m; }
+static_assert(Same<decltype(Overloads<char>::f(1)), char>::value, "");
+static_assert(Same<decltype(Overloads<char>::g(1)), char>::value, "");
 
 // 'this' is still diagnosed in the declaration of a static member function of
 // a template, and in its definition outside of the class.

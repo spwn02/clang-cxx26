@@ -84,3 +84,42 @@ void plain(P p, int *x) {
       x[i] = v;
   }
 }
+
+// A lambda that is stored in a variable (its initializer is transformed apart
+// from the declaration), copied by value, and in an arm of a match.
+void stored(P p, int *x) {
+  if (case [0, int v] or [int v, 0] = p) {
+    auto l = [&] {
+#pragma omp parallel for schedule(static, v)
+      for (int i = 0; i < 4; ++i)
+        x[i] = v;
+    };
+    l();
+  }
+}
+
+void stored_copy(P p, int *x) {
+  if (case [0, int v] or [int v, 0] = p) {
+    auto l = [=] {
+#pragma omp parallel for schedule(static, v)
+      for (int i = 0; i < 4; ++i)
+        x[i] = v;
+    };
+    l();
+  }
+}
+
+int stored_in_arm(P p, int *x) {
+  return match (p) -> int {
+    case [0, int v] or [int v, 0] => do {
+      auto l = [&] {
+#pragma omp parallel for schedule(static, v)
+        for (int i = 0; i < 4; ++i)
+          x[i] = v;
+      };
+      l();
+      do_return 1;
+    };
+    case _ => 0;
+  };
+}

@@ -126,6 +126,48 @@ template <class T> auto A<T>::q() -> decltype(m) { return T(6); }
 template <class T> auto A<T>::n() -> decltype(m) { return m; }
 static_assert(Same<decltype(A<char>::q()), char>::value);
 
+//===----------------------------------------------------------------------===//
+// The definition outside of the class of a member function whose name is an
+// overload set of static and non-static member functions: it is told by its
+// parameters (and by the template-head) which of them it defines, and a name
+// of a data member in its declaration has the 'this' of that one: a static
+// member function has none, the others have it, and '(m)' is a member of the
+// object ('const' in a member function that is).
+//===----------------------------------------------------------------------===//
+struct Ov {
+  int m;
+  static auto j(int) -> decltype(m);
+  auto j(long) -> decltype((m));
+  auto c(char) const -> decltype((m));
+  static auto k(int) -> decltype((m));
+  template <class U> auto k(U) -> decltype((m));
+  template <class U> static auto l(U) -> decltype((m));
+  auto l(int) -> decltype(m);
+};
+auto Ov::j(int) -> decltype(m) { return 1; }
+auto Ov::j(long) -> decltype((m)) { return m; }
+auto Ov::c(char) const -> decltype((m)) { return m; }
+auto Ov::k(int) -> decltype((m)) { static int s = 3; return s; }
+template <class U> auto Ov::k(U) -> decltype((m)) { return m; }
+template <class U> auto Ov::l(U) -> decltype((m)) { static int s = 5; return s; }
+auto Ov::l(int) -> decltype(m) { return m; }
+static_assert(Same<decltype(Ov::j(1)), int>::value);
+static_assert(Same<decltype(Ov{}.j(1L)), int &>::value);
+static_assert(Same<decltype(Ov{}.c('c')), const int &>::value);
+static_assert(Same<decltype(Ov::k(1)), int &>::value);
+static_assert(Same<decltype(Ov{}.k(1L)), int &>::value);
+static_assert(Same<decltype(Ov::l(1L)), int &>::value);
+
+template <class T> struct OvT {
+  T m;
+  static auto j(int) -> decltype(m);
+  auto j(long) -> decltype((m));
+};
+template <class T> auto OvT<T>::j(int) -> decltype(m) { return T(7); }
+template <class T> auto OvT<T>::j(long) -> decltype((m)) { return m; }
+static_assert(Same<decltype(OvT<char>::j(1)), char>::value);
+static_assert(Same<decltype(OvT<char>{}.j(1L)), char &>::value);
+
 int main() {
   Init i;
   if (i.d != 20 + 2 * int(sizeof(int)))
@@ -144,5 +186,12 @@ int main() {
     return 6;
   if (A<char>::q() != 6 || A<short>{9}.n() != 9)
     return 7;
+  Ov o{4};
+  if (Ov::j(1) != 1 || o.j(1L) != 4 || o.c('c') != 4 || Ov::k(1) != 3 ||
+      o.k(1L) != 4 || Ov::l(1L) != 5 || o.l(1) != 4)
+    return 8;
+  OvT<char> ot{9};
+  if (OvT<char>::j(1) != 7 || ot.j(1L) != 9)
+    return 9;
   return 0;
 }

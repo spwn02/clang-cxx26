@@ -35,7 +35,7 @@ int lambda_with_a_loop_in_the_handler(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [=]() {
       P q{1, 4};
-      for (int j = 0; case [1, int w] or [int w, 1] = q; ++j) // expected-warning 4 {{loop will run at most once (loop increment never executed)}}
+      for (int j = 0; case [1, int w] or [int w, 1] = q; ++j) // expected-warning {{loop will run at most once (loop increment never executed)}}
         return w + j + v;
       return 0;
     };
@@ -119,7 +119,7 @@ int lambda_at_function_level(P p) {
 int lambda_with_unreachable_increment(P p) {
   auto l = []() {
     P q{1, 4};
-    for (int k = 0; case [1, int w] or [int w, 1] = q; ++k) // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+    for (int k = 0; case [1, int w] or [int w, 1] = q; ++k) // expected-warning {{loop will run at most once (loop increment never executed)}}
       return w;
     return 0;
   };
@@ -136,7 +136,7 @@ int lambda_in_a_handler_with_unreachable_increment(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = []() {
       P q{1, 4};
-      for (int k = 0; case [1, int w] or [int w, 1] = q; ++k) // expected-warning 4 {{loop will run at most once (loop increment never executed)}}
+      for (int k = 0; case [1, int w] or [int w, 1] = q; ++k) // expected-warning {{loop will run at most once (loop increment never executed)}}
         return w;
       return 0;
     };

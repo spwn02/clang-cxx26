@@ -1800,8 +1800,12 @@ void Sema::EmitDiagnostic(unsigned DiagID, const DiagnosticBuilder &DB) {
   // The code that a case condition copies for each of its candidates has one
   // diagnostic for a problem that the reader sees once (see
   // CaseCodeDiagnostics). A note belongs to the diagnostic before it, and is
-  // emitted, or not, with it.
-  if (CaseCodeDiags.Recording && !Diags.getDiagnosticIDs()->isNote(DiagID)) {
+  // emitted, or not, with it. A diagnostic that nobody sees (the parser expands
+  // a case condition that is in the handler of another one with the
+  // diagnostics suppressed, for the expansion of the outer one to tell them)
+  // does not take the place of the one that is told.
+  if (CaseCodeDiags.Recording && !Diags.getSuppressAllDiagnostics() &&
+      !Diags.getDiagnosticIDs()->isNote(DiagID)) {
     llvm::SmallString<128> Message;
     DiagInfo.FormatDiagnostic(Message);
     if (isRepeatedCaseCodeDiagnostic(DiagInfo.getLocation(), DiagInfo.getID(),

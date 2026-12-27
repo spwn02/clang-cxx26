@@ -508,6 +508,12 @@ void CoreEngine::HandleBlockExit(const CFGBlock * B, ExplodedNode *Pred) {
     return;
   }
 
+  // A block without a terminator and without a successor ends the path: the
+  // handler of a case of a match expression that must not return (`not
+  // return f()`, C++29, P2688) is such a block, control never leaves it.
+  if (B->succ_empty())
+    return;
+
   assert(B->succ_size() == 1 &&
          "Blocks with no terminator should have at most 1 successor.");
 

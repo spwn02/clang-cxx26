@@ -224,7 +224,7 @@ int in_an_expanded_handler_with_a_condition_of_its_own(P s, P t, int k) {
       if (case [int w, 0] or [0, int w] = s) {
         sink(w);
         return 1;
-        sink(v + 11); // expected-warning 4 {{code will never be executed}}
+        sink(v + 11); // expected-warning {{code will never be executed}}
       }
       return 0;
     };
@@ -236,14 +236,14 @@ int in_an_expanded_handler_with_a_condition_of_its_own(P s, P t, int k) {
 int generic_lambda_beside_a_condition_of_the_lambda_itself(P s, P t) {
   if (case [int v, 0] or [0, int v] = t) {
     auto l = [=]() -> int {
-      int x; // expected-note 2 {{initialize the variable 'x' to silence this warning}}
+      int x; // expected-note {{initialize the variable 'x' to silence this warning}}
       [&](auto) {
         if (case [int w, 0] or [0, int w] = s) {
           sink(w);
         }
       }(1);
       if (case [int u, 0] or [0, int u] = s)
-        return x + u + v; // expected-warning 2 {{variable 'x' is uninitialized when used here}}
+        return x + u + v; // expected-warning {{variable 'x' is uninitialized when used here}}
       return 0;
     };
     return l();

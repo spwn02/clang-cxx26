@@ -706,9 +706,14 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
   // capture fields still have the expansion variable's undeduced type.
   DeclContext *DC = CurContext->getParent();
 
-  // Expand the body for each instantiation.
+  // Expand the body for each instantiation. The instantiations are copies of
+  // the code that is written once: what is wrong with it is wrong in each of
+  // them, and the reader is told once for the same message at the same place
+  // (see CaseCodeDiagnosticsScope).
+  CaseCodeDiagnosticsScope CopiedBody(*this, CaseCodeDiagnosticsScope::Record);
   SmallVector<Stmt *, 4> Instantiations;
   while (Instantiations.size() < Expansion->getNumInstantiations()) {
+    CaseCodeDiagnosticsScope CopyOfBody(*this, CaseCodeDiagnosticsScope::Copy);
 
     ContextRAII CtxGuard(*this, DC, /*NewThis=*/false);
     ExpansionStmtSynthesisRAII ExpansionGuard(*this, !DC->isDependentContext());

@@ -18,7 +18,7 @@ struct P { int a, b; };
 
 // -Wunreachable-code: the increment is never executed.
 int increment_after_return(P p) {
-  for (int k = 0; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+  for (int k = 0; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning {{loop will run at most once (loop increment never executed)}}
     return v;
   }
   return -1;
@@ -26,7 +26,7 @@ int increment_after_return(P p) {
 
 int increment_after_break(P p) {
   int n = 0;
-  for (int k = 0; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+  for (int k = 0; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning {{loop will run at most once (loop increment never executed)}}
     n += v;
     break;
   }
@@ -35,7 +35,7 @@ int increment_after_break(P p) {
 
 int increment_without_init_statement(P p) {
   int k = 0;
-  for (; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+  for (; case [0, int v] or [int v, 0] = p; ++k) { // expected-warning {{loop will run at most once (loop increment never executed)}}
     return v;
   }
   return k;
@@ -43,14 +43,14 @@ int increment_without_init_statement(P p) {
 
 int increment_with_comma(P p) {
   int k = 0, n = 0;
-  for (; case [0, int v] or [int v, 0] = p; ++k, ++n) { // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+  for (; case [0, int v] or [int v, 0] = p; ++k, ++n) { // expected-warning {{loop will run at most once (loop increment never executed)}}
     return v;
   }
   return k + n;
 }
 
 int increment_after_a_chain(P p) {
-  for (int k = 0; case [0, int v] or [int v, 0] = p and k < 3; ++k) { // expected-warning 2 {{loop will run at most once (loop increment never executed)}}
+  for (int k = 0; case [0, int v] or [int v, 0] = p and k < 3; ++k) { // expected-warning {{loop will run at most once (loop increment never executed)}}
     return v;
   }
   return -1;

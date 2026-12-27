@@ -7,9 +7,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "FunctionSizeCheck.h"
+#include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace clang::ast_matchers;
 
@@ -39,8 +41,24 @@ public:
     if (!Node)
       return Base::TraverseStmt(Node);
 
-    if (TrackedParent.back() && !isa<CompoundStmt>(Node))
+    // The rest of the condition of an expanded case condition (C++29) is part
+    // of the condition that the statement holds: the traversal visits it as a
+    // child of the statement, and it is not a statement of its own.
+    if (TrackedParent.back() && !isa<CompoundStmt>(Node) &&
+        !ExpandedContinuations.contains(Node))
       ++Info.Statements;
+
+    const Expr *Condition = nullptr;
+    if (const auto *If = dyn_cast<IfStmt>(Node))
+      Condition = If->getCond();
+    else if (const auto *While = dyn_cast<WhileStmt>(Node))
+      Condition = While->getCond();
+    else if (const auto *For = dyn_cast<ForStmt>(Node))
+      Condition = For->getCond();
+    if (Condition)
+      for (const Stmt *Continuation :
+           getExpandedCaseCondition(Condition).Continuations)
+        ExpandedContinuations.insert(Continuation);
 
     switch (Node->getStmtClass()) {
     case Stmt::IfStmtClass:
@@ -127,6 +145,7 @@ public:
   };
   FunctionInfo Info;
   llvm::BitVector TrackedParent;
+  llvm::SmallPtrSet<const Stmt *, 4> ExpandedContinuations;
   unsigned StructNesting = 0;
   unsigned CurrentNestingLevel = 0;
   bool CountMemberInitAsStmt;

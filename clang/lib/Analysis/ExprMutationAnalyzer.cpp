@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 #include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/MatchPattern.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/Stmt.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
@@ -193,6 +195,54 @@ const ast_matchers::internal::VariadicDynCastAllOfMatcher<Stmt, CXXTypeidExpr>
 
 AST_MATCHER(CXXTypeidExpr, isPotentiallyEvaluated) {
   return Node.isPotentiallyEvaluated();
+}
+
+// Whether a pattern (C++29, P2688) binds a variable to a part of the subject by
+// a reference to non-const (`[int &a, 0]`, `{auto &v}`): the subject has to be
+// mutable for the pattern to apply to it.
+static bool bindsNonConstReference(const MatchPattern *Pattern) {
+  if (Pattern == nullptr)
+    return false;
+  if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
+    if (const VarDecl *Var = Declaration->getDeclaration()) {
+      const QualType T = Var->getType();
+      if (T->isLValueReferenceType() &&
+          !T.getNonReferenceType().isConstQualified())
+        return true;
+    }
+  return llvm::any_of(Pattern->children(), bindsNonConstReference);
+}
+
+// Matches a match test or a pattern condition, or a match selection with a case
+// whose pattern binds a variable to a part of the subject by a reference to
+// non-const.
+AST_POLYMORPHIC_MATCHER(patternBindsNonConstReference,
+                        AST_POLYMORPHIC_SUPPORTED_TYPES(MatchTestExpr,
+                                                        MatchSelectExpr)) {
+  if constexpr (std::is_same_v<NodeType, MatchSelectExpr>) {
+    for (const MatchCase &Case : Node.getCases())
+      if (bindsNonConstReference(Case.Pattern))
+        return true;
+    return false;
+  } else {
+    return bindsNonConstReference(Node.getPattern());
+  }
+}
+
+// The first match test, pattern condition or match selection in \p Stm whose
+// subject is matched by \p Subject and that has a pattern that binds a
+// reference to non-const to a part of it.
+static const Stmt *findPatternReferenceBinding(
+    const ast_matchers::internal::Matcher<Expr> &Subject, const Stmt &Stm,
+    ASTContext &Context) {
+  const auto Matches = match(
+      findAll(expr(anyOf(matchTestExpr(hasMatchSubject(Subject),
+                                       patternBindsNonConstReference()),
+                         matchSelectExpr(hasMatchSubject(Subject),
+                                         patternBindsNonConstReference())))
+                  .bind("stmt")),
+      Stm, Context);
+  return selectFirst<Stmt>("stmt", Matches);
 }
 
 AST_MATCHER(CXXMemberCallExpr, isConstCallee) {
@@ -642,6 +692,13 @@ ExprMutationAnalyzer::Analyzer::findRangeLoopMutation(const Expr *Exp) {
 
 const Stmt *
 ExprMutationAnalyzer::Analyzer::findReferenceMutation(const Expr *Exp) {
+  // The subject of a pattern that binds a reference to non-const to a part of
+  // it (`if (case [int &a, 0] = s)`): the variable that the pattern declares is
+  // not in a declaration statement, and what is done with it is not followed.
+  if (const Stmt *Bound =
+          findPatternReferenceBinding(canResolveToExpr(Exp), Stm, Context))
+    return Bound;
+
   // Follow non-const reference returned by `operator*()` of move-only classes.
   // These are typically smart pointers with unique ownership so we treat
   // mutation of pointee as mutation of the smart pointer itself.
@@ -766,6 +823,12 @@ ExprMutationAnalyzer::Analyzer::findPointeeMemberMutation(const Expr *Exp) {
 
 const Stmt *
 ExprMutationAnalyzer::Analyzer::findPointeeToNonConst(const Expr *Exp) {
+  // A pattern that binds a reference to non-const to what the subject points to
+  // (`if (case {int &v} = p)`).
+  if (const Stmt *Bound = findPatternReferenceBinding(
+          canResolveToExprPointee(Exp), Stm, Context))
+    return Bound;
+
   const auto NonConstPointerOrNonConstRefOrDependentType = type(
       anyOf(nonConstPointerType(), nonConstReferenceType(), isDependentType()));
 
