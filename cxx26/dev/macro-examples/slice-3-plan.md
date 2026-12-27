@@ -35,6 +35,8 @@ Slice 2's plan (`slice-2-plan.md`) holds unless restated here. This plan consume
 
 Execution: subagent-driven (owner's choice for slice 1)
 
+Amended after slice 2 (drift check 2026-12-27): see the slice-3 ledger's preflight report.
+
 ## Global Constraints
 
 - **Scratch.** `T` = the executor's job scratch directory (never inside the repo). Scratch files, probes and logs go under `$T/...`.
@@ -55,6 +57,8 @@ Execution: subagent-driven (owner's choice for slice 1)
 - **Precedence** (slice 3 completes slice 2's rule):
   - go-to-definition, document highlight and rename: K4 link, then K3 entity, then the AST;
   - hover, find-references, semantic highlighting and `getDeclAtPositionWithRelations`: unchanged by K4.
+  - K4 adds no range to `findReferences`. The K4 branches of `locateSymbolAt` and `findDocumentHighlights` serve display callers only (ClangdServer.cpp:1100, :1115, :1147; Check.cpp:446, :452).
+  - Task 4's alias K3 records reach `findReferences` only through slice 2's `IncludeMacroRecords` gate (XRefs.cpp:1694, :1833): ClangdServer passes `true`, ScopifyEnum keeps the default `false`.
 - **Legend unchanged.** No new semantic-token type or modifier.
 - **Valid programs keep their meaning.** `__link` changes no code generation. A program that does not call it compiles exactly as before.
 - **Pending Sema.h edits:** carried unchanged from slice 2 (no slice-3 task touches `clang/include/clang/Sema/Sema.h`).
@@ -70,7 +74,7 @@ Execution: subagent-driven (owner's choice for slice 1)
   - `[clang] ...`, `[clangd] ...`, `[libc++] ...`, `[examples] ...`, `[docs] ...`;
   - no `Co-Authored-By` or Claude trailers (owner rule).
 
-  Do not push until Task 5's gate is green.
+  Do not push before Task 5 Step 7's conditions hold (the owner's slice-2 decision).
 - **GitHub.** Always `gh ... -R spwn02/clang-cxx26`. No private project names in issue text. Closing #560 needs advisor validation (Task 5).
 - **Tests.**
   - Red first: every step that adds behaviour first runs its new test and shows it fail.
@@ -139,15 +143,15 @@ libcxx/include/__meta/metafunction_ids.h           __metafn_macro_link (Task 1)
 libcxx/include/__meta/token_locations.h            __link (Task 1)
 libcxx/utils/vocabulary_allowlist.txt              __link (Task 1)
 clang/lib/AST/ExprConstantMeta.cpp                 macro_link + table entry (Task 1)
-clang/lib/Sema/SemaExpr.cpp                        link re-emission through emitMacroRecordRemark, only if slice 2's loop is not generic (Task 1)
+clang/lib/Sema/SemaExpr.cpp                        link re-emission: `EmitRecords(MacroRecordKind::Link)` on both paths (Task 1)
 clang/test/Reflection/expression-macro-link.cpp    NEW (Task 1)
 clang/test/PCH/macro-records.cpp + Inputs/macro-records.h              extended (Task 1)
 clang/test/Modules/macro-records.cppm + Inputs/macro-records-use.cpp   extended (Task 1)
 libcxx/test/libcxx/meta/token_links.pass.cpp, token_links.verify.cpp   NEW (Task 1)
 clang-tools-extra/clangd/Diagnostics.{h,cpp}       MacroRecordRemark::Kind::Link, DefExtent, link collector (Task 2)
-clang-tools-extra/clangd/MacroRecords.{h,cpp}      links, link, linkGroup, linksDisagree, isLinkDefinition, linkedDeclaration (T2); unprovenOccurrences (T3)
+clang-tools-extra/clangd/MacroRecords.{h,cpp}      links, link, linkGroup, linksDisagree, isLinkDefinition (T2); unprovenOccurrences (T3)
 clang-tools-extra/clangd/XRefs.cpp                 K4 in locateSymbolAt, findDocumentHighlights (Task 2)
-clang-tools-extra/clangd/refactor/Rename.cpp       K4 in rename(), renameMacroLinkGroup, joinMacroLinks (Task 3)
+clang-tools-extra/clangd/refactor/Rename.{h,cpp}   linkedDeclaration (Task 2); K4 in rename(), renameMacroLinkGroup, joinMacroLinks (Task 3)
 clang-tools-extra/clangd/unittests/{MacroRecordsTests,XRefsTests,RenameTests}.cpp   (Tasks 2, 3)
 cxx26/examples/macros/include/{html,sql}.h         Task 4
 clang/test/Reflection/macro-examples/{html,sql}.cpp                    Task 4
@@ -155,7 +159,7 @@ cxx26/dev/clangd-replay/scenarios/{example-html,example-sql}/{t.cpp,steps.json,e
 clang/docs/LanguageExtensions.rst, cxx26/examples/macros/README.md  Task 5
 ```
 
-`expression-macro-link.cpp` copies the RUN prefix of `expression-macro-roles-on-failure.cpp` (written `<prefix>` below): `%clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only`.
+`expression-macro-link.cpp` copies the RUN prefix of `expression-macro-roles-on-failure.cpp` (written `<prefix>` below): `%clang -std=c++29 -nostdinc++ -isystem %S/../../../libcxx/include -idirafter %S/../../../build-libcxx/include/c++/v1 -fsyntax-only -fcxx-exceptions`.
 
 Its header:
 
@@ -197,7 +201,8 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - Modify: `clang/lib/AST/ExprConstantMeta.cpp`:
   - new `macro_link`;
   - table entry after `macro_hover`'s.
-- Modify, only if Step 1 says so: `clang/lib/Sema/SemaExpr.cpp` (`Sema::EvaluateMacroExpansion`: re-emit links with the expansion id beside references and hovers).
+- Modify `clang/lib/Sema/SemaExpr.cpp`: add `EmitRecords(MacroRecordKind::Link);` after `EmitRecords(MacroRecordKind::Hover);` on both paths (:8954 and :9001). Links then come after hovers and before completion candidates. The invocation record (scope_exit) stays last.
+  - SemaExpr.cpp has peer WIP (hunks at 21820-24440 at check time). Commit only your own hunk, index-only (`git apply --cached` of your own diff), and check that `git diff --cached` shows only it (ledger L316: a peer once swept a fixer's hunk).
 - Create:
   - `clang/test/Reflection/expression-macro-link.cpp`;
   - `libcxx/test/libcxx/meta/token_links.pass.cpp`, `libcxx/test/libcxx/meta/token_links.verify.cpp`.
@@ -225,7 +230,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   ```cpp
   static bool trimMacroRecords(SmallVectorImpl<PartialDiagnosticAt> &Diags);
   static void emitMacroInvocationRecord(Sema &S, Expr *Fn, SourceLocation RParenLoc,
-                                        unsigned Status, uint64_t Expansion, bool Truncated);
+                                        MacroInvocationStatus Status, uint64_t Expansion, bool Truncated);
   /// Emits a record remark without Sema's instantiation-context printing.
   static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
                                     const PartialDiagnostic &PD);
@@ -245,24 +250,24 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - Produces (`ExprConstantMeta.cpp`): `static bool macro_link(...)`, with the metafunction signature of `macro_token_role`.
 - Produces (observable): `remark: macro link expansion=<E>` with the ranges `{use}{def}`, delivered as roles are.
 
-- [ ] **Step 1: Drift check.** Read slice 2's landed code and its #559 closing comment (its rulings). For each item below, record "as planned" or the difference. A difference amends this plan's Consumes blocks and the dependent steps before Step 2. List the amendments in the Task 1 commit message; Task 5 repeats them in #560.
+- [ ] **Step 1: Drift check.** Read slice 2's landed code, its ledger `.superpowers/sdd/slice-2-plan/progress.md` (every `Ruling:` line) and `final-review-report.md`. For each item below, record "as planned" or the difference. A difference amends this plan's Consumes blocks and the dependent steps before Step 2. List the amendments in the Task 1 commit message; Task 5 repeats them in #560.
   1. `remark_macro_link` in `DiagnosticSemaKinds.td`: text `macro link expansion=%0`, `InGroup<MacroRecord>`. If it is missing, add it (Global Constraints).
   2. `Metafunction.h`: the names and signatures above. `ExprConstant.cpp`: the Link limit 4097. `trimMacroRecords` caps links at 4096.
-  3. **Re-emission.** In `Sema::EvaluateMacroExpansion`, every record remark goes through `emitMacroRecordRemark`. Check whether the loop that re-emits records handles every record kind (then links need no Sema change) or names references and hovers only (then add `MacroRecordKind::Link` beside them on both paths, the same way: copy the `PartialDiagnostic`, stream `MacroRoleExpansionID` into the copy, call `emitMacroRecordRemark`). Never `Diag(PD.first, PD.second)`: that brings back the misplaced "in instantiation of" note. Note where links fall in the emitted order. The CHECK lines below assume only that the invocation record comes after them.
+  3. **Re-emission.** Per kind, not generic. In `Sema::EvaluateMacroExpansion`, the `EmitRecords` lambda (SemaExpr.cpp:8898-8905) is called for Role, Reference and Hover only: on the located-error path (:8952-8954) and on the success path (:8999-9001). A link remark stays in the buffer and is never emitted, so links need the Sema change of Step 4: add `EmitRecords(MacroRecordKind::Link);` beside them on both paths (it copies the `PartialDiagnostic`, streams `MacroRoleExpansionID` into the copy and calls `emitMacroRecordRemark`). Never `Diag(PD.first, PD.second)`: that brings back the misplaced "in instantiation of" note. Links come after hovers and before completion candidates. The CHECK lines below assume only that the invocation record comes after them.
   4. `metafunction_ids.h` ends with `__metafn_macro_hover`. `Metafunctions[]` ends with the `macro_hover` row.
   5. clangd, slice 2 Task 3:
      - `MacroRecordRemark` fields;
      - `StoreDiags::HandleDiagnostic`: link remarks return without collecting;
-     - `MacroRecordTable` members (`contains`, `entity`, `referencesDisagree`, `refsTo`, `hoverTexts`, `invocations`, `invocationAt`, `unprovenOccurrences`), the reserved `link`/`linkGroup` comment, and `macroInvocationExtents`;
+     - `MacroRecordTable` members (`contains`, `entity`, `referencesDisagree`, `refsTo`, `hoverTexts`, `invocations`, `invocationAt`, `unprovenOccurrences`) and `macroInvocationExtents`;
      - `Invocation` has `std::vector<unsigned> Expansions` (one id per entry of `Statuses`; Task 2 consumes it);
-     - which offsets `entity(Loc)` accepts at a token's end (Task 2 Step 3 aligns K4 with it).
+     - which offsets `entity(Loc)` accepts at a token's end (at HEAD `entity`, `referencesDisagree` and `referenceAt` take `[B, E)` only; `referenceTouching(Loc, TB)` is the token-based rule).
   6. Slice 2 Tasks 5 and 6:
      - the K3 branches in `locateSymbolAt` and `findDocumentHighlights`;
      - `macroRenameError` and its message;
      - the K3 check in `rename()` and its position before `spelledIdentifierTouching`;
      - the reasons of rule 3 (`the invocation did not expand`, `the invocation's expansions disagree`, `the invocation reported an error and the token has no record`, `the invocation's records were truncated`, `the invocation is in another file`);
-     - whether the tail of `rename()` after `RenameDecl` is chosen was factored into a helper (Task 3 reuses it, or factors it).
-  7. Slice 2 Task 10: whether `RenameTest.DeclMacroRawArgument` passes for a `FieldDecl` (#570). Task 3's `MacroLinkJoinsField` depends on it.
+     - the tail of `rename()` after `RenameDecl` is chosen is not factored (inline, Rename.cpp:1910-2010). Task 3 adds a K4 arm and no helper.
+  7. Item 7: decide by a probe at BASE. Rename `xx` from `rec{}.xx` in `fields!(rec xx ;)` with `int r = rec{}.xx;` (without `__link`). If the macro's `xx` token is not edited, `MacroLinkJoinsField` is `DISABLED_`. (`RenameTest.DeclMacroRawArgument` has no `FieldDecl` case, so the test cannot answer it.)
   8. `html.h`:
      - `start_tag` and `end_tag` record `__refers_to` per tag name (no `rename_through`), `void` element tags included;
      - the anchors are gone;
@@ -357,21 +362,27 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   - `token_links.verify.cpp`: the outside-body case.
 
   PCH and module variants:
-  - `Inputs/macro-records.h` and the module export `__macro linked(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return ^^{ 1 }; }`.
-  - Following slice 2's one-case-per-RUN layout, `macro-records.cpp` and `Inputs/macro-records-use.cpp` each get a `#ifdef CASE_LINK` section holding only `int k = linked!(a a);`, and a RUN copying the case RUNs with `-DCASE_LINK -fdiagnostics-print-source-range-info --check-prefix=LINK`:
+  - `Inputs/macro-records.h`: `__macro linked(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return ^^{ 1 }; }`
+  - `macro-records.cppm`: `export __macro linked(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return ^^{ 1 }; }`
+  - Each RUN is a copy of its file's `CASE_REFERENCE` RUN, with `-DCASE_LINK --check-prefix=LINK` (it keeps `--implicit-check-not='remark: macro'`).
+  - The section (the use file is the same, with the prefix `macro-records-use.cpp:`):
 
     ```
-    // LINK: [[# @LINE - 1]]:19:{[[# @LINE - 1]]:19-[[# @LINE - 1]]:20}{[[# @LINE - 1]]:17-[[# @LINE - 1]]:18}: remark: macro link expansion=1
-    // LINK: remark: macro invocation status=0 expansion=1 truncated=0
+    #ifdef CASE_LINK
+    int r = linked!(a a);
+    // LINK: macro-records.cpp:[[# @LINE - 1]]:19:{[[# @LINE - 1]]:19-[[# @LINE - 1]]:20}{[[# @LINE - 1]]:17-[[# @LINE - 1]]:18}: remark: macro link expansion=1
+    // LINK: macro-records.cpp:[[# @LINE - 2]]:9:{[[# @LINE - 2]]:9-[[# @LINE - 2]]:21}: remark: macro invocation status=0 expansion=1 truncated=0
+    #endif
     ```
 - [ ] **Step 3: Build libc++ test deps and clang; run the tests and see them fail** (no `__link`).
 - [ ] **Step 4: Implement.**
-  - **`macro_link`** gets a forward declaration beside `macro_recover`'s near the top of `ExprConstantMeta.cpp` (the table refers to it), and a definition beside `macro_token_role`'s. It reads both tokens with `getSingleToken`. Argument errors fail evaluation, as in `macro_token_role`.
-  - It maps each token as `macro_token_role`'s `MapLocation` lambda does, then calls `mapRecordRange(SM, LangOpts, Loc, Loc)` for each.
-  - If either mapping refuses, or the two ranges are equal, `Result = false` and nothing is recorded.
-  - Otherwise: `PartialDiagnostic &PD = Diagnoser(UseRange->getBegin(), diag::remark_macro_link); PD << *UseRange << *DefRange; Result = true`.
+  - **`macro_link`** is forward-declared after `macro_hover`'s (:1022) and defined after `macro_hover`'s.
+  - It reads each argument with `getSingleToken(Evaluator, Args[I], Tok)`. `!getSingleToken(...) || !Tok` is API misuse and fails the evaluation (`return true`), as in `readTokenEnds`.
+  - Each token maps with `mapRecordRange(C.getSourceManager(), C.getLangOpts(), Tok->getLocation(), Tok->getLocation())`.
+  - If either mapping refuses, or the two begins are equal: `return SetAndSucceed(Result, makeBool(C, false));`.
+  - Otherwise: `PartialDiagnostic &PD = Diagnoser(UseRange->getBegin(), diag::remark_macro_link); PD << *UseRange << *DefRange; return SetAndSucceed(Result, makeBool(C, true));`.
   - It checks neither spelling nor invocation membership. clangd does (Task 2).
-  - Sema: only what Step 1 item 3 found. Any link re-emission goes through `emitMacroRecordRemark`.
+  - Sema: `EmitRecords(MacroRecordKind::Link);` after `EmitRecords(MacroRecordKind::Hover);` on both paths (:8954 and :9001). Links then come after hovers and before completion candidates. The invocation record (scope_exit) stays last. Commit only your own hunk, index-only (`git apply --cached` of your own diff), and check that `git diff --cached` shows only it.
 - [ ] **Step 5: Run.**
   - `llvm-lit -sv clang/test/Reflection clang/test/PCH clang/test/Modules/macro-records.cppm clang/test/CodeCompletion`;
   - libc++ `libcxx/test/libcxx/meta libcxx/test/std/experimental/token-injection`.
@@ -381,13 +392,14 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 
 **Files:**
 - Modify:
-  - `clang-tools-extra/clangd/Diagnostics.h`, `Diagnostics.cpp` (`StoreDiags::HandleDiagnostic`: the link branch);
+  - `clang-tools-extra/clangd/Diagnostics.h`, `Diagnostics.cpp` (`macroRecordRemark` and `StoreDiags::HandleDiagnostic`: the link case);
   - `MacroRecords.h`, `MacroRecords.cpp` (`build` and the new members);
-  - `XRefs.cpp` (`locateSymbolAt`, `findDocumentHighlights`: a K4 branch before slice 2's K3 branch).
+  - `XRefs.cpp` (`locateSymbolAt`, `findDocumentHighlights`: a K4 branch before slice 2's K3 branch);
+  - `refactor/Rename.h`, `refactor/Rename.cpp` (`linkedDeclaration`).
 - Test: `MacroRecordsTests.cpp`, `XRefsTests.cpp`.
 
 **Interfaces:**
-- Consumes (slice 2, Task 3): `MacroRecordRemark`, `StoreDiags::setMacroRecordCollector`, `MacroRecordTable` with `Extent`, `Invocation`, `build`, `entity`, `referencesDisagree`, `invocations`, `invocationAt`; `ParsedAST::getMacroRecordTable()`. From Task 1: the link remark.
+- Consumes (slice 2, Task 3): `MacroRecordRemark`, `StoreDiags::setMacroRecordCollector`, `MacroRecordTable` with `Extent`, `Invocation`, `build`, `entity`, `referencesDisagree`, `referenceTouching`, `referenceAt`, `refsTo`, `references`, `extentRange`, `invocations`, `invocationAt`; `ParsedAST::getMacroRecordTable()`. From Task 1: the link remark.
 - Consumes (slice 2, Task 5): the K3 branches of `locateSymbolAt` and `findDocumentHighlights`.
 - Produces (`Diagnostics.h`):
 
@@ -405,30 +417,36 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   struct Link { Extent Use; Extent Def; };
   /// Every agreeing link (deduplicated across expansions), by Use.Begin.
   llvm::ArrayRef<Link> links() const;
-  /// The definition of the agreeing link whose use touches Loc. std::nullopt
-  /// at a token that is only a definition, at an unlinked token, and in a
-  /// disagreeing group.
+  /// The definition of the agreeing link whose use covers Loc (half-open
+  /// [B, E), as referenceAt). std::nullopt at a token that is only a
+  /// definition, at an unlinked token, and in a disagreeing group.
   std::optional<Extent> link(SourceLocation Loc, const SourceManager &SM) const;
-  /// Every member (definitions and uses) of the agreeing group touching Loc,
+  /// Every member (definitions and uses) of the agreeing group covering Loc,
   /// in file order; empty when none, or when the group disagrees.
   llvm::SmallVector<Extent, 4> linkGroup(SourceLocation Loc, const SourceManager &SM) const;
-  /// True when Loc touches a member of a group that has a disagreeing use.
+  /// True when Loc covers a member of a group that has a disagreeing use.
   bool linksDisagree(SourceLocation Loc, const SourceManager &SM) const;
-  /// True when Loc touches the definition of an agreeing link.
+  /// True when Loc covers the definition of an agreeing link.
   bool isLinkDefinition(SourceLocation Loc, const SourceManager &SM) const;
+  /// The cursor variants, one per member above, with the same names and the
+  /// result types above, taking `const syntax::TokenBuffer &TB` in place of
+  /// `SM`. They try the spelled token on the cursor's right, then the one on
+  /// its left, as referenceTouching does; the first token a member covers
+  /// decides. With no token touching the cursor, Loc itself.
   ```
 
   Consumed from slice 2: `MacroRecordTable::Invocation::Expansions` (`std::vector<unsigned>`, one expansion id per entry of `Statuses`). Rule 1 below finds a link's invocation through it.
-- Produces (`MacroRecords.h`, free function; forward-declare `class ParsedAST;`):
+- Produces (`refactor/Rename.h`, free function): `linkedDeclaration` is defined in Rename.cpp, outside the anonymous namespace, and declared in `refactor/Rename.h`. It reuses `locateDeclAt` and `renameThroughRefusal` as they are (no copies). XRefs.cpp and the tests include `refactor/Rename.h`; all three files are in clangDaemon (CMakeLists.txt:64, :104, :120, :152). MacroRecords.h needs no `ParsedAST` forward declaration.
 
   ```cpp
   /// The C++ declaration a link definition token names, in this order:
   /// - the entity of an agreeing single-token K3 reference at Def with
-  ///   rename_through and the entity's spelling;
+  ///   rename_through and the entity's spelling (recordedToken and
+  ///   renameThroughRefusal, Rename.cpp:754-785);
   /// - nullptr when a K3 reference without rename_through, or disagreeing
   ///   K3 records, are at Def ("K3 beats an anchor");
-  /// - else a NamedDecl from SelectionTree + targetDecl at Def (as Rename.cpp's
-  ///   locateDeclAt finds it) whose nameLocation's spelling begins at Def;
+  /// - else a NamedDecl from SelectionTree + targetDecl at Def (locateDeclAt,
+  ///   Rename.cpp:168-188) whose nameLocation's spelling begins at Def;
   /// - else nullptr.
   const NamedDecl *linkedDeclaration(ParsedAST &AST, SourceLocation Def);
   ```
@@ -436,12 +454,13 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - **`build`'s link rules** (the algorithm, which the signatures do not fix):
   1. **Keep.** A link remark is kept only when both ends are in the main file and the invocation record with the same expansion id has an extent containing both ends. All others are dropped (Review Focus 5).
   2. **Agreement.** For each kept use extent `U` of invocation `I`:
-     - collect, per expansion of `I` with status 0 or 1, the definition extents recorded for `U`;
+     - collect, per expansion of `I` whose status is `MIS_Expanded` or `MIS_LocatedError`, the definition extents recorded for `U`;
      - `U` agrees when every such expansion recorded exactly one distinct definition for `U` (identical records in one expansion count once: `many_links` sends 4096) and all are equal;
      - a use linked to two definitions in one expansion, linked to different definitions in two expansions, or linked in one delivered expansion and absent from another, disagrees. This mirrors K3: a single conflicting expansion gives nothing; roles' last-wins is not used.
   3. **Groups.** Connected components of the undirected use-definition graph over every kept link. A group with a disagreeing use is disagreeing as a whole, which also covers its definitions.
-  4. **Touching.** `Loc` touches extent `[B, E)` when `B <= O < E`, or when `O == E` and no member of any group begins at `O` (a cursor just after the token). Step 1 item 5 recorded slice 2's `entity` rule. If it differs, use one rule for both and say which in the commit message.
-- **Precedence** (this task's half):
+  4. **Touching.** The members are half-open like `referenceAt`: `Loc` covers extent `[B, E)` when `B <= O < E`. The cursor variants (the `TokenBuffer` overloads) mirror `referenceTouching`: the right token first, then the left. Callers keep "K4, then K3". Slice 2's `entity` is unchanged.
+     - Boundary note: at a boundary, a left-hand member's link beats a right-hand token's K3 record (K4 is asked first). Nothing pins this, and no example hits it. A later example that does may want the other order.
+- **Precedence** (this task's half). The K4 branches call the cursor variants:
   - **`locateSymbolAt`.** First, `linksDisagree` gives `{}`, with no fall-through.
     - At a use (`link(Loc)` has a value): one `LocatedSymbol`, with `Name` the definition's spelling, `PreferredDeclaration` and `Definition` at the definition's range, and no `ID`.
     - At a definition that is no use: slice 2's K3 branch; else, when `linkedDeclaration` is non-null, the existing AST path; else one `LocatedSymbol` at the definition itself. SelectionTree never guesses at a definition.
@@ -454,7 +473,8 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - [ ] **Step 1: Write the failing tests.**
   - **`MacroRecords.LinkTable`:** `int a = lnk!($def[[d]] $use[[u]]);`
     - `links()` holds one `Link` whose `Use` and `Def` equal the annotated offsets;
-    - `link` at `use`'s begin and at its end offset returns `def`'s extent;
+    - `link(Loc, SM)` at `use`'s begin returns `def`'s extent, and at its end offset gives `std::nullopt`;
+    - the `TokenBuffer` variant at `use`'s end offset returns `def`'s extent;
     - `link` at `def` returns `std::nullopt`;
     - `isLinkDefinition` is true at `def` and false at `use`;
     - `linkGroup` at either is `{def, use}`;
@@ -469,8 +489,13 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 
     `links()` is empty.
   - **`MacroRecords.LinkAbsentInOneExpansionDisagrees`:** the same code, but with `N == 2` reporting `__error(ts[0], ...)` without calling `__link`. `linksDisagree` is true at the use.
-  - **`MacroRecords.LinkOutsideInvocationDropped`:** `body_link!(a)` and `int p = PAIR(d, u);` (Task 1's macros). `links()` is empty, and `linksDisagree` is false at `a`, `d` and `u`.
-  - **`MacroRecords.PreambleRecordsLost`:** extend slice 2's test. `inc.h` (in the preamble) defines `lnk` and adds `int hl = lnk!(a b);`, the main file adds `int ml = lnk!(c d);`, and `links().size() == 1`.
+  - **`MacroRecords.LinkOutsideInvocationDropped`:** `body_link!(a)` and `int p = PAIR(d, u);` (Task 1's macros). Add `int k = lnk!($kd[[d]] $ku[[u]]);`. `links()` holds exactly that link (`Use` = `ku`, `Def` = `kd`), and none from `body_link!(a)` or `PAIR(d, u)`. `linksDisagree` is false at `a`, `d` and `u`.
+  - **`MacroRecords.PreambleRecordsLost`:** extend slice 2's test.
+    - In `inc.h`, after the `hh` line, add `__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }` and `int hl = lnk!($ha[[a]] $hb[[b]]);`. `ASSERT_LT` its end against the main file's size, as for `hh`; lengthen the main file's comment if needed.
+    - In the main file, after `int n`, add `int ml = $mli[[lnk!($mlc[[c]] $mld[[d]])]];`.
+    - Expect `Invocations.size() == 4u`, with `Invocations[3].Range == Shifted("mli")`.
+    - Expect `links()` to hold exactly one link: `Use == Shifted("mld")`, `Def == Shifted("mlc")`.
+    - At the main-file location of offset `offsets(Header, "hb").first`, `link` gives no value.
   - **`TokenSequenceNavigation.MacroLinkDefinition`:** `int a = lnk!($def[[name]] na^me);`. One result, `Name == "name"`, `PreferredDeclaration.range == Code.range("def")`, and `Definition->range` equal.
   - **`TokenSequenceNavigation.MacroLinkDefinitionAtDefinition`:** `lnk!(na^me name)` gives one result at the cursor token itself.
   - **`TokenSequenceNavigation.MacroLinkDefinitionAtTokenEnd`:** `lnk!($def[[name]] name^)` gives `def`.
@@ -488,9 +513,13 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
     - Definition at `use` gives `decl`.
 - [ ] **Step 2: Run them and see them fail** (link remarks are swallowed, so the table has no links).
 - [ ] **Step 3: Implement.**
-  - **Collector.** In `StoreDiags::HandleDiagnostic`, collect a link remark when it has exactly one `ak_uint` argument and exactly two ranges. Set `Extent` from the first range and `DefExtent` from the second. Keep `SwallowNotes` as for the other kinds.
+  - **Collector.**
+    - In `macroRecordRemark`, `case MacroRecordKind::Link:` requires `HasArgs({DiagnosticsEngine::ak_uint})` and `Info.getNumRanges() == 2`. It sets `Record.K = Kind::Link`, `Record.Extent = Info.getRange(0)`, `Record.DefExtent = Info.getRange(1)` and `Record.Expansion = Info.getArgUInt(0)`.
+    - In `HandleDiagnostic`, move `case MacroRecordKind::Link:` into the Invocation/Reference/Hover group. It neither sets nor clears `SwallowNotes`.
+    - `build` gains `case MacroRecordRemark::Kind::Link`. Match a link to its invocation by `static_cast<unsigned>(R.Expansion)`, as `Invocation::Expansions` stores it (MacroRecords.cpp:147).
   - **Table.** `build` and the members per the rules above.
-  - **XRefs.** The two K4 branches per the precedence above. Locations are made from the char ranges with `halfOpenToRange` and the main file's URI, as the neighbouring branches make theirs.
+  - **XRefs.** The two K4 branches per the precedence above. Ranges come from `extentRange(Extent, SM)`; a `LocatedSymbol`'s URI is the main file's, as `locatedSymbolFor` makes it.
+  - **`linkedDeclaration`.** In Rename.cpp and `refactor/Rename.h`, per the Interfaces.
 - [ ] **Step 4: Run** `ClangdTests --gtest_filter='MacroRecords.*:TokenSequenceNavigation.*:Hover.*:DocumentHighlights.*:HighlightsTest.*'`, then the clangd lit dir.
 - [ ] **Step 5: Commit** `[clangd] K4: macro links serve go-to-definition and document highlight`.
 
@@ -498,7 +527,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 
 **Files:**
 - Modify: `clang-tools-extra/clangd/refactor/Rename.cpp`:
-  - `rename()`: a K4 check first, before slice 2's K3 check and `spelledIdentifierTouching`;
+  - `rename()`: a K4 arm first, before slice 2's K3 arm and `spelledIdentifierTouching`;
   - new `renameMacroLinkGroup`;
   - new `joinMacroLinks`, called from `renameWithinFile`.
 - Modify: `clang-tools-extra/clangd/MacroRecords.cpp` (`unprovenOccurrences`).
@@ -533,25 +562,27 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
                        llvm::ArrayRef<MacroRecordTable::Extent> Group,
                        llvm::StringRef NewName, llvm::StringRef MainFilePath);
-  /// After an entity rename's main-file edits are computed: adds the members
-  /// of every agreeing group whose definition is edited, and refuses as below.
+  /// After an entity rename's main-file locations are computed: adds the members
+  /// of every agreeing group whose definition is edited (as
+  /// SM.getComposedLoc(Main, E.Begin), deduplicated as applyMacroReferences does,
+  /// Rename.cpp:925-929), and refuses as below.
   static llvm::Error joinMacroLinks(ParsedAST &AST, llvm::StringRef OldName,
-                                    llvm::StringRef NewName,
-                                    tooling::Replacements &Edits);
+                                    llvm::StringRef MainFilePath,
+                                    std::vector<SourceLocation> &Locs);
   ```
 
 - **The rule** (it extends slice 2's; the reasons are exact strings, all through `macroRenameError`).
   1. **The cursor touches a link member** (checked first):
      - **a disagreeing group** refuses at the cursor token with `the links at the token disagree`;
-     - **when `linkedDeclaration` of the group's root (Task 2) is non-null**, the rename is that declaration's entity rename, as if started at the root. `CurrentIdentifier` is the cursor member's range. The join (rule 2) edits the cursor's use. If slice 2 left no helper for the tail of `rename()` after `RenameDecl` is chosen, factor it out as `static llvm::Expected<RenameResult> renameDecl(const RenameInputs &, const NamedDecl &RenameDecl, Range CurrentIdentifier)`, with no behaviour change, and use it from both paths.
+     - **when `linkedDeclaration` of the group's root (Task 2) is non-null**, the rename is that declaration's entity rename, as if started at the root. `CurrentIdentifier` is the cursor member's range. The join (rule 2) edits the cursor's use. A K4 arm before the K3 arm sets `CurrentIdentifier` to the cursor member's range and `DeclsUnderCursor` to `{canonicalRenameDecl(linkedDeclaration(root))}`, then falls into the common tail, as the K3 arm does. No `renameDecl` helper.
      - **otherwise `renameMacroLinkGroup`:**
        - every member must be spelled like the cursor's token, else `the linked tokens are spelled differently` (at the first that differs);
        - the new name: equal to the old gives `ReasonToReject::SameName`; failing `mayBeValidIdentifier(NewName, false)` gives `InvalidName::BadIdentifier`; C++ keywords are accepted (the DSL decides what a name may be: `html!` has `<template>`);
        - the invocation is the innermost `macroInvocationExtents` extent containing every member;
-       - `unprovenOccurrences(OldName, Spelled, SM, Proven)`, with slice 2's `Proven` builder (AST references and declarations of any decl, quotes, agreeing K3 references; ledger R12) plus `Proven(O)` true outside that invocation's extent. Links prove themselves (rule 3). The first unproven occurrence refuses with its reason;
+       - `unprovenOccurrences(OldName, Spelled, SM, Proven)`, with `Proven` built as slice 2's is. Extract the decl-independent part of slice 2's `Proven` lambda (inactive-region skip, a quote resolved to one symbol, `referencedTokenOffsets`) into one helper used by both, with no behaviour change; `renameMacroLinkGroup` adds `Proven(O)` true outside that invocation's extent. (Agreeing K3 references are proven inside `unprovenOccurrences`, MacroRecords.cpp:314, not by `Proven`.) Links prove themselves (rule 3). The first unproven occurrence refuses with its reason;
        - the result: `GlobalChanges` with the main file only, one char-range `tooling::Replacement` per member, `LocalChanges` the member ranges, `Target` the cursor member's range, `Placeholder` the old spelling. The index is not consulted (DSL names are not indexed; the design's non-goal "cross-file rename for DSL tokens");
        - `prepareRename` takes the same path with its placeholder name.
-  2. **The join** (`joinMacroLinks`), in `renameWithinFile` after slice 2's K3 adjustments and before `unprovenOccurrences`. Its refusals get the file path the way slice 2's refusals in `renameWithinFile` do:
+  2. **The join** (`joinMacroLinks`) runs in `renameWithinFile` right after `applyMacroReferences` (:1551), before the replacements are built. Rule 3 (link members proven in `unprovenOccurrences`) is what lets `checkMacroInvocationTokens` pass the linked uses before the join adds them. The robustness check that `CurrentIdentifier` is edited (:1974-1988) then sees the cursor's use. Its refusals get the file path (`macroRenameError(MainFilePath, ...)`):
      - an edit whose extent equals a member that `isLinkDefinition` accepts adds every member of its group, deduplicated by offset. This also applies when slice 2's `rename_through` produced the edit;
      - an added member not spelled `OldName` refuses with `the linked tokens are spelled differently`;
      - an edit on a member of a disagreeing group refuses with `the links at the token disagree`;
@@ -563,7 +594,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - [ ] **Step 2: Write the failing tests** (shared macros of the File structure section):
   - **`RenameTest.MacroLinkGroup`:** `int a = lnk!($d[[name]] $u[[name]]);`
     - renaming at either to `title` gives one file, two edits with text `title`, `Placeholder == "name"`, and `Target` the cursor's range;
-    - the same call with a null index (the `prepareRename` path) succeeds with the same `LocalChanges`.
+    - the same call with `NewName` `__clangd_rename_placeholder` (ClangdServer's `prepareRename` call) succeeds with the same `LocalChanges` and `Placeholder == "name"`.
   - **`RenameTest.MacroLinkNewName`:**
     - `name` refuses with `new name is the same as the old name`;
     - `1x` refuses with `the chosen name "1x" is not a valid identifier`;
@@ -572,7 +603,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
     - From the second token: two edits (the group), not slice 2's `the macro does not rename 'lib::target' through this token`.
     - Renaming `lib::target` from its declaration: one edit, the declaration.
   - **`RenameTest.MacroLinkJoinsDeclaration`:** `vars!($d[[zz]] $u[[zz]]);` with `int other = $c[[zz]];`. Renaming from `c`, from `u` and from `d` each gives the same three edits.
-  - **`RenameTest.MacroLinkJoinsField`** (needs #570; Step 1 item 7). The macro `__macro fields(token_sequence ts) { (void)mx::__link(ts[3], ts[1]); return @@{ struct \(ts[0]) { int \(ts[1]); }; }; }` with `fields!(rec $d[[xx]] ; $u[[xx]]);` and `int r = rec{}.$c[[xx]];`. Renaming from each gives three edits. If #570 has not landed, mark it `DISABLED_` with a pointer to #570, and say so in #560.
+  - **`RenameTest.MacroLinkJoinsField`** (Step 1 item 7's probe decides; `DISABLED_` if it fails, #570). The macro `__macro fields(token_sequence ts) { (void)mx::__link(ts[3], ts[1]); return @@{ struct \(ts[0]) { int \(ts[1]); }; }; }` with `fields!(rec $d[[xx]] ; $u[[xx]]);` and `int r = rec{}.$c[[xx]];`. Renaming from each gives three edits. If the probe fails, mark it `DISABLED_` with a pointer to #570, and say so in #560.
   - **`RenameTest.MacroLinkJoinsReferenceRenameThrough`:** a macro refers `ts[0]` to `lib::target` with `rename_through` and links `ts[1]` to `ts[0]`, on `(target target)`. Renaming `lib::target` from its declaration gives three edits (declaration and both tokens). Renaming from the second token gives the same three.
   - **`RenameTest.MacroLinkUseOnlyRefuses`:** a macro refers `ts[1]` (not `ts[0]`) to `lib::target` with `rename_through`, and links `ts[1]` to `ts[0]`, on `(target target)`. Renaming `lib::target` refuses at `ts[1]` with `(the token is linked to L:C, which is not renamed)`, where `L:C` is `ts[0]`.
   - **`RenameTest.MacroLinkLocatedErrorRefusesUnlinkedToken`** (Review Focus 1): `lnk_err!(name name name)`. Renaming at the first token refuses at the third with `(the invocation reported an error and the token has no record)`. Control: `lnk!(name name name)` renames with two edits, and the third token is unchanged.
@@ -586,7 +617,11 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   - **`RenameTest.MacroLinkDisagreeRefuses`:** the `dep_link` code. Renaming at the use refuses with `(the links at the token disagree)`.
   - **`RenameTest.MacroLinkSpellingDiffers`:** `lnk!(abc xyz)` refuses with `(the linked tokens are spelled differently)`.
   - **`RenameTest.MacroLinkThroughPPArgument`:** `int b = ID(lnk!($d[[name]] $u[[name]]));` gives two edits, at the spelled tokens.
-  - **`CrossFileRenameTests.MacroLinkInOtherFileRefuses`** (setup of slice 2's `CrossFileRenameTests.MacroInvocationInOtherFileRefuses`): `b.cc` has `int u = lib::target + lnk!(target target);`. A cross-file rename of `lib::target` refuses with `(the invocation is in another file)`: slice 2's rule, unchanged by links.
+  - **`CrossFileRenameTests.MacroLinkInOtherFileRefuses`** (setup of slice 2's `CrossFileRenameTests.MacroInvocationInOtherFileRefuses`):
+  - Add `__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return ^^{ 0 }; }` to `MacroRecordLibHeader` (it uses `^^`, not `@@`).
+  - `b.cc`: `int u = lib::target + lnk!($tok[[target]] target);`.
+  - Expect `macroRefusal(testPath("b.cc"), B.range("tok"), "the invocation is in another file")`.
+  - A guard: it passes before Task 3, because slice 2's rule 4 already refuses; Step 2 records it as such.
 - [ ] **Step 3: Run them and see them fail.**
 - [ ] **Step 4: Implement** per the rule.
 - [ ] **Step 5: Run** `ClangdTests --gtest_filter='RenameTest.*:CrossFileRenameTests.*:PrepareRename*:MacroRecords.*'`, then the clangd lit dir.
@@ -616,9 +651,23 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
     - No link for a wrong alias (the error path) or an unknown table (`resolve` is not called).
 
 - [ ] **Step 1: Write the failing tests.**
+  - **`sql.cpp`'s REF block (slice 2).** Update it (:292-295) to the parse order, because Task 4's alias records add four `entity='shop::users' rename=0` remarks to CASE_REF line 127 (`SELECT u.name, u.age FROM users AS u WHERE u.age > {min_age}`) that `--implicit-check-not='remark: macro reference'` would otherwise reject:
+
+    ```
+    // REF: sql.cpp:127:59:{127:59-127:64}: remark: macro reference entity='shop::users' rename=1 expansion=
+    // REF: sql.cpp:127:68:{127:68-127:69}: remark: macro reference entity='shop::users' rename=0 expansion=
+    // REF: sql.cpp:127:40:{127:40-127:41}: remark: macro reference entity='shop::users' rename=0 expansion=
+    // REF: sql.cpp:127:42:{127:42-127:46}: remark: macro reference entity='shop::users::name' rename=1 expansion=
+    // REF: sql.cpp:127:48:{127:48-127:49}: remark: macro reference entity='shop::users' rename=0 expansion=
+    // REF: sql.cpp:127:50:{127:50-127:53}: remark: macro reference entity='shop::users::age' rename=1 expansion=
+    // REF: sql.cpp:127:76:{127:76-127:77}: remark: macro reference entity='shop::users' rename=0 expansion=
+    // REF: sql.cpp:127:78:{127:78-127:81}: remark: macro reference entity='shop::users::age' rename=1 expansion=
+    ```
+
+    The comment at :290 becomes: "an alias (u) refers to the table without rename_through: the macro does not rename the table through it." No other example test changes: the html.cpp REF and FAILREF RUNs match only `remark: macro reference`, and no other example RUN uses `-Rmacro-record` on html or sql.
   - **`html.cpp`.**
     - Add `#elif defined(CASE_LINK)` as the last branch of the `#if` chain, just before its `#endif`.
-    - Check first that no absolute `html.cpp:N` or `%s:N` reference points below the insertion line (2026-12-14: all are at line 114 or above, and the `#endif` is at 120). If one does, update it.
+    - Check first that no absolute `html.cpp:N` or `%s:N` reference points below the insertion line (at HEAD the `#endif` is at 120, and all are at line 114 or above). If one does, update it.
     - Append at the end of the file: `// RUN: not %clang <html.cpp prefix> -ferror-limit=0 -DCASE_LINK -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=LINK --implicit-check-not='remark: macro link'`. `<html.cpp prefix>` is the prefix of the file's existing RUN lines, up to `-fsyntax-only`.
     - Ranges below are written `{B-E}{B'-E'}` for `{[[# @LINE - k]]:B-[[# @LINE - k]]:E}{[[# @LINE - k]]:B'-[[# @LINE - k]]:E'}`, and each remark line begins `[[# @LINE - k]]:B:`.
     - The block, each line followed by its checks:
@@ -633,15 +682,15 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
       - `std::string single = html!(<div/>);`: no link, `status=0`.
       - `std::string wrapped = ID(html!(<p>"x"</p>));`: `{40-41}{33-34}`.
       - Each line's checks use its own `[[# @LINE - k]]` and an expansion capture. The unlinked lines check their invocation remark, so the `--implicit-check-not` covers them.
-  - **`sql.cpp`.** The same placement and range notation (the `#endif` is at 125, absolute references at 123 or above). Two RUN lines, `LINK` (as above) and `ALIASREF` (same command, `--check-prefix=ALIASREF`, no implicit check).
+  - **`sql.cpp`.** The same placement and range notation (the `#endif` is at 138, absolute references at 136 or above). Two RUN lines, `LINK` (as above) and `ALIASREF` (same command, `--check-prefix=ALIASREF`, no implicit check).
     - `#define ID(x) (x)` is not needed.
     - `auto linked = sql!<^^shop>(SELECT u.name FROM users AS u WHERE u.age > 1 ORDER BY u.age);`:
       - `LINK`: `{35-36}{56-57}`, then `{64-65}{56-57}`, then `{83-84}{56-57}`, then `status=0`;
-      - `ALIASREF-DAG` lines for `remark: macro reference entity='shop::users' rename=0` at 56, 35, 64 and 83, each with its `{L:C-L:C}` range, then `ALIASREF: remark: macro invocation status=0`.
-    - `auto linked_error = sql!<^^shop>(SELECT u.agee FROM users AS u);`: `LINK` `{41-42}{62-63}`, then `status=1`.
-    - `auto other_alias = sql!<^^shop>(SELECT v.name FROM users AS u);`: no link, `status=1`.
+      - `ALIASREF` uses ordered lines, with `--implicit-check-not="rename=0"`. Each is `remark: macro reference entity='shop::users' rename=0`, with its `{L:C-L:C}` range: 56, 35, 64, 83, then `ALIASREF: remark: macro invocation status=0`.
+    - `auto linked_error = sql!<^^shop>(SELECT u.agee FROM users AS u);`: `LINK` `{41-42}{62-63}`, then `status=1`. `ALIASREF`: `rename=0` at 62, 41, then `status=1`.
+    - `auto other_alias = sql!<^^shop>(SELECT v.name FROM users AS u);`: no link, `status=1`. `ALIASREF`: `rename=0` at 61, then `status=1`.
     - `auto table_qualifier = sql!<^^shop>(SELECT users.name FROM users);`: no link, and `LINK: [[# @LINE - 1]]:44:{[[# @LINE - 1]]:44-[[# @LINE - 1]]:49}: remark: macro reference entity='shop::users' rename=1`, then `status=0`. Slice 2 adds that record; this check guards it.
-    - `auto unknown_table = sql!<^^shop>(SELECT u.name FROM usres AS u);`: no link, `status=1`.
+    - `auto unknown_table = sql!<^^shop>(SELECT u.name FROM usres AS u);`: no link, `status=1`. `table_qualifier` (rename=1 only) and `unknown_table` (table unknown) have no `rename=0` remark.
     - Pin each line's error text with a `LINK:` line before its invocation remark (`unknown column 'agee' in 'users'; did you mean 'age'?`, `unknown alias 'v'`, `unknown table 'usres'; did you mean 'users'?`).
   - **Replay `example-html`.** New lines after slice 2's line 17 (renumber everything below if slice 2 landed a different count):
     - 18: `auto nested = html!(<div><div>"x"</div></div>);`
@@ -652,26 +701,28 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
     - `definition-end-li` at 4:66: `must-contain 1 results`, `must-contain 4:53`.
     - `highlight-pair` (`textDocument/documentHighlight`) at 4:76: `must-contain 2 results`, `must-contain 4:20`, `must-contain 4:76`. Red: every `ul` reference of the file.
     - `rename-tag-pair` at 4:20, `newName` `ol` (new; slice 2 leaves 4:20 unpinned and pins its refusal at `br` 4:70, unchanged here): `must-contain 2 edits`, `must-contain 4:20`, `must-contain 4:76`, `never-contain would not be updated`.
-    - `rename-mismatch` at 5:24: `must-contain the macro does not rename 'html_lib::tag::ul' through this token`, `never-contain edits` (no link on a mismatch).
+    - `rename-mismatch` (a guard: passes before; no link on a mismatch) at 5:24: `must-contain the macro does not rename 'html_lib::tag::ul' through this token`, `never-contain edits`.
     - `definition-wrapped` at 13:43: `must-contain 1 results`, `must-contain 13:26`.
     - `rename-nested-inner` at 18:27, `newName` `section`: `must-contain 2 edits`, `must-contain 18:27`, `must-contain 18:36`, `never-contain 18:22`, `never-contain 18:42`.
     - `definition-outer` at 19:33: `must-contain 1 results`, `must-contain 19:21`.
     - `rename-outer` at 19:21, `newName` `section`: `must-contain 2 edits`, `must-contain 19:21`, `must-contain 19:33`, `never-contain would not be updated` (status 1, every `div` linked).
-    - `diagnostics must-contain Element <p> is not closed (fix available)`.
+    - `diagnostics must-contain 1:19:26-27:Element <p> is not closed (fix available)`.
   - **Replay `example-sql`.** New line 15 (after slice 2's 14):
     - `auto broken_alias = sql!<^^shop>(SELECT u.email FROM users AS u WHERE u.name = AND u.name = "x");`
     - It reports at `AND` and stops parsing, so the last `u` (15:84) has no record.
 
     Steps:
-    - `definition-alias` at 5:30: `must-contain 1 results`, `must-contain 5:58`, `never-contain 3:45`. Red: `3:45`, the column `name`.
+    - `definition-alias` at 5:30: `must-contain 1 results`, `must-contain 5:58`, `never-contain 3:45`. Before the change, record what definition and hover give at 5:30. The steps are red through `must-contain 5:58` and `### struct` whatever they give. Correct the Deviations sentence (the alias bullet's probe of 2026-12-14, which predates slice 2 Task 10's Selection change) to the observed answer.
     - `definition-alias-where` at 5:88: `must-contain 1 results`, `must-contain 5:58`.
     - `definition-alias-def` at 5:58: `must-contain 1 results`, `must-contain 3:25` (K3: the table).
-    - `hover-alias` at 5:30: `must-contain struct \`users\``, `never-contain field \`name\``.
+    - `hover-alias` at 5:30:
+      - `must-contain ### struct --- ```cpp // In namespace shop struct users`
+      - `never-contain std::string name` (as example-sql/expect:50 does).
     - `highlight-alias` at 5:58: `must-contain 5 results`, then `must-contain` each of 5:30, 5:38, 5:58, 5:66 and 5:88.
     - `rename-alias` at 5:30, `newName` `usr`: `must-contain 5 edits`, the same five positions, `never-contain would not be updated`.
     - `rename-broken-alias` at 15:63, `newName` `usr` (Review Focus 1): `must-contain macro invocation would not be updated`, `must-contain at 15:84 (the invocation reported an error and the token has no record)`, `never-contain edits`.
     - `diagnostics must-contain 1:15:80-83:Expected a column, a literal or '{expression}'`.
-    - `rename-table` (slice 2's step): line 15's `users` (15:54) is recorded with `rename_through`. If slice 2 pinned `N edits`, it becomes `N + 1 edits` plus `must-contain 15:54`. If it pinned a refusal at an earlier line, it is unchanged.
+    - `rename-table` is unchanged: line 10's `users` (10:45) is the first unproven token in file order. Line 15's `users` (15:54) is proven by its record and never reached.
     - `rename-age` is unchanged (line 15 has no `age`).
     - `highlight-table` at 5:49 (the table token): `must-contain 5:49`, `must-contain 5:30`, `must-contain 5:58` (alias tokens listed through the alias K3; Deviations).
 - [ ] **Step 2: Run them and see them fail.**
@@ -694,16 +745,17 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 - [ ] **Step 1: Docs.**
   - **`LanguageExtensions.rst`:**
     - `__link` and what it returns;
-    - the `macro link` remark (already listed by slice 2: check its ranges are described as use, then definition);
-    - the clangd behaviour: definition and highlight from a use, the definition rule, the precedence;
-    - the rename additions: group rename, the join, and the three new reasons (`the links at the token disagree`, `the linked tokens are spelled differently`, `the token is linked to L:C, which is not renamed`).
+    - the `macro link` remark. Replace rst:1983 (it says the remark "is reserved: nothing emits it yet, and clangd ignores it") with the remark, its two ranges (the use, then the definition) and the expansion;
+    - in rst:1985-1994, add links: they are delivered as references and hovers are; at most 4096 per evaluation; the order is "... references, hovers, links and completion candidates"; and in SFINAE "no reference, hover or link is emitted";
+    - the clangd behaviour: definition and highlight from a use, the definition rule, the precedence (add the K4 precedence to rst:2000-2003);
+    - the rename additions (after rst:2022): group rename, the join, and the three new reasons (`the links at the token disagree`, `the linked tokens are spelled differently`, `the token is linked to L:C, which is not renamed`).
   - **README:**
     - remove the limits-column items "end tag not linked to its start tag (K4)" (`html!`) and "alias not linked (K4)" (`sql!`);
     - keep `regex!`'s "`\k<name>` not linked (K4)", now pointing at #561;
     - shorten the "K4: no link between two tokens of the invocation" bullet to the backreference;
     - update the K→issue sentence.
   - Commit `[docs] K4 __link, macro links in clangd, the rename additions`.
-- [ ] **Step 2: Gate,** on the last commit, in this order, stopping at the first failure:
+- [ ] **Step 2: Gate,** on the last commit, in this order. Any failure stops the gate, except a failure owned by another session and attributed against the BASE results: that one is recorded and the gate continues (at the time of writing: `CFG.RangeBasedForOverDependentType`, `TransferTest.ExpansionStatementInFunctionTemplateInstantiation` and the clang-tidy dataflow abort):
   1. `nice ninja -C build-llvm -j6`
   2. `nice ninja -C build-llvm -j6 clang-test-depends ClangUnitTests ClangdTests`
   3. `cxx26/dev/testrun.sh check-clang`
@@ -714,7 +766,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
   8. `ninja -C build-examples -t clean`, then the examples build with ctest
 
   Record each step's result for the closing comment.
-- [ ] **Step 3: Vocabulary audit.** Assemble the include dir and clone the draft as in slice 2 Task 13 Step 3, then run `python3 -I libcxx/utils/vocabulary_audit.py --draft <draft> --sd6 libcxx/utils/sd6_lib_macros.txt --allow libcxx/utils/vocabulary_allowlist.txt --clang build-llvm/bin/clang++ --include <dir> --std c++29` (extension names are checked only at `c++29`; the default is `c++26`). The expected result is `0 unexplained entries`; `__link` is allowed by Task 1.
+- [ ] **Step 3: Vocabulary audit.** Assemble the include dir and clone the draft as in slice 2 Task 13 Step 3, then run `python3 -I libcxx/utils/vocabulary_audit.py --draft <draft> --sd6 libcxx/utils/sd6_lib_macros.txt --allow libcxx/utils/vocabulary_allowlist.txt --clang build-llvm/bin/clang++ --include <dir> --std c++29` (extension names are checked only at `c++29`; the default is `c++26`). Expected: at `--std c++29`, the same 114 baseline entries (staged C++29 papers, as in slice 2) and no `__link`; at the default c++26, `0 unexplained entries`. `__link` is allowed by Task 1.
 - [ ] **Step 4: Neovim check.** Run `cxx26/dev/nvim-check/run.sh` on the two scenarios' `t.cpp` files and grep:
   - `example-html`: `'^TOKEN 4:76:2:class[ :]'` and `'^TOKEN 18:36:3:class[ :]'` (K4 does not recolour);
   - `example-sql`: `'^TOKEN 5:30:1:variable[ :]'`, `'^TOKEN 5:58:1:variable:declaration'` (the alias's K3 does not override its role), and `'^DIAG 15:80 '`;
@@ -722,15 +774,15 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 
   `LEGEND` is unchanged from slice 2.
 - [ ] **Step 5: Cost.**
-  - Run `cxx26/dev/macro-examples/measure-clangd.sh build-llvm/bin/clangd html 300` and `sql 100`. Compare with slice 2's table (#559 closing comment).
+  - Run `cxx26/dev/macro-examples/measure-clangd.sh build-llvm/bin/clangd html 300` and `sql 100`. Compare with slice 2's cost table (ledger L343: html 300 delta 820 ms, sql 100 delta 162280 ms).
   - `clang/test/Reflection/macro-examples/Inputs/gen_large.py html 300` is the K4 measurement (one link per end tag).
   - `gen_large.py sql 100` has no alias, so it measures zero links. Say so in the table, rather than changing the generator.
   - Compile side: the median of three `build-llvm/bin/clang++ <flags> -fsyntax-only` runs on `gen_large.py html 300`, with and without `-Rmacro-record`.
   - Any delta that grew by more than 1 s gets a performance issue before the close.
 - [ ] **Step 6: Prune** `Output/` under `build-llvm/tools/clang/test` and `build-libcxx/libcxx/test`.
-- [ ] **Step 7: Close** (the executor's job, after advisor validation; the plan writer does not close).
+- [ ] **Step 7: Close** (the executor's job, after advisor validation; the plan writer does not close). The push follows the owner's slice-2 decision: after the peer fix and one regate of the final SHA, `git push origin <SHA>:cxx29`. Until then, slice 3 stops after Step 6 and #560 stays open.
   - Ask the advisor to validate.
-  - Push `cxx29` and confirm `git ls-remote` equals HEAD.
+  - Push the final SHA by name and confirm `git ls-remote` equals it.
   - Then, chained with `&&`:
     - add two checkboxes to #561: "K4 `\k<name>` links a backreference to its group (moved from #560)" and "`format!`: a named argument goes to its use inside the string (K4 + K5; design section 2)";
     - comment on #560 with:
@@ -756,7 +808,7 @@ The `dep_link`/`pick_link` code is Task 1's (with `@@` for `^^`). A test whose c
 | Delivery at status 0/1, nothing at 2 | Task 1 |
 | Link disagreement (one failed), PCH, module | Task 1; Task 2 (`LinksDisagree`, `LinkAbsentInOneExpansionDisagrees`) |
 | Preamble records lost | Task 2 (`MacroRecords.PreambleRecordsLost`) |
-| clangd collector, `link`/`linkGroup` (reserved by slice 2) and the new members | Task 2 |
+| clangd collector, `link`, `linkGroup` and the other new members | Task 2 |
 | Go-to-definition, document highlight; K4 before K3 | Task 2 |
 | K4+K3 on one token | Task 2 (`MacroLinkBeatsReference`), Task 3 (`MacroLinkBeatsReference`), Task 4 (`sql!` alias) |
 | In-invocation rename | Task 3 |
