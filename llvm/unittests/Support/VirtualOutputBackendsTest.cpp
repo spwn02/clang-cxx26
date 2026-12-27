@@ -14,7 +14,12 @@
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Testing/Support/Error.h"
+#include "llvm/Testing/Support/SupportHelpers.h"
 #include "gtest/gtest.h"
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 using namespace llvm;
 using namespace llvm::vfs;
@@ -839,6 +844,80 @@ TEST(OnDiskBackendTest, OnlyIfDifferent) {
   EXPECT_TRUE(EqualsCurrentContent(FilePath, (Data + "\n").str()));
 #endif
 }
+
+#if defined(__linux__)
+// A device that has no space left stands for a disk that is full, or for a user
+// who is over the quota: the error is what keep() and discard() return, however
+// much of the data is still in the buffer of the stream when the file is kept.
+// (An error that is left for the destructor of the stream ends the process.)
+TEST(OnDiskBackendTest, NoSpaceLeft) {
+  if (!sys::fs::exists("/dev/full"))
+    GTEST_SKIP();
+  auto Backend = makeIntrusiveRefCnt<OnDiskOutputBackend>();
+  const size_t Sizes[] = {1, 100, 5000, 100000, 1000003};
+  for (size_t Size : Sizes) {
+    for (bool Keep : {true, false}) {
+      SCOPED_TRACE((Twine(Size) + (Keep ? " keep" : " discard")).str());
+      OutputFile O;
+      ASSERT_THAT_ERROR(
+          Backend
+              ->createFile(
+                  "/dev/full",
+                  OutputConfig().setAtomicWrite(false).setDiscardOnSignal(
+                      false))
+              .moveInto(O),
+          Succeeded());
+      O << std::string(Size, 'x');
+      Error E = Keep ? O.keep() : O.discard();
+      EXPECT_EQ(std::make_error_code(std::errc::no_space_on_device),
+                errorToErrorCode(std::move(E)));
+      EXPECT_FALSE(O.isOpen());
+    }
+  }
+  // What is not a regular file is not removed.
+  EXPECT_TRUE(sys::fs::exists("/dev/full"));
+}
+
+// The same for a regular file, of which a part is written: nothing is left.
+TEST(OnDiskBackendTest, IncompleteFileIsRemoved) {
+  llvm::unittest::TempDir Dir("IncompleteFileIsRemoved", /*Unique*/ true);
+  auto Backend = makeIntrusiveRefCnt<OnDiskOutputBackend>();
+  const size_t Sizes[] = {101, 5000, 1000003};
+  for (size_t Size : Sizes) {
+    for (bool Atomic : {true, false}) {
+      for (bool Keep : {true, false}) {
+        SCOPED_TRACE((Twine(Size) + (Atomic ? " atomic" : " direct") +
+                      (Keep ? " keep" : " discard"))
+                         .str());
+        std::string Data(Size, 'x');
+        OutputFile O;
+        ASSERT_THAT_ERROR(
+            Backend
+                ->createFile(Dir.path("output"),
+                             OutputConfig().setAtomicWrite(Atomic))
+                .moveInto(O),
+            Succeeded());
+        // The limit is on the size of a file, and is that of the process.
+        struct rlimit Old;
+        ASSERT_EQ(0, ::getrlimit(RLIMIT_FSIZE, &Old));
+        struct rlimit New = Old;
+        New.rlim_cur = 100;
+        auto *OldHandler = ::signal(SIGXFSZ, SIG_IGN);
+        ::setrlimit(RLIMIT_FSIZE, &New);
+        O << Data;
+        Error E = Keep ? O.keep() : O.discard();
+        ::setrlimit(RLIMIT_FSIZE, &Old);
+        ::signal(SIGXFSZ, OldHandler);
+        EXPECT_EQ(std::make_error_code(std::errc::file_too_large),
+                  errorToErrorCode(std::move(E)));
+        std::error_code EC;
+        EXPECT_EQ(sys::fs::directory_iterator(Dir.path(), EC),
+                  sys::fs::directory_iterator());
+      }
+    }
+  }
+}
+#endif
 
 TEST(OnDiskBackendTest, Append) {
   OnDiskOutputBackendProvider Provider;

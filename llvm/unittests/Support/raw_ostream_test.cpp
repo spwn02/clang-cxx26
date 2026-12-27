@@ -17,6 +17,10 @@
 #include "llvm/Testing/Support/Error.h"
 #include "gtest/gtest.h"
 #include <optional>
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 using namespace llvm;
 
@@ -609,6 +613,58 @@ TEST(raw_ostreamTest, writeToNonexistingPath) {
                                   }),
                     FailedWithMessage(ErrorMessage));
 }
+
+#if defined(__linux__)
+// The limit on the size of a file stands for a disk that is full, or for a user
+// who is over the quota: a write fails after a part of the data is written.
+namespace {
+class FileSizeLimit {
+  struct rlimit Old;
+  void (*OldHandler)(int);
+
+public:
+  explicit FileSizeLimit(rlim_t Bytes) {
+    OldHandler = ::signal(SIGXFSZ, SIG_IGN);
+    ::getrlimit(RLIMIT_FSIZE, &Old);
+    struct rlimit New = Old;
+    New.rlim_cur = Bytes;
+    ::setrlimit(RLIMIT_FSIZE, &New);
+  }
+  ~FileSizeLimit() {
+    ::setrlimit(RLIMIT_FSIZE, &Old);
+    ::signal(SIGXFSZ, OldHandler);
+  }
+};
+} // namespace
+
+// The error is returned, whether or not a part of the data is still in the
+// buffer of the stream, and no file is left. (An error that is left for the
+// destructor of the stream ends the process.)
+TEST(raw_ostreamTest, writeToOutputIncomplete) {
+  llvm::unittest::TempDir Dir("writeToOutputIncomplete", /*Unique*/ true);
+  SmallString<128> Path(Dir.path("output"));
+  const size_t Sizes[] = {101, 5000, 1000003};
+  for (size_t Size : Sizes) {
+    SCOPED_TRACE(Size);
+    std::string Data(Size, 'x');
+    Error E = Error::success();
+    {
+      FileSizeLimit Limit(100);
+      E = joinErrors(std::move(E),
+                     writeToOutput(Path, [&](raw_ostream &Out) -> Error {
+                       Out << Data;
+                       return Error::success();
+                     }));
+    }
+    EXPECT_THAT_ERROR(std::move(E),
+                      FailedWithMessage(toString(createFileError(
+                          Path, make_error_code(errc::file_too_large)))));
+    std::error_code EC;
+    EXPECT_EQ(sys::fs::directory_iterator(Dir.path(), EC),
+              sys::fs::directory_iterator());
+  }
+}
+#endif
 
 TEST(raw_ostreamTest, writeToDevNull) {
   bool DevNullIsUsed = false;

@@ -1025,12 +1025,22 @@ Error llvm::writeToOutput(StringRef OutputFileName,
 
   raw_fd_ostream Out(Temp->FD, false);
 
-  if (Error E = Write(Out)) {
+  Error E = Write(Out);
+  // A file that could not be written completely (the disk, or the quota of the
+  // user, is full) is an error that the caller is told about, like the others.
+  // Left to the destructor of the stream it is fatal, and ends a process that
+  // may have other work to do (a language server).
+  Out.flush();
+  std::error_code EC = Out.error();
+  Out.clear_error();
+  if (EC && !E)
+    E = createFileError(OutputFileName, EC);
+
+  if (E) {
     if (Error DiscardError = Temp->discard())
       return joinErrors(std::move(E), std::move(DiscardError));
     return E;
   }
-  Out.flush();
 
   return Temp->keep(OutputFileName);
 }

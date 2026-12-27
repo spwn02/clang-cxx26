@@ -225,6 +225,7 @@ public:
 
   Error initializeFile(std::optional<int> &FD);
   Error initializeStream();
+  void removeIncompleteFile();
   Error reset();
 
   OnDiskOutputFile(StringRef OutputPath, std::optional<OutputConfig> Config,
@@ -236,6 +237,7 @@ public:
   const std::string OutputPath;
   std::optional<std::string> TempPath;
   std::optional<raw_fd_ostream> FileOS;
+  bool StreamClosesFile = false;
   std::optional<buffer_ostream> BufferOS;
 };
 } // end namespace
@@ -358,6 +360,9 @@ Error OnDiskOutputFile::initializeStream() {
     if (Error E = initializeFile(FD))
       return E;
     FileOS.emplace(*FD, /*shouldClose=*/true);
+    // (A stream never closes the standard descriptors, one of which the file
+    // has if the process was started without them.)
+    StreamClosesFile = *FD > 2;
   }
 
   // Buffer the stream if necessary.
@@ -458,6 +463,15 @@ Error OnDiskOutputFile::reset() {
   if (!FileOS)
     return Error::success();
 
+  // Write what the stream still has in its buffer, and close the file, before
+  // asking for the error: the destructor of the stream does it otherwise, and
+  // an error that the destructor finds (the disk, or the quota of the user, is
+  // full) is fatal, which ends a process that has other work to do.
+  if (StreamClosesFile)
+    FileOS->close();
+  else
+    FileOS->flush();
+
   // Remember the error in raw_fd_ostream to be reported later.
   std::error_code EC = FileOS->error();
   // Clear the error to avoid fatal error when reset.
@@ -466,11 +480,24 @@ Error OnDiskOutputFile::reset() {
   return errorCodeToError(EC);
 }
 
+/// Remove the file that could not be written completely, so that nothing takes
+/// it for the output (and so that it does not keep the space that was missing).
+void OnDiskOutputFile::removeIncompleteFile() {
+  if (OutputPath == "-")
+    return;
+  StringRef Path = TempPath ? StringRef(*TempPath) : StringRef(OutputPath);
+  // (This does not remove what is not a regular file, such as a device.)
+  (void)sys::fs::remove(Path);
+  sys::DontRemoveFileOnSignal(Path);
+}
+
 Error OnDiskOutputFile::keep() {
   auto BypassSandbox = sys::sandbox::scopedDisable();
 
-  if (auto E = reset())
+  if (auto E = reset()) {
+    removeIncompleteFile();
     return E;
+  }
 
   // Close the file descriptor and remove crash cleanup before exit.
   llvm::scope_exit RemoveDiscardOnSignal([&]() {
@@ -576,8 +603,10 @@ Error OnDiskOutputFile::discard() {
   auto BypassSandbox = sys::sandbox::scopedDisable();
 
   // Destroy the streams to flush them.
-  if (auto E = reset())
+  if (auto E = reset()) {
+    removeIncompleteFile();
     return E;
+  }
 
   // Nothing on the filesystem to remove for stdout.
   if (OutputPath == "-")

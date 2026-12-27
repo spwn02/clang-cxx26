@@ -538,6 +538,14 @@ llvm::ErrorOr<PrecompiledPreamble> PrecompiledPreamble::Build(
 
   if (!Act->hasEmittedPreamblePCH())
     return BuildPreambleError::CouldntEmitPCH;
+  // The file is only known to be written when it is closed, which the end of
+  // the source file does. If that fails (the disk, or the quota of the user,
+  // is full), the file is the empty one that reserved the name, or it is gone.
+  if (Storage->getKind() == PCHStorage::Kind::TempFile) {
+    uint64_t Size = 0;
+    if (llvm::sys::fs::file_size(Storage->filePath(), Size) || Size == 0)
+      return BuildPreambleError::CouldntEmitPCH;
+  }
   Act.reset(); // Frees the PCH buffer, unless Storage keeps it in memory.
 
   // Keep track of all of the files that the source manager knows about,
