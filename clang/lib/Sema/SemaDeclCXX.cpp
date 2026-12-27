@@ -16,6 +16,7 @@
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTMutationListener.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/CharUnits.h"
@@ -756,6 +757,31 @@ void Sema::DiagPlaceholderVariableDefinition(SourceLocation Loc) {
                 : diag::ext_placeholder_var_definition);
 }
 
+/// Whether code in \p DC, whose scope is \p S, is in a template. A
+/// lambda-expression that is dependent although it is in no template is not
+/// one: it copies the result name of a postcondition of a function that is not
+/// a template, whose type is not deduced yet, and is laid out when the function
+/// is defined (see ActOnLambdaExpressionAfterIntroducer).
+static bool isInTemplate(Scope *S, const DeclContext *DC) {
+  if (!cast<Decl>(DC)->isTemplated())
+    return false;
+  const auto *Call = dyn_cast<CXXMethodDecl>(DC);
+  if (!Call || !isLambdaCallOperator(Call) ||
+      Call->getDescribedFunctionTemplate() ||
+      Call->getParent()->getDeclContext()->isDependentContext() ||
+      (S && S->getTemplateParamParent()))
+    return true;
+  for (; S; S = S->getParent()) {
+    for (Decl *D : S->decls())
+      if (auto *RND = dyn_cast<ResultNameDecl>(D);
+          RND && RND->hasInventedPlaceholderType())
+        return false;
+    if (S->isContractAssertScope())
+      break;
+  }
+  return true;
+}
+
 NamedDecl *
 Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
                                    MultiTemplateParamsArg TemplateParamLists,
@@ -903,7 +929,7 @@ Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
 
     QualType QT;
     if (B.EllipsisLoc.isValid()) {
-      if (VarName && !cast<Decl>(DC)->isTemplated() && !IsPatternDecl)
+      if (VarName && !isInTemplate(S, DC) && !IsPatternDecl)
         Diag(B.EllipsisLoc, diag::err_pack_outside_template);
       QT = Context.getPackExpansionType(Context.DependentTy, std::nullopt,
                                         /*ExpectsPackInType=*/false);

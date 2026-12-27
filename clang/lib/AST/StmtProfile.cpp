@@ -59,6 +59,11 @@ namespace {
     void VisitStmt(const Stmt *S);
     void VisitMatchPattern(const MatchPattern *P);
 
+    /// Profile a construction of an object that is written with the type and
+    /// the arguments (Textual), the way the construction of an object whose
+    /// type depends on a template parameter is (CXXUnresolvedConstructExpr).
+    void VisitWrittenConstruction(const CXXConstructExpr *S, QualType Type);
+
     void VisitStmtNoChildren(const Stmt *S) {
       Stmt::StmtClass SC = S->getStmtClass();
       if (Textual && SC == Stmt::CXXMemberCallExprClass)
@@ -281,15 +286,43 @@ namespace {
         // member of a class that a lambda or a do-expression of the statement
         // declares: each declaration of the statement declares its own, and
         // what is the same is what is declared in the same order.
-        if (isa<TagDecl, EnumConstantDecl, TypedefNameDecl, FieldDecl,
-                CXXMethodDecl>(D) &&
-            !isLambdaClassOrMember(D) && isDeclaredByPredicateCode(D)) {
+        // A function that a block declares ('G l();') is a member of the
+        // enclosing namespace, and is declared in the block (its lexical
+        // context): a function that the predicate names and is not declared in
+        // a function is one of the program.
+        const auto *BlockFunction = dyn_cast<FunctionDecl>(D);
+        if (BlockFunction &&
+            (isa<CXXMethodDecl>(BlockFunction) ||
+             !BlockFunction->getLexicalDeclContext()->isFunctionOrMethod()))
+          BlockFunction = nullptr;
+        if ((BlockFunction ||
+             (isa<TagDecl, EnumConstantDecl, TypedefNameDecl, FieldDecl,
+                  CXXMethodDecl>(D) &&
+              !isLambdaClassOrMember(D) && isDeclaredByPredicateCode(D)))) {
           auto [Pos, IsNew] = DeclaredLocals.try_emplace(
               D->getCanonicalDecl(), DeclaredLocals.size());
           ID.AddInteger(Pos->second);
+          // A member that is named is the one of that name: the first member
+          // that the code meets is the first of the class, whichever one it is
+          // ('l.a' and 'l.b' are not the same access). (A constructor, a
+          // destructor and a conversion function are named by the class, that
+          // each declaration of the predicate declares.)
+          if (isa<FieldDecl, FunctionDecl>(D)) {
+            DeclarationName Name = cast<NamedDecl>(D)->getDeclName();
+            if (const IdentifierInfo *II = Name.getAsIdentifierInfo())
+              ID.AddPointer(II);
+            else if (Name.getNameKind() == DeclarationName::CXXOperatorName)
+              ID.AddInteger(Name.getCXXOverloadedOperator());
+          }
           if (IsNew) {
             if (const auto *Typedef = dyn_cast<TypedefNameDecl>(D)) {
               VisitType(Typedef->getUnderlyingType());
+            } else if (const auto *Fn = dyn_cast<FunctionDecl>(D);
+                       Fn && !isa<CXXMethodDecl>(Fn)) {
+              // A function that the code declares in a block ('G l();'):
+              // what it is called and its type.
+              ID.AddPointer(Fn->getDeclName().getAsOpaquePtr());
+              VisitType(Fn->getType());
             } else if (const auto *Tag = dyn_cast<TagDecl>(D)) {
               // What the declaration holds: the members and their types, the
               // enumerators and their values.
@@ -532,6 +565,15 @@ namespace {
               DeclaredByCode = true;
               break;
             }
+          // A parameter of a member of a local class is the code's too: the
+          // class is local to the function that the do-expression is parsed
+          // with (the specifier of a member function that is declared in its
+          // class), or to the hidden function of the do-expression, and a
+          // parameter of the first is not at the depth and index of the one
+          // of the second.
+          if (const auto *Method =
+                  dyn_cast<CXXMethodDecl>(Parm->getDeclContext()))
+            DeclaredByCode |= Method->getParent()->isLocalClass() != nullptr;
           if (!DeclaredByCode) {
             ID.AddInteger(Parm->getFunctionScopeDepth());
             ID.AddInteger(Parm->getFunctionScopeIndex());
@@ -687,7 +729,110 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
   llvm_unreachable("unknown match pattern kind");
 }
 
+/// The number of the arguments of a construction that are written: the
+/// default arguments that the compiler adds are not (Textual).
+static unsigned getNumWrittenArgs(const CXXConstructExpr *S) {
+  unsigned N = S->getNumArgs();
+  while (N && isa<CXXDefaultArgExpr>(S->getArg(N - 1)))
+    --N;
+  return N;
+}
+
 void StmtProfiler::VisitDeclStmt(const DeclStmt *S) {
+  if (Textual) {
+    // A variable whose type is dependent where the function is a template and
+    // the specifier is parsed with it has the initializer that is written, and
+    // the one that is not (the default initialization of an object of a class
+    // type) is not made. The initializer of another is what is written: the
+    // object that is constructed from it ('L l = L();' is not a copy of a
+    // temporary), the arguments in parentheses ('L l(a, b);').
+    struct WrittenInitializer {
+      const Stmt *Init = nullptr;
+      bool IsParenList = false;
+      /// 'L l = {};': the list is initialized from a copy-list-initialization,
+      /// which is not the direct-list-initialization 'L l{};' ([dcl.init.list]:
+      /// the first one cannot call an explicit constructor).
+      bool IsCopyList = false;
+      const CXXConstructExpr *Construct = nullptr;
+    };
+    llvm::DenseMap<const Stmt *, WrittenInitializer> Written;
+    for (const Decl *D : S->decls()) {
+      const auto *Var = dyn_cast<VarDecl>(D);
+      const Expr *Init = Var ? Var->getInit() : nullptr;
+      if (!Init)
+        continue;
+      const Expr *Peeled = Init;
+      for (;;) {
+        if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Peeled))
+          Peeled = Cleanups->getSubExpr();
+        else if (const auto *Temporary =
+                     dyn_cast<MaterializeTemporaryExpr>(Peeled))
+          Peeled = Temporary->getSubExpr();
+        else if (const auto *Bound = dyn_cast<CXXBindTemporaryExpr>(Peeled))
+          Peeled = Bound->getSubExpr();
+        else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Peeled);
+                 Construct &&
+                 Construct->getStmtClass() == Stmt::CXXConstructExprClass &&
+                 Var->getInitStyle() == VarDecl::CInit &&
+                 getNumWrittenArgs(Construct) == 1)
+          Peeled = Construct->getArg(0);
+        else
+          break;
+      }
+      WrittenInitializer &Entry = Written[Init];
+      const auto *Construct = dyn_cast<CXXConstructExpr>(Peeled);
+      if (Construct && Construct->getStmtClass() != Stmt::CXXConstructExprClass)
+        Construct = nullptr;
+      // Default initialization ('L l;') is a construction without arguments
+      // that is not written, whether the object is initialized by what the
+      // declaration is written with or by the default constructor that it
+      // calls (a class that has default member initializers).
+      if (Var->getInitStyle() != VarDecl::ListInit && Construct &&
+          !Construct->isListInitialization() &&
+          getNumWrittenArgs(Construct) == 0)
+        continue; // Nothing is written.
+      if (Var->getInitStyle() == VarDecl::CallInit &&
+          !isa<ParenListExpr>(Peeled)) {
+        Entry.IsParenList = true;
+        if (Construct && !Construct->isListInitialization())
+          Entry.Construct = Construct;
+        else
+          Entry.Init = Peeled;
+        continue;
+      }
+      Entry.Init = Peeled;
+      Entry.IsCopyList = Var->getInitStyle() == VarDecl::CInit &&
+                         (isa<InitListExpr>(Peeled) ||
+                          (Construct && Construct->isListInitialization()));
+    }
+    VisitStmtNoChildren(S);
+    for (const Stmt *Child : S->children()) {
+      if (!Child) {
+        ID.AddInteger(0);
+        continue;
+      }
+      auto Found = Written.find(Child);
+      if (Found == Written.end()) {
+        Visit(Child);
+        continue;
+      }
+      const WrittenInitializer &Entry = Found->second;
+      if (Entry.IsParenList)
+        HandleStmtClass(Stmt::ParenListExprClass);
+      if (Entry.IsCopyList)
+        ID.AddBoolean(true);
+      if (Entry.Construct) {
+        for (unsigned I = 0, N = getNumWrittenArgs(Entry.Construct); I != N;
+             ++I)
+          Visit(Entry.Construct->getArg(I));
+      } else if (Entry.Init) {
+        Visit(Entry.Init);
+      }
+    }
+    for (const auto *D : S->decls())
+      VisitDecl(D);
+    return;
+  }
   VisitStmt(S);
   for (const auto *D : S->decls())
     VisitDecl(D);
@@ -2014,6 +2159,17 @@ void StmtProfiler::VisitCallExpr(const CallExpr *S) {
 
 void StmtProfiler::VisitMemberExpr(const MemberExpr *S) {
   VisitExpr(S);
+  // A member of a class that the predicate declares is named by what the
+  // member is called: where the class is dependent the member is the first one
+  // of that name (the overload is chosen when the call is built), where it is
+  // not it is the one that is chosen. The arguments tell the overloads apart.
+  if (const ValueDecl *Member = S->getMemberDecl();
+      Textual && isa<CXXMethodDecl, FieldDecl>(Member) &&
+      !isLambdaClassOrMember(Member) && isDeclaredByPredicateCode(Member)) {
+    VisitName(Member->getDeclName());
+    ID.AddBoolean(S->isArrow());
+    return;
+  }
   VisitDecl(S->getMemberDecl());
   if (!Canonical)
     VisitNestedNameSpecifier(S->getQualifier());
@@ -2452,7 +2608,7 @@ static Stmt::StmtClass DecodeOperatorCall(const CXXOperatorCallExpr *S,
 #endif
 
 void StmtProfiler::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *S) {
-  if (S->isTypeDependent()) {
+  if (S->isTypeDependent() || Textual) {
     // Type-dependent operator calls are profiled like their underlying
     // syntactic operator.
     //
@@ -2603,12 +2759,43 @@ void StmtProfiler::VisitCXXDefaultInitExpr(const CXXDefaultInitExpr *S) {
 }
 
 void StmtProfiler::VisitCXXBindTemporaryExpr(const CXXBindTemporaryExpr *S) {
+  if (Textual) {
+    Visit(S->getSubExpr());
+    return;
+  }
   VisitExpr(S);
   VisitDecl(
          const_cast<CXXDestructorDecl *>(S->getTemporary()->getDestructor()));
 }
 
+void StmtProfiler::VisitWrittenConstruction(const CXXConstructExpr *S,
+                                            QualType Type) {
+  bool List = S->isListInitialization();
+  HandleStmtClass(Stmt::CXXUnresolvedConstructExprClass);
+  if (List)
+    HandleStmtClass(Stmt::InitListExprClass);
+  for (unsigned I = 0, N = getNumWrittenArgs(S); I != N; ++I)
+    Visit(S->getArg(I));
+  VisitType(Type);
+  ID.AddInteger(List);
+}
+
 void StmtProfiler::VisitCXXConstructExpr(const CXXConstructExpr *S) {
+  // A construction that is not written (a conversion by a constructor, the copy
+  // that initializes an object from another) is its argument; one that is
+  // written in braces ('L l{a};') is the list that holds the arguments.
+  if (Textual && S->getStmtClass() == Stmt::CXXConstructExprClass) {
+    if (S->isListInitialization()) {
+      HandleStmtClass(Stmt::InitListExprClass);
+      for (unsigned I = 0, N = getNumWrittenArgs(S); I != N; ++I)
+        Visit(S->getArg(I));
+      return;
+    }
+    if (getNumWrittenArgs(S) == 1) {
+      Visit(S->getArg(0));
+      return;
+    }
+  }
   VisitExpr(S);
   VisitDecl(S->getConstructor());
   ID.AddBoolean(S->isElidable());
@@ -2621,11 +2808,27 @@ void StmtProfiler::VisitCXXInheritedCtorInitExpr(
 }
 
 void StmtProfiler::VisitCXXFunctionalCastExpr(const CXXFunctionalCastExpr *S) {
+  if (Textual) {
+    // 'T(a)' and 'T{a}' are the type and the arguments that are written,
+    // whether T is a type that depends on a template parameter or not.
+    const Expr *Sub = S->getSubExprAsWritten();
+    HandleStmtClass(Stmt::CXXUnresolvedConstructExprClass);
+    if (S->isListInitialization() && !isa<InitListExpr>(Sub))
+      HandleStmtClass(Stmt::InitListExprClass);
+    Visit(Sub);
+    VisitType(S->getTypeAsWritten());
+    ID.AddInteger(S->isListInitialization());
+    return;
+  }
   VisitExplicitCastExpr(S);
 }
 
 void
 StmtProfiler::VisitCXXTemporaryObjectExpr(const CXXTemporaryObjectExpr *S) {
+  if (Textual) {
+    VisitWrittenConstruction(S, S->getTypeSourceInfo()->getType());
+    return;
+  }
   VisitCXXConstructExpr(S);
 }
 
@@ -2839,6 +3042,10 @@ void StmtProfiler::VisitDependentScopeDeclRefExpr(
 }
 
 void StmtProfiler::VisitExprWithCleanups(const ExprWithCleanups *S) {
+  if (Textual) {
+    Visit(S->getSubExpr());
+    return;
+  }
   VisitExpr(S);
 }
 
@@ -2859,6 +3066,17 @@ void StmtProfiler::VisitDependentTemplateIdExpr(
 
 void StmtProfiler::VisitCXXDependentScopeMemberExpr(
     const CXXDependentScopeMemberExpr *S) {
+  // The access to a member of an object whose type depends on a template
+  // parameter ('(a + b).v' where 'a' is of a class that the predicate declares
+  // in a template) is the access that names the member (VisitMemberExpr).
+  if (Textual && !S->isImplicitAccess() && !S->getQualifier() &&
+      !S->hasExplicitTemplateArgs()) {
+    HandleStmtClass(Stmt::MemberExprClass);
+    Visit(S->getBase());
+    VisitName(S->getMember());
+    ID.AddBoolean(S->isArrow());
+    return;
+  }
   ID.AddBoolean(S->isImplicitAccess());
   if (!S->isImplicitAccess()) {
     VisitExpr(S);
@@ -2872,6 +3090,22 @@ void StmtProfiler::VisitCXXDependentScopeMemberExpr(
 }
 
 void StmtProfiler::VisitUnresolvedMemberExpr(const UnresolvedMemberExpr *S) {
+  // The access to a member of a class that the predicate declares, where it
+  // is made before the overload is chosen, is the access that names the member
+  // (VisitMemberExpr).
+  if (Textual && !S->isImplicitAccess() && !S->getQualifier() &&
+      !S->hasExplicitTemplateArgs() && S->getNumDecls() != 0) {
+    const auto *Method =
+        dyn_cast<CXXMethodDecl>((*S->decls_begin())->getUnderlyingDecl());
+    if (Method && !isLambdaClassOrMember(Method) &&
+        isDeclaredByPredicateCode(Method)) {
+      HandleStmtClass(Stmt::MemberExprClass);
+      Visit(S->getBase());
+      VisitName(S->getMemberName());
+      ID.AddBoolean(S->isArrow());
+      return;
+    }
+  }
   ID.AddBoolean(S->isImplicitAccess());
   if (!S->isImplicitAccess()) {
     VisitExpr(S);
@@ -2940,6 +3174,10 @@ void StmtProfiler::VisitFunctionParmPackExpr(const FunctionParmPackExpr *S) {
 
 void StmtProfiler::VisitMaterializeTemporaryExpr(
                                            const MaterializeTemporaryExpr *S) {
+  if (Textual) {
+    Visit(S->getSubExpr());
+    return;
+  }
   VisitExpr(S);
 }
 

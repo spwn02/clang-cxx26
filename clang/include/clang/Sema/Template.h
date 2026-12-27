@@ -533,6 +533,11 @@ enum class TemplateSubstitutionKind : char {
       }
     }
 
+    /// The scope that this one was entered in, whether the two are combined or
+    /// not (a combined one is searched by findInstantiationOf, one that is not
+    /// is not).
+    LocalInstantiationScope *getOuterScope() const { return Outer; }
+
     /// Find the instantiation of the declaration D within the current
     /// instantiation scope.
     ///

@@ -22028,6 +22028,18 @@ void Sema::MarkCaptureUsedInEnclosingContext(ValueDecl *Capture,
   MarkVarDeclODRUsed(Capture, Loc, *this, &CapturingScopeIndex);
 }
 
+/// Whether \p DC is a class that is declared in a function, or a member
+/// function of one: not a lambda-expression, which captures.
+static bool isLocalClassOrMember(const DeclContext *DC) {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(DC)) {
+    if (isLambdaCallOperator(Method))
+      return false;
+    DC = Method->getParent();
+  }
+  const auto *Record = dyn_cast<CXXRecordDecl>(DC);
+  return Record && !Record->isLambda() && Record->isLocalClass();
+}
+
 static void diagnoseUncapturableValueReferenceOrBinding(Sema &S,
                                                         SourceLocation loc,
                                                         ValueDecl *var) {
@@ -22035,9 +22047,13 @@ static void diagnoseUncapturableValueReferenceOrBinding(Sema &S,
 
   //  If the parameter still belongs to the translation unit, then
   //  we're actually just using one parameter in the declaration of
-  //  the next.
+  //  the next. (The parameter of a function whose contract specifier is
+  //  parsed with the declarator belongs to the translation unit until the
+  //  function is declared: a member of a local class in the specifier that uses
+  //  it is not in the declaration of the next parameter, it is in a function
+  //  that cannot capture it.)
   if (isa<ParmVarDecl>(var) &&
-      isa<TranslationUnitDecl>(VarDC))
+      isa<TranslationUnitDecl>(VarDC) && !isLocalClassOrMember(S.CurContext))
     return;
 
   // For C code, don't diagnose about capture if we're not actually in code
@@ -22129,6 +22145,10 @@ static DeclContext *getParentOfCapturingContextOrNull(DeclContext *DC,
     if (Underlying->hasLocalStorage() && Diagnose) {
       diagnoseUncapturableValueReferenceOrBinding(S, Loc, Var);
     }
+  } else if (isa<ResultNameDecl>(Var) && Diagnose && isLocalClassOrMember(DC)) {
+    // The result name of a postcondition is as local to the function as its
+    // parameters are: a member of a local class cannot use it.
+    diagnoseUncapturableValueReferenceOrBinding(S, Loc, Var);
   }
   return nullptr;
 }
