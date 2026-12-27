@@ -18,6 +18,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/PrettyDeclStackTrace.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
@@ -7886,6 +7887,43 @@ static bool isDependentContextAtLevel(DeclContext *DC, unsigned Level) {
   return cast<Decl>(DC)->getTemplateDepth() > Level;
 }
 
+/// Whether \p T is made of a template parameter (or of a template template
+/// parameter or a non-type template parameter) of depth \p Level or deeper:
+/// of what a substitution that retains the outer \p Level levels replaces.
+static bool typeUsesTemplateParametersFromLevel(QualType T, unsigned Level) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    unsigned Level;
+    bool Found = false;
+    explicit Finder(unsigned Level) : Level(Level) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitTemplateTypeParmType(TemplateTypeParmType *T) {
+      if (T->getDepth() >= Level)
+        Found = true;
+      return !Found;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      // A parameter of the function that the type is in ('decltype(a)') is
+      // told by the lookup of its instantiation.
+      if (const auto *NTTP = dyn_cast<NonTypeTemplateParmDecl>(E->getDecl());
+          NTTP && NTTP->getDepth() >= Level)
+        Found = true;
+      else if (isa<ParmVarDecl>(E->getDecl()))
+        Found = true;
+      return !Found;
+    }
+    bool TraverseTemplateName(TemplateName Name, bool TraverseQualifier = true) {
+      if (const auto *TTP = dyn_cast_or_null<TemplateTemplateParmDecl>(
+              Name.getAsTemplateDecl()))
+        if (TTP->getDepth() >= Level)
+          Found = true;
+      return !Found && RecursiveASTVisitor::TraverseTemplateName(
+                           Name, TraverseQualifier);
+    }
+  } F(Level);
+  F.TraverseType(T);
+  return F.Found;
+}
+
 NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
                           const MultiLevelTemplateArgumentList &TemplateArgs,
                           bool FindingInstantiatedContext) {
@@ -7951,10 +7989,19 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
     QualType Ty = cast<ParmVarDecl>(D)->getType();
     if (!Ty->isInstantiationDependentType())
       return D;
-    if (auto *RT = dyn_cast<ReferenceType>(Ty))
-      Ty = RT->getPointeeType();
-    if (auto *TTPT = dyn_cast<TemplateTypeParmType>(Ty);
-        TTPT && TTPT->getDepth() < TemplateArgs.getNumRetainedOuterLevels())
+    // A parameter of the function of the template that is being defined, named
+    // by code that is transformed where it is written (the copies of the body
+    // of an expansion statement whose range does not depend on the template):
+    // the function is not substituted, so the parameter is the parameter
+    // itself, whatever its type is made of ('V<T>', 'T *', 'const Ts &...'), as
+    // long as the type is made of the template parameters that are retained.
+    // (A mapping that the scope has for a parameter of the function that the
+    // code is in is not to be followed, as above.)
+    if (TemplateArgs.getNumRetainedOuterLevels() &&
+        !typeUsesTemplateParametersFromLevel(
+            Ty, TemplateArgs.getNumRetainedOuterLevels()) &&
+        !(CurrentInstantiationScope && !ParentDC->Encloses(CurContext) &&
+          CurrentInstantiationScope->getInstantiationOfIfExists(D)))
       return D;
   }
   // An implicit template region can rebuild a structured binding pack in an

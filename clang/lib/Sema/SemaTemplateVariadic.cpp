@@ -1042,9 +1042,20 @@ bool Sema::CheckParameterPacksForExpansion(
     unsigned NewPackSize, PendingPackExpansionSize = 0;
     if (IsVarDeclPack) {
       // Figure out whether we're instantiating to an argument pack or not.
+      // A function parameter pack that is not instantiated in any scope is the
+      // one of the template that is being defined: code that is transformed
+      // where it is written (the copies of the body of an expansion statement
+      // whose range does not depend on the template) names it, and cannot
+      // expand it before the template is instantiated.
       llvm::PointerUnion<Decl *, DeclArgumentPack *> *Instantiation =
-          CurrentInstantiationScope->findInstantiationOf(
-              cast<NamedDecl *>(ParmPack.first));
+          CurrentInstantiationScope
+              ? CurrentInstantiationScope->getInstantiationOfIfExists(
+                    cast<NamedDecl *>(ParmPack.first))
+              : nullptr;
+      if (!Instantiation) {
+        ShouldExpand = false;
+        continue;
+      }
       if (isa<DeclArgumentPack *>(*Instantiation)) {
         // We could expand this function parameter pack.
         NewPackSize = cast<DeclArgumentPack *>(*Instantiation)->size();

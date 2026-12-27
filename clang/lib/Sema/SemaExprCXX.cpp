@@ -8182,8 +8182,14 @@ ExprResult Sema::ActOnFinishFullExpr(Expr *FE, SourceLocation CC,
   while (isa_and_nonnull<CapturedDecl>(DC) || isa_and_nonnull<ExpansionStmtDecl>(DC))
     DC = DC->getParent();
   const bool IsInLambdaDeclContext = isLambdaCallOperator(DC);
+  // The code of an expansion statement that is made again while an enclosing
+  // expansion statement is (the pattern of a nested one that is kept as it is
+  // written, in the context of the expansion statement, which is dependent)
+  // records potential captures as the code that is parsed does, and they are
+  // worked out where it ends: the next full-expression of the lambda, in a
+  // context that is not dependent, found them pending.
   if (IsInLambdaDeclContext && CurrentLSI && !FullExpr.isInvalid() &&
-      !IsSynthesizingExpansionStmt) {
+      (!IsSynthesizingExpansionStmt || CurContext->isDependentContext())) {
     const ExpressionEvaluationContextRecord &Rec = currentEvaluationContext();
     const bool IsSameCaptureContext = Rec.PotentialCaptureContext == CurrentLSI;
     const unsigned FirstVariableCapture =

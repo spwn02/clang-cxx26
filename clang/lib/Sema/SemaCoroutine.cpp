@@ -177,6 +177,15 @@ static QualType lookupCoroutineHandleType(Sema &S, QualType PromiseType,
   return CoroHandleType;
 }
 
+/// The context of the function that a suspension point appears in. The body
+/// of an expansion statement has a declaration context of its own, which is
+/// not a function, but what is suspended is the function around it.
+static DeclContext *getSuspensionContext(DeclContext *DC) {
+  while (isa<ExpansionStmtDecl>(DC))
+    DC = DC->getParent();
+  return DC;
+}
+
 static bool isValidCoroutineContext(Sema &S, SourceLocation Loc,
                                     StringRef Keyword) {
   // [expr.await]p2 dictates that 'co_await' and 'co_yield' must be used within
@@ -190,9 +199,10 @@ static bool isValidCoroutineContext(Sema &S, SourceLocation Loc,
   // expression that is not in a function (see isDoExprBodyContext) is not a
   // function body: it has no function scope, and what is suspended is not the
   // coroutine of a function.
-  auto *FD = dyn_cast<FunctionDecl>(S.CurContext);
+  DeclContext *SuspensionContext = getSuspensionContext(S.CurContext);
+  auto *FD = dyn_cast<FunctionDecl>(SuspensionContext);
   if (!FD || isDoExprBodyContext(FD) || S.isInSyntheticDoExprFunctionScope()) {
-    S.Diag(Loc, isa<ObjCMethodDecl>(S.CurContext)
+    S.Diag(Loc, isa<ObjCMethodDecl>(SuspensionContext)
                     ? diag::err_coroutine_objc_method
                     : diag::err_coroutine_outside_function) << Keyword;
     if (!S.DoExprStack.empty())
@@ -579,6 +589,11 @@ static FunctionScopeInfo *checkCoroutineContext(Sema &S, SourceLocation Loc,
   if (!isValidCoroutineContext(S, Loc, Keyword))
     return nullptr;
 
+  // What is built for the first suspension point (the parameter moves and the
+  // promise) belongs to the function, not to the expansion statement that the
+  // suspension point is in.
+  llvm::SaveAndRestore<DeclContext *> InFunction(
+      S.CurContext, getSuspensionContext(S.CurContext));
   assert(isa<FunctionDecl>(S.CurContext) && "not in a function scope");
 
   auto *ScopeInfo = S.getCurFunction();
@@ -694,6 +709,10 @@ static void checkReturnStmtInCoroutine(Sema &S, FunctionScopeInfo *FSI) {
 
 bool Sema::ActOnCoroutineBodyStart(Scope *SC, SourceLocation KWLoc,
                                    StringRef Keyword) {
+  // The initial and the final suspend points are built in the function, also
+  // when the first suspension point is in an expansion statement.
+  llvm::SaveAndRestore<DeclContext *> InFunction(
+      CurContext, getSuspensionContext(CurContext));
   // Ignore previous expr evaluation contexts.
   EnterExpressionEvaluationContextForFunction PotentiallyEvaluated(
       *this, Sema::ExpressionEvaluationContext::PotentiallyEvaluated,

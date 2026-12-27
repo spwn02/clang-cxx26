@@ -21818,9 +21818,20 @@ void Sema::MarkFunctionReferenced(SourceLocation Loc, FunctionDecl *Func,
 
         if (FirstInstantiation || TSK != TSK_ImplicitInstantiation ||
             Func->isConstexpr()) {
+          // The copies of the code of an expansion statement or of a case
+          // condition that are made while the function is parsed are not an
+          // instantiation: nothing drains the local instantiations at the end
+          // of the function, and a constexpr function that calls the member of
+          // a local class (the call operator of a generic lambda) would be
+          // evaluated before it is defined.
+          bool InInstantiation = llvm::any_of(
+              CodeSynthesisContexts, [](const CodeSynthesisContext &Ctx) {
+                return Ctx.Kind != CodeSynthesisContext::ExpansionStmtInstantiation &&
+                       Ctx.Kind != CodeSynthesisContext::PatternMatchingExpansion;
+              });
           if (isa<CXXRecordDecl>(Func->getDeclContext()) &&
               cast<CXXRecordDecl>(Func->getDeclContext())->isLocalClass() &&
-              CodeSynthesisContexts.size())
+              InInstantiation)
             PendingLocalImplicitInstantiations.push_back(
                 std::make_pair(Func, PointOfInstantiation));
           else if (Func->isConstexpr())

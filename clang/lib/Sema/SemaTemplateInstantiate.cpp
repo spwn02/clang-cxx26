@@ -1592,7 +1592,20 @@ namespace {
     }
 
     unsigned TransformTemplateDepth(unsigned Depth) {
-      return TemplateArgs.getNewDepth(Depth);
+      unsigned NewDepth = TemplateArgs.getNewDepth(Depth);
+      // Nothing is substituted, and nothing is retained: the expression is
+      // transformed to be what the context that it ends up in says (the
+      // satisfaction of an atomic constraint that uses no template parameter
+      // of its concept is worked out with no arguments, in the context the
+      // concept is in), not what it was where it was written. A do-expression
+      // that is written in a template is dependent, and one that is no more in
+      // one is not: the constraint was taken as satisfied for it.
+      if (getSema().inConstraintSubstitution() &&
+          !TemplateArgs.getNumLevels() &&
+          !TemplateArgs.getNumRetainedOuterLevels())
+        NewDepth = std::min(
+            NewDepth, cast<Decl>(getSema().CurContext)->getTemplateDepth());
+      return NewDepth;
     }
 
     bool TryExpandParameterPacks(SourceLocation EllipsisLoc,
@@ -1958,6 +1971,7 @@ namespace {
 
     /// Transform a reference to a function or init-capture parameter pack.
     ExprResult TransformFunctionParmPackRefExpr(Expr *E, ValueDecl *PD);
+    bool isPackOfTemplateBeingDefined(VarDecl *PD);
 
     /// Transform a FunctionParmPackExpr which was built when we couldn't
     /// expand a function parameter pack reference which refers to an expanded
@@ -3275,10 +3289,28 @@ TemplateInstantiator::TransformDeclRefExpr(DeclRefExpr *E) {
 
   // Handle references to function parameter packs.
   if (VarDecl *PD = dyn_cast<VarDecl>(D))
-    if (PD->isParameterPack())
+    if (PD->isParameterPack() && !isPackOfTemplateBeingDefined(PD))
       return TransformFunctionParmPackRefExpr(E, PD);
 
   return inherited::TransformDeclRefExpr(E);
+}
+
+bool TemplateInstantiator::isPackOfTemplateBeingDefined(VarDecl *PD) {
+  // A function parameter pack that no scope has an instantiation for, of a
+  // function that the arguments being substituted are not the arguments of: the
+  // code that is transformed where it is written (the copies of the body of an
+  // expansion statement whose range does not depend on the template) names the
+  // pack of the template that is being defined, and what names it stays as it
+  // is until that template is instantiated.
+  if (!isa<ParmVarDecl>(PD))
+    return false;
+  if (getSema().CurrentInstantiationScope &&
+      getSema().CurrentInstantiationScope->getInstantiationOfIfExists(PD))
+    return false;
+  const DeclContext *DC = PD->getDeclContext();
+  unsigned Level = TemplateArgs.getNumRetainedOuterLevels();
+  return !DC->isDependentContext() ||
+         (Level && cast<Decl>(DC)->getTemplateDepth() <= Level);
 }
 
 ExprResult

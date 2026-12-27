@@ -161,11 +161,16 @@ static inline UnsignedOrNone getStackIndexOfNearestEnclosingCaptureReadyLambda(
     // do-expression pushes one), or in the function contract specifier of a
     // declarator, which is parsed before the function is made: the context
     // that it is in is not a dependent one, and the lambda is capture-ready.
+    // The same is the case for the call operator of a generic lambda that is
+    // instantiated: the function that the lambda is in is not on the stack
+    // (it was instantiated before, or it is being, and the scope of what is
+    // instantiated now is the lambda's).
     if (!CurScopeIndex) {
       assert((isDoExprBodyContext(EnclosingDC) || EnclosingDC->isFileContext() ||
-              EnclosingDC->isRecord()) &&
+              EnclosingDC->isRecord() || EnclosingDC->isFunctionOrMethod()) &&
              "a lambda with no enclosing function scope is in a hidden "
-             "context or in the contract of a declarator");
+             "context, in a function that is not on the stack, or in the "
+             "contract of a declarator");
       return EnclosingDC->isDependentContext() ? NoLambdaIsCaptureReady
                                                : UnsignedOrNone(CurScopeIndex);
     }
