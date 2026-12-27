@@ -26,13 +26,13 @@ __macro array_warning(token_sequence ts) {
   return ^^{ 0 };
 }
 int e2 = array_warning!(array_token); // expected-warning {{tabl}}
-
 __macro local_note(token_sequence ts) {
   char message[] = {'l', 'o', 'c', 'a', 'l', '\0'};
+  (void)mx::__warning(ts[0], "noted");
   (void)mx::__note(ts[0], std::string_view(message, 5));
   return ^^{ 0 };
 }
-int e3 = local_note!(local_token); // expected-note {{local}}
+int e3 = local_note!(local_token); // expected-warning {{noted}} expected-note {{local}}
 
 __macro concatenated_error(token_sequence ts) {
   std::string message = std::string("left") + " right";

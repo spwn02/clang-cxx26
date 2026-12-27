@@ -639,6 +639,7 @@ void StoreDiags::BeginSourceFile(const LangOptions &Opts,
     OrigSrcMgr = &PP->getSourceManager();
   }
   SwallowNotes = false;
+  LocatedParent = false;
 }
 
 void StoreDiags::EndSourceFile() {
@@ -759,8 +760,12 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
   // completion remark even though it is ignored, and so drops the notes that
   // follow it; it does not report the other records at all, so a note after
   // one stays with the diagnostic before it. Do the same here: the other
-  // records neither set nor clear SwallowNotes.
-  switch (MacroRecordKind RecordKind = getMacroRecordKind(Info.getID())) {
+  // records neither set nor clear SwallowNotes. Every record ends what a
+  // located note can belong to (see below).
+  MacroRecordKind RecordKind = getMacroRecordKind(Info.getID());
+  if (RecordKind != MacroRecordKind::None)
+    LocatedParent = false;
+  switch (RecordKind) {
   case MacroRecordKind::None:
     break;
   case MacroRecordKind::Role:
@@ -795,8 +800,18 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
   case MacroRecordKind::Link:
     return;
   }
-  if (!isNote(DiagLevel)) {
+  // A located note of an expression macro belongs to the located error or
+  // warning that its macro body reported just before it. Without one (a
+  // lone note, or the note of a warning that is not shown) it is shown on its
+  // own, as a diagnostic of note severity: it is the macro author's message,
+  // and no other diagnostic's note.
+  bool LoneLocatedNote = isNote(DiagLevel) &&
+                         Info.getID() == diag::note_macro_located_note &&
+                         (!LocatedParent || !LastDiag);
+  if (!isNote(DiagLevel) || LoneLocatedNote) {
     SwallowNotes = false;
+    LocatedParent = Info.getID() == diag::err_macro_located_error ||
+                    Info.getID() == diag::warn_macro_located_warning;
   } else if (SwallowNotes) {
     IgnoreDiagnostics::log(DiagLevel, Info);
     return;
@@ -922,7 +937,7 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
     return true;
   };
 
-  if (!isNote(DiagLevel)) {
+  if (!isNote(DiagLevel) || LoneLocatedNote) {
     // Handle the new main diagnostic.
     flushLastDiag();
 
@@ -950,9 +965,9 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
                              ExtraFixes.end());
     }
   } else {
-    // Handle a note to an existing diagnostic.
+    // Handle a note to an existing diagnostic. A note without one (a located
+    // note is shown on its own above) is dropped.
     if (!LastDiag) {
-      assert(false && "Adding a note without main diagnostic");
       IgnoreDiagnostics::log(DiagLevel, Info);
       return;
     }

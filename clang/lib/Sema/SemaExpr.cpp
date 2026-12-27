@@ -8702,6 +8702,24 @@ static void emitMacroRecordRemark(Sema &S, SourceLocation Loc,
   PD.Emit(S.getDiagnostics().Report(Loc, PD.getDiagID()));
 }
 
+/// Prepares a located note (note_macro_located_note) of an expansion.
+/// HasLocatedParent is whether the expansion reported a located error or
+/// warning before it: the note is that diagnostic's, and is shown even when
+/// the diagnostic is not (a warning disabled with
+/// -Wno-macro-located-diagnostics). A note without one, a lone note, is an
+/// ordinary note of the diagnostic reported before the invocation: it is
+/// dropped when that one was not shown (IgnoredBefore), so it never appears in
+/// place of an unrelated hidden diagnostic. What evaluating the body reported
+/// and did not show (a -Wpadded check of a layout, say) does not count.
+static void prepareLocatedNote(Sema &S, bool HasLocatedParent,
+                               bool IgnoredBefore) {
+  DiagnosticsEngine &Diags = S.getDiagnostics();
+  if (!HasLocatedParent)
+    Diags.setLastDiagnosticIgnored(IgnoredBefore);
+  else if (Diags.isLastDiagnosticIgnored())
+    Diags.setLastDiagnosticIgnored(false);
+}
+
 /// Emits remark_macro_invocation at Fn's name with the mapped extent,
 /// through emitMacroRecordRemark. Does nothing when mapRecordRange refuses
 /// the extent.
@@ -8744,6 +8762,10 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     MacroExpansionDepthExceeded = true;
     return true;
   }
+  // Whether the diagnostic reported before the invocation was not shown, for
+  // a lone located note (see prepareLocatedNote).
+  const bool LastDiagnosticIgnoredBefore =
+      getDiagnostics().isLastDiagnosticIgnored();
 
   // The invocation never becomes a call to the (consteval) macro, so the
   // reference to it must not be reported as an escaped immediate function.
@@ -8900,6 +8922,9 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     if (LocatedError) {
       // Located errors are the expansion's diagnostics. Flush the complete
       // evaluation record once and do not add a generic call-site cascade.
+      // A located note is shown after a located error or warning of this
+      // expansion even when that warning is not (see prepareLocatedNote).
+      bool HasLocatedParent = false;
       for (const PartialDiagnosticAt &PD : Notes) {
         diag::kind ID = PD.second.getDiagID();
         if (getMacroRecordKind(ID) != MacroRecordKind::None)
@@ -8907,11 +8932,13 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
         bool IsLocated = ID == diag::err_macro_located_error ||
                          ID == diag::warn_macro_located_warning ||
                          ID == diag::note_macro_located_note;
-        if (ID == diag::note_macro_located_note &&
-            getDiagnostics().isLastDiagnosticIgnored())
-          getDiagnostics().setLastDiagnosticIgnored(false);
+        if (ID == diag::note_macro_located_note)
+          prepareLocatedNote(*this, HasLocatedParent,
+                             LastDiagnosticIgnoredBefore);
         Diag(IsLocated && PD.first.isInvalid() ? LParenLoc : PD.first,
              PD.second);
+        HasLocatedParent |= ID == diag::err_macro_located_error ||
+                            ID == diag::warn_macro_located_warning;
       }
       // The body returned: its roles, references and hovers are still
       // delivered, after the located diagnostics. Completion candidates of a
@@ -8949,15 +8976,17 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
     }
     return true;
   }
+  bool HasLocatedParent = false;
   for (const PartialDiagnosticAt &PD : Notes) {
     diag::kind ID = PD.second.getDiagID();
     if (ID == diag::err_macro_located_error ||
         ID == diag::warn_macro_located_warning ||
         ID == diag::note_macro_located_note) {
-      if (ID == diag::note_macro_located_note &&
-          getDiagnostics().isLastDiagnosticIgnored())
-        getDiagnostics().setLastDiagnosticIgnored(false);
+      if (ID == diag::note_macro_located_note)
+        prepareLocatedNote(*this, HasLocatedParent,
+                           LastDiagnosticIgnoredBefore);
       Diag(PD.first.isInvalid() ? LParenLoc : PD.first, PD.second);
+      HasLocatedParent |= ID != diag::note_macro_located_note;
     }
   }
   // Keep role, reference and hover remarks after every located warning/note

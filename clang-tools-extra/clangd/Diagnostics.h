@@ -216,8 +216,12 @@ private:
   SourceManager *OrigSrcMgr = nullptr;
   /// Set by a swallowed macro role or completion remark: the notes that
   /// follow it are its own, and are dropped with it. Any later diagnostic
-  /// that is neither a note nor a macro record clears it.
+  /// shown on its own (not a note, or a lone located note) clears it.
   bool SwallowNotes = false;
+  /// Set while the last diagnostic shown on its own is a located error or
+  /// warning of an expression macro: a located note that follows is its note.
+  /// Any other diagnostic shown on its own, and any macro record, clears it.
+  bool LocatedParent = false;
 
   llvm::DenseSet<std::pair<unsigned, unsigned>> IncludedErrorLocations;
 };

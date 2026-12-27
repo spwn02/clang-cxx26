@@ -652,6 +652,120 @@ long f = d<2>(0);
   EXPECT_THAT(Dep->Statuses, ElementsAre(3u));
 }
 
+// A located note belongs to the located error or warning that its macro body
+// reported before it. One without such a diagnostic (a lone note) is shown on
+// its own, never as a note of another diagnostic. (The invocation of plain!
+// leaves its record as the last diagnostic, so the note is reported.)
+TEST(MacroRecords, LoneLocatedNoteStandsAlone) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro plain(token_sequence ts) { return @@{ 0 }; }
+__macro lone(token_sequence ts) {
+  (void)mx::__note(ts[0], "a note");
+  return @@{ 0 };
+}
+int a = plain!(x);
+int b = lone!($tok[[t]]);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  ASSERT_EQ(AST.getDiagnostics().size(), 1u);
+  const Diag &Note = AST.getDiagnostics().front();
+  EXPECT_EQ(Note.Message, "a note");
+  EXPECT_EQ(Note.Severity, DiagnosticsEngine::Note);
+  EXPECT_EQ(Note.Range, Test.range("tok"));
+  EXPECT_THAT(Note.Notes, IsEmpty());
+}
+
+TEST(MacroRecords, LoneDeclarationNoteStandsAlone) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The same for a note at a declaration (mx::__note(info, message)).
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int $decl[[target]] = 1; }
+__macro plain(token_sequence ts) { return @@{ 0 }; }
+__macro lone(token_sequence ts) {
+  (void)mx::__note(@@lib::target, "declared here");
+  return @@{ 0 };
+}
+int a = plain!(x);
+int b = lone!(t);
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  ASSERT_EQ(AST.getDiagnostics().size(), 1u);
+  const Diag &Note = AST.getDiagnostics().front();
+  EXPECT_EQ(Note.Message, "declared here");
+  EXPECT_EQ(Note.Severity, DiagnosticsEngine::Note);
+  EXPECT_EQ(Note.Range, Test.range("decl"));
+  EXPECT_THAT(Note.Notes, IsEmpty());
+}
+
+TEST(MacroRecords, LoneNoteAfterUnrelatedDiagnostic) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A lone note after an unrelated diagnostic is not that diagnostic's note;
+  // neither is the note of a located warning that is disabled. A note after
+  // its own located error stays with it.
+  Annotations Test(R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+__macro lone(token_sequence ts) {
+  (void)mx::__note(ts[0], "a note");
+  return @@{ 0 };
+}
+__macro warned(token_sequence ts) {
+  (void)mx::__warning(ts[0], "disabled warning");
+  (void)mx::__note(ts[0], "its note");
+  return @@{ 0 };
+}
+__macro owned(token_sequence ts) {
+  (void)mx::__error(ts[0], "located error");
+  (void)mx::__note(ts[0], "the error's note");
+  return @@{ 0 };
+}
+using separator = int; // the checks of the body above come before the warning
+#warning first
+int b = lone!($lone[[t]]);
+#warning second
+int c = warned!($warned[[w]]);
+int d = owned!(e); // error-ok
+)cpp");
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  TU.ExtraArgs.push_back("-Wno-macro-located-diagnostics");
+  ParsedAST AST = TU.build();
+  for (llvm::StringRef Warning : {"first", "second"}) {
+    SCOPED_TRACE(Warning);
+    const Diag *D = findDiag(AST, Warning);
+    ASSERT_NE(D, nullptr);
+    EXPECT_THAT(D->Notes, IsEmpty());
+  }
+  const Diag *Lone = findDiag(AST, "a note");
+  ASSERT_NE(Lone, nullptr);
+  EXPECT_EQ(Lone->Severity, DiagnosticsEngine::Note);
+  EXPECT_EQ(Lone->Range, Test.range("lone"));
+  const Diag *Kept = findDiag(AST, "its note");
+  ASSERT_NE(Kept, nullptr);
+  EXPECT_EQ(Kept->Severity, DiagnosticsEngine::Note);
+  EXPECT_EQ(Kept->Range, Test.range("warned"));
+  EXPECT_EQ(findDiag(AST, "disabled warning"), nullptr);
+  const Diag *Error = findDiag(AST, "located error");
+  ASSERT_NE(Error, nullptr);
+  EXPECT_THAT(Error->Notes,
+              ElementsAre(Field(&Note::Message, "the error's note")));
+}
+
 // The [Begin, End) offsets of the first occurrence of Text in Code.
 std::pair<unsigned, unsigned> span(llvm::StringRef Code, llvm::StringRef Text) {
   size_t Begin = Code.find(Text);

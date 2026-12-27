@@ -20,7 +20,10 @@ int r = refer!(thing);
 #endif
 
 #ifdef CASE_NOTE
+// The note at the header's declaration follows the located warning of its
+// body.
 int r = annotate!(thing);
+// NOTE: macro-records.cpp:[[# @LINE - 1]]:19:{{.*}} warning: annotated
 // NOTE: macro-records.h:[[#]]:28: note: thing declared here
 #endif
 
