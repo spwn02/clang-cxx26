@@ -10,6 +10,7 @@
 #include "SourceCode.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/Metafunction.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TokenKinds.h"
 #include "llvm/ADT/STLExtras.h"
@@ -317,9 +318,9 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
     bool Expanded = false, Located = false, Failed = false;
     if (I)
       for (unsigned Status : I->Statuses) {
-        Expanded |= Status == 0;
-        Located |= Status == 1;
-        Failed |= Status == 2;
+        Expanded |= Status == MIS_Expanded;
+        Located |= Status == MIS_LocatedError;
+        Failed |= Status == MIS_Failed;
       }
     if (!Expanded && !Located)
       Result.push_back({Offset, "the invocation did not expand"});

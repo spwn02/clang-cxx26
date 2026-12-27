@@ -144,6 +144,20 @@ enum class MacroRecordKind {
   Link
 };
 
+/// The status of a macro invocation record (remark_macro_invocation, its
+/// first argument). The values are the transport's, so they never change.
+enum MacroInvocationStatus : unsigned {
+  /// The body returned an expansion.
+  MIS_Expanded = 0,
+  /// The body reported located errors and returned: its records are
+  /// delivered.
+  MIS_LocatedError = 1,
+  /// Every other failure: no records are delivered.
+  MIS_Failed = 2,
+  /// The body asked to wait for instantiation.
+  MIS_Deferred = 3,
+};
+
 /// The most records of a kind that Sema emits for one evaluation. The
 /// evaluator keeps one more, so Sema can tell that records were dropped.
 /// Roles are not capped.

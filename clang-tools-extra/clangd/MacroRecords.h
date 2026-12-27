@@ -45,7 +45,8 @@ public:
   };
   struct Invocation {
     Extent Range;
-    llvm::SmallVector<unsigned, 2> Statuses; // one per expansion, by expansion id
+    /// One MacroInvocationStatus per expansion, by expansion id.
+    llvm::SmallVector<unsigned, 2> Statuses;
     /// The expansion ids, parallel to Statuses (slice 3 groups K4 by them).
     std::vector<unsigned> Expansions;
     bool Truncated = false; // any expansion truncated

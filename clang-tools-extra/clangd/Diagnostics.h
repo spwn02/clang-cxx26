@@ -72,7 +72,7 @@ struct MacroRecordRemark {
   CharSourceRange Extent;            // the remark's first range
   uint64_t Expansion;
   uint64_t Sequence;                 // arrival order
-  unsigned Status = 0;               // Invocation
+  unsigned Status = 0;               // Invocation: a MacroInvocationStatus
   bool Truncated = false;            // Invocation
   const NamedDecl *Entity = nullptr; // Reference
   bool RenameThrough = false;        // Reference
