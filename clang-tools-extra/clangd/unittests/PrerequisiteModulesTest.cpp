@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -1681,6 +1682,23 @@ protected:
     return Locked ? Child : -1;
   }
 
+  // Whether another process finds the file locked.
+  static bool isLockedForOthers(const std::string &File) {
+    pid_t Child = ::fork();
+    if (Child == 0) {
+      struct flock Lock = {};
+      Lock.l_type = F_WRLCK;
+      Lock.l_whence = SEEK_SET;
+      int FD = ::open(File.c_str(), O_RDWR);
+      if (FD < 0)
+        ::_exit(2);
+      ::_exit(::fcntl(FD, F_SETLK, &Lock) == 0 ? 0 : 1);
+    }
+    int Status;
+    return ::waitpid(Child, &Status, 0) == Child && WIFEXITED(Status) &&
+           WEXITSTATUS(Status) == 1;
+  }
+
   std::string Root;
   std::optional<std::string> OldTemporary;
 };
@@ -1702,14 +1720,18 @@ TEST_F(ModuleFilesDirectoryTests, NothingIsLeft) {
       auto Info =
           Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
       EXPECT_THAT(entries(".pcm"), testing::SizeIs(2));
-      EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+      ASSERT_THAT(entries(".lock"), testing::SizeIs(1));
+      // This is what tells other processes that the files are in use.
+      EXPECT_TRUE(isLockedForOthers(entries(".lock").front()));
 
-      // Another builder of this process does not take the files for abandoned.
+      // Another builder of this process does not take the files for abandoned,
+      // and does not unlock the file when it looks for those that are.
       ModulesBuilder Other(CDB);
       auto OtherInfo =
           Other.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
       EXPECT_THAT(entries(".pcm"), testing::SizeIs(4));
-      EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+      ASSERT_THAT(entries(".lock"), testing::SizeIs(1));
+      EXPECT_TRUE(isLockedForOthers(entries(".lock").front()));
     }
     // The directory of a module file goes with the file.
     EXPECT_THAT(entries(), testing::SizeIs(2)) << "a directory and its lock";
@@ -1738,10 +1760,13 @@ TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
   addToRoot("link.lock");
   ASSERT_FALSE(
       llvm::sys::fs::create_link(Root + "/../precious", Root + "/link"));
+  // Not the lock file of the directory that has all of these.
+  addToRoot(".lock");
 
   {
+    // There may be no room for a module file, nor for the preamble that is
+    // built before it, until this is done.
     ModulesBuilder Builder(CDB);
-    auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
     EXPECT_FALSE(isInRoot("ended"));
     EXPECT_FALSE(isInRoot("ended.lock"));
     EXPECT_FALSE(isInRoot("ended-without-directory.lock"));
@@ -1749,6 +1774,10 @@ TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
     EXPECT_TRUE(isInRoot("running.lock"));
     EXPECT_TRUE(isInRoot("without-lock/M.pcm"));
     EXPECT_TRUE(isInRoot("../precious/file"));
+
+    auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+    EXPECT_THAT(entries(".pcm"), testing::SizeIs(3))
+        << "M, running and without-lock";
   }
 
   // The system unlocks the file of a process that is killed.
@@ -1760,6 +1789,23 @@ TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
   EXPECT_FALSE(isInRoot("running"));
   EXPECT_FALSE(isInRoot("running.lock"));
   EXPECT_THAT(entries(".pcm"), testing::SizeIs(2)) << "M and without-lock";
+}
+
+TEST_F(ModuleFilesDirectoryTests, WhatCannotBeRemovedIsRemovedLater) {
+  if (::geteuid() == 0)
+    GTEST_SKIP() << "nothing is protected from this user";
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  addToRoot("ended.lock");
+  addToRoot("ended/M.cppm123-01/M.pcm", "content");
+  std::string Protected = Root + "/ended/M.cppm123-01";
+  ASSERT_EQ(0, ::chmod(Protected.c_str(), 0500));
+  { ModulesBuilder Builder(CDB); }
+  EXPECT_TRUE(isInRoot("ended/M.cppm123-01/M.pcm"));
+  EXPECT_TRUE(isInRoot("ended.lock"));
+
+  ASSERT_EQ(0, ::chmod(Protected.c_str(), 0700));
+  { ModulesBuilder Builder(CDB); }
+  EXPECT_THAT(entries(), testing::IsEmpty());
 }
 #endif
 

@@ -16,6 +16,7 @@
 #include "clang/Serialization/ModuleCache.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Config/llvm-config.h" // for LLVM_ON_UNIX
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -26,6 +27,10 @@
 #include <mutex>
 #include <queue>
 #include <set>
+
+#ifdef LLVM_ON_UNIX
+#include <unistd.h>
+#endif
 
 namespace clang {
 namespace clangd {
@@ -49,8 +54,10 @@ llvm::cl::opt<bool> DebugModulesBuilder(
 /// A process that crashes or is killed cannot remove its directory, and module
 /// files are large. So there is a file "{unique name}.lock" next to the
 /// directory, which the process keeps locked: the system unlocks it when the
-/// process ends, whatever ends it. The next process that builds module files
-/// removes the directories whose lock files it can lock.
+/// process ends, whatever ends it. The next process that has a modules builder
+/// removes the directories whose lock files it can lock. (A directory without a
+/// lock file is one of an older clangd, or of a file system without locks:
+/// nothing tells whether it is in use, and it stays.)
 ///
 /// TODO: Move these module files out of the temporary directory if the module
 /// files are persistent.
@@ -60,27 +67,36 @@ class ModuleFilesDirectory {
 public:
   /// The directory of this process; it is created if there is none.
   static std::shared_ptr<ModuleFilesDirectory> get() {
-    static std::mutex Mutex;
-    static std::weak_ptr<ModuleFilesDirectory> Current;
-    std::lock_guard<std::mutex> Lock(Mutex);
-    std::shared_ptr<ModuleFilesDirectory> Result = Current.lock();
+    CurrentDirectory &Current = getCurrent();
+    std::lock_guard<std::mutex> Lock(Current.Mutex);
+    std::shared_ptr<ModuleFilesDirectory> Result = Current.Directory.lock();
     if (!Result) {
       Result = std::make_shared<ModuleFilesDirectory>(CtorTag{});
-      Current = Result;
+      Current.Directory = Result;
     }
     return Result;
   }
 
+  /// Removes the directories of processes that have ended.
+  ///
+  /// This does not wait for the first module file: when the file system is
+  /// full, it is what makes room for the preamble, which is written before the
+  /// module files are, and for the directory of this process.
+  static void removeAbandoned() {
+    if (DebugModulesBuilder)
+      return;
+    CurrentDirectory &Current = getCurrent();
+    std::lock_guard<std::mutex> Lock(Current.Mutex);
+    std::shared_ptr<ModuleFilesDirectory> Own = Current.Directory.lock();
+    removeAbandoned(getRoot(), Own ? PathRef(Own->Path) : PathRef());
+  }
+
   explicit ModuleFilesDirectory(CtorTag) {
-    llvm::SmallString<256> Root;
-    llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true, Root);
-    llvm::sys::path::append(Root, "clangd", "module_files");
+    llvm::SmallString<256> Root = getRoot();
     llvm::sys::fs::create_directories(Root);
 
     // What is kept for debugging has no lock file, and is never removed.
-    if (!DebugModulesBuilder && createLocked(Root))
-      removeAbandoned(Root);
-    else
+    if (DebugModulesBuilder || !createLocked(Root))
       createUnlocked(Root);
   }
 
@@ -120,6 +136,31 @@ public:
 private:
   static constexpr llvm::StringLiteral LockExtension = ".lock";
 
+  struct CurrentDirectory {
+    std::mutex Mutex;
+    std::weak_ptr<ModuleFilesDirectory> Directory;
+  };
+  static CurrentDirectory &getCurrent() {
+    static CurrentDirectory Current;
+    return Current;
+  }
+
+  static llvm::SmallString<256> getRoot() {
+    llvm::SmallString<256> Root;
+    llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true, Root);
+    llvm::sys::path::append(Root, "clangd", "module_files");
+    return Root;
+  }
+
+  /// Whether the file or directory belongs to the user of this process.
+  static bool isOwnedByUser(const llvm::sys::fs::file_status &Status) {
+#ifdef LLVM_ON_UNIX
+    return Status.getUser() == ::geteuid();
+#else
+    return true; // The temporary directory is one of the user.
+#endif
+  }
+
   void createUnlocked(PathRef Root) {
     llvm::SmallString<256> Result;
     llvm::sys::fs::createUniquePath(Root + "/%%-%%-%%-%%-%%-%%", Result,
@@ -151,13 +192,12 @@ private:
   }
 
   /// Removes the directories in \p Root of processes that have ended.
-  void removeAbandoned(PathRef Root) const {
-    llvm::sys::fs::file_status Own, RootStatus;
-    if (llvm::sys::fs::status(Path, Own) ||
-        llvm::sys::fs::status(Root, RootStatus) ||
-        // The temporary directory is shared by the users of the system: what
-        // is in a directory of another user can change at any time.
-        RootStatus.getUser() != Own.getUser())
+  /// \p OwnDirectory is the one of this process, if it has one.
+  static void removeAbandoned(PathRef Root, PathRef OwnDirectory) {
+    llvm::sys::fs::file_status RootStatus;
+    // The temporary directory is shared by the users of the system: what is in
+    // a directory of another user can change at any time.
+    if (llvm::sys::fs::status(Root, RootStatus) || !isOwnedByUser(RootStatus))
       return;
 
     std::error_code EC;
@@ -167,9 +207,12 @@ private:
       if (!LockFile.ends_with(LockExtension))
         continue;
       PathRef Directory = LockFile.drop_back(LockExtension.size());
+      // A file with no name before the extension would stand for Root.
+      if (Directory.empty() || llvm::sys::path::is_separator(Directory.back()))
+        continue;
       // A lock file of this process must not even be opened: on POSIX, closing
       // it would unlock it.
-      if (Directory == Path)
+      if (Directory == OwnDirectory)
         continue;
 
       int FD;
@@ -182,15 +225,15 @@ private:
         llvm::sys::fs::file_status Status;
         std::error_code StatusEC =
             llvm::sys::fs::status(Directory, Status, /*follow=*/false);
-        bool IsOwnDirectory = !StatusEC &&
-                              llvm::sys::fs::is_directory(Status) &&
-                              Status.getUser() == Own.getUser();
-        if (IsOwnDirectory) {
+        if (!StatusEC && llvm::sys::fs::is_directory(Status) &&
+            isOwnedByUser(Status)) {
           log("Removing the module files of a clangd that has ended: {0}",
               Directory);
           llvm::sys::fs::remove_directories(Directory);
+          StatusEC = llvm::sys::fs::status(Directory, Status, /*follow=*/false);
         }
-        if (IsOwnDirectory || StatusEC == std::errc::no_such_file_or_directory)
+        // What could not be removed now can be removed later.
+        if (StatusEC == std::errc::no_such_file_or_directory)
           llvm::sys::fs::remove(LockFile);
       }
       llvm::sys::Process::SafelyCloseFileDescriptor(FD);
@@ -1397,6 +1440,7 @@ bool ModulesBuilder::commandModuleFilesAreUsable(
 
 ModulesBuilder::ModulesBuilder(const GlobalCompilationDatabase &CDB,
                                std::shared_ptr<ModulesActivity> Activity) {
+  ModuleFilesDirectory::removeAbandoned();
   Impl = std::make_unique<ModulesBuilderImpl>(CDB, std::move(Activity));
 }
 
