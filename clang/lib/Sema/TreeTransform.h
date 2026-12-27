@@ -21429,6 +21429,13 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         ConstexprConditionValue =
             Case.Guard.hasGuard() ? Guard.getKnownValue() : true;
       } else {
+        // The test of the arm is built for each candidate of the arm (each
+        // alternative of an or-pattern) from the same code, and a candidate
+        // that is invalid does not stop the others from telling what they get
+        // wrong: what is wrong with the condition of the arm (not a constant
+        // expression) is the same for all of them, and is told once.
+        Sema::CaseCodeDiagnosticsScope CopyOfTest(
+            getSema(), Sema::CaseCodeDiagnosticsScope::Copy);
         ExprResult Test = getSema().ActOnMatchTestExpr(
             HoldingVar, LHS.get(), E->getMatchLoc(), TransformedPattern,
             PatternInstantiation, Case.IfLoc,

@@ -47,3 +47,32 @@ template <class T> int element_condition(T) {
   return s;
 }
 int use_element_condition() { return element_condition(0); }
+
+// The arm of a `match constexpr` that has an or-pattern is tested once for each
+// alternative of the pattern (each is a candidate that the arm is transformed
+// for), and a candidate that is not valid does not stop the others from telling
+// what they get wrong. What is wrong with the condition of the arm is the same
+// for all of them: told once, as `if constexpr (case ...)` tells it. The
+// subject is not a constant, so no arm can be selected.
+struct Pair { int a, b; };
+constexpr int two_alternatives(Pair w) { // expected-note {{declared here}}
+  return match constexpr (w) { // expected-error {{constexpr if condition is not a constant expression}}
+    case [0, int a] or [int a, 0] => a; // expected-note {{function parameter 'w' with unknown value cannot be used in a constant expression}}
+    case _ => -1;
+  };
+}
+constexpr int three_alternatives(Pair w) { // expected-note {{declared here}}
+  return match constexpr (w) { // expected-error {{constexpr if condition is not a constant expression}}
+    case [0, int a] or [int a, 0] or [1, int a] => a; // expected-note {{function parameter 'w' with unknown value cannot be used in a constant expression}}
+    case _ => -1;
+  };
+}
+// The arm that is not valid is the first one, and the arms after it are not
+// tested (as before): one error for the match.
+constexpr int two_arms(Pair w) { // expected-note {{declared here}}
+  return match constexpr (w) { // expected-error {{constexpr if condition is not a constant expression}}
+    case [0, int a] or [int a, 0] => a; // expected-note {{function parameter 'w' with unknown value cannot be used in a constant expression}}
+    case [1, int a] or [int a, 1] => a;
+    case _ => -1;
+  };
+}
