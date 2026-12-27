@@ -215,6 +215,18 @@ typedef llvm::ImmutableMap<const LocationContext *, unsigned>
 REGISTER_TRAIT_WITH_PROGRAMSTATE(PendingArrayDestruction,
                                  PendingArrayDestructionMap)
 
+// The value of a logical operator that is evaluated as a value, found out when
+// the block that begins with the operator was entered (see
+// processCFGBlockEntrance), until the operator is visited. It is not in the
+// environment: the value that the paths of the operands have is not live there
+// (the purge at the start of the block removes it), and the paths whose states
+// are the same by then would be one node, which the operator is visited on
+// once, with the value of the path that came first.
+using LogicalOperatorLctxPair =
+    std::pair<const BinaryOperator *, const LocationContext *>;
+REGISTER_MAP_WITH_PROGRAMSTATE(PendingLogicalOperatorValue,
+                               LogicalOperatorLctxPair, SVal)
+
 //===----------------------------------------------------------------------===//
 // Engine construction and deletion.
 //===----------------------------------------------------------------------===//
@@ -2190,7 +2202,19 @@ void ExprEngine::Visit(const Stmt *S, ExplodedNode *Pred,
       const auto *B = cast<BinaryOperator>(S);
       if (B->isLogicalOp()) {
         Bldr.takeNodes(Pred);
-        VisitLogicalExpr(B, Pred, Dst);
+        const LocationContext *LCtx = Pred->getLocationContext();
+        ProgramStateRef State = Pred->getState();
+        if (const SVal *Pending =
+                State->get<PendingLogicalOperatorValue>({B, LCtx})) {
+          // The value was found out when the block was entered, where the path
+          // it was entered on was known (processCFGBlockEntrance).
+          SVal Value = *Pending;
+          State = State->remove<PendingLogicalOperatorValue>({B, LCtx});
+          StmtNodeBuilder LogicalBldr(Pred, Dst, *currBldrCtx);
+          LogicalBldr.generateNode(B, Pred, State->BindExpr(B, LCtx, Value));
+        } else {
+          VisitLogicalExpr(B, Pred, Dst);
+        }
         Bldr.addNodes(Dst);
         break;
       }
@@ -2751,6 +2775,63 @@ void ExprEngine::processCFGBlockEntrance(const BlockEdge &L,
     // Make sink nodes as exhausted(for stats) only if retry failed.
     Engine.blocksExhausted.push_back(std::make_pair(L, Sink));
   }
+
+  // A logical operator that is evaluated as a value (`a || (b && c)` that is
+  // not a condition) is the first statement of the block that its operands
+  // flow into, and its value is the one of the operand that the path came from
+  // (VisitLogicalExpr finds it out from the path). What tells the paths apart
+  // can be dead by the time that the operator is visited: the states of the
+  // paths are the same after the purge at the start of the block, they are one
+  // node, and the operator is visited once, with the value of the path that
+  // came first. The edge that the block is entered on is known here, and the
+  // value is kept in the state until the operator is visited.
+  if (nodeBuilder.hasGeneratedNodes())
+    return;
+  const CFGBlock *Src = L.getSrc();
+  const BinaryOperator *Op = nullptr;
+  for (CFGElement Elem : *L.getDst()) {
+    if (std::optional<CFGStmt> CS = Elem.getAs<CFGStmt>()) {
+      Op = dyn_cast<BinaryOperator>(CS->getStmt());
+      break;
+    }
+  }
+  if (!Op || !Op->isLogicalOp() || Op->getType()->isVectorType())
+    return;
+
+  const LocationContext *LCtx = Pred->getLocationContext();
+  ProgramStateRef State = Pred->getState();
+  SVal Value;
+  if (const Stmt *Term = Src->getTerminatorStmt()) {
+    // The operand is the left one, and the path took the edge that skips the
+    // right one, or the one that does not.
+    const auto *TermOp = dyn_cast<BinaryOperator>(Term);
+    if (!TermOp || !TermOp->isLogicalOp() || Src->succ_size() != 2)
+      return;
+    unsigned Constant = (*Src->succ_begin() == L.getDst()) ? 1 : 0;
+    Value = svalBuilder.makeIntVal(Constant, Op->getType());
+  } else {
+    // The operand is the right one, which is the last element of the block
+    // that has no terminator, and the operator has its value (that has to be 0
+    // or 1).
+    if (Src->empty())
+      return;
+    std::optional<CFGStmt> Last = Src->back().getAs<CFGStmt>();
+    const auto *RHS = Last ? dyn_cast<Expr>(Last->getStmt()) : nullptr;
+    if (!RHS)
+      return;
+    SVal RHSVal = State->getSVal(RHS, LCtx);
+    if (RHSVal.isUndef()) {
+      Value = RHSVal;
+    } else {
+      nonloc::ConcreteInt Zero(getBasicVals().getValue(0, Op->getType()));
+      Value = evalBinOp(State, BO_NE,
+                        svalBuilder.evalCast(RHSVal, Op->getType(),
+                                             RHS->getType()),
+                        Zero, Op->getType());
+    }
+  }
+  nodeBuilder.generateNode(
+      State->set<PendingLogicalOperatorValue>({Op, LCtx}, Value), Pred);
 }
 
 void ExprEngine::runCheckersForBlockEntrance(const NodeBuilderContext &BldCtx,
