@@ -1635,6 +1635,19 @@ namespace {
     /// type that the copies share, with the copy's captures.
     ExprResult ShareClosureTypeOfCopy(LambdaExpr *Old, ExprResult Result);
 
+    /// The closure type \p New is what the code of the copy has for \p Old. The
+    /// type leaves the body of a do-expression, the arm of a match and the body
+    /// of another lambda with the value that they have: the scopes that those
+    /// are combined with know it too.
+    void leaveWithClosureType(CXXRecordDecl *Old, CXXRecordDecl *New) {
+      LocalInstantiationScope *Inner = SemaRef.CurrentInstantiationScope;
+      Inner->ReInstantiatedLocal(Old, New);
+      for (LocalInstantiationScope *Outer = Inner->getOuterScope();
+           Outer && Inner->isCombinedWithOuterScope();
+           Inner = Outer, Outer = Outer->getOuterScope())
+        Outer->ShadowLocal(Old, New);
+    }
+
   public:
     /// Instantiates a parameter that a constraint names, if the current
     /// instantiation scope does not have it. Returns true on error.
@@ -2274,32 +2287,6 @@ namespace {
              !TemplateArgs.isAnyArgInstantiationDependent();
     }
 
-    /// The function that holds what the body of the do-expression or the match
-    /// \p E declares, if it is the one of a body that is in no function of the
-    /// program (see buildHiddenBodyContext).
-    static const FunctionDecl *getHiddenBodyOf(Expr *E) {
-      struct Finder : DynamicRecursiveASTVisitor {
-        const FunctionDecl *Body = nullptr;
-        bool Found = false;
-        bool declaredIn(const DeclContext *DC) {
-          while (isa<ExpansionStmtDecl, CapturedDecl>(DC))
-            DC = DC->getParent();
-          Found = true;
-          if (isDoExprBodyContext(DC))
-            Body = cast<FunctionDecl>(DC);
-          return false;
-        }
-        bool TraverseDecl(Decl *D) override {
-          return !D || declaredIn(D->getDeclContext());
-        }
-        bool TraverseLambdaExpr(LambdaExpr *L) override {
-          return declaredIn(L->getLambdaClass()->getDeclContext());
-        }
-      } Search;
-      Search.TraverseStmt(E);
-      return Search.Body;
-    }
-
     /// Whether what is substituted is written in a function (in its contracts,
     /// or in the declaration of a function template that is substituted with
     /// deduced arguments), and not in a template that the function uses.
@@ -2362,6 +2349,16 @@ namespace {
           for (const Decl *D : S->decls())
             if (const auto *Tag = dyn_cast<TagDecl>(D))
               Found |= Tag->isDependentContext();
+            else
+              // What the body of an expansion statement names is substituted
+              // for each element when the statement is complete: a variable of
+              // the template would be one that is looked for.
+              Found |= isa<ExpansionStmtDecl>(D);
+          return !Found;
+        }
+        // (As what the body of a generic lambda names is when it is called.)
+        bool VisitLambdaExpr(LambdaExpr *L) override {
+          Found |= L->isGenericLambda();
           return !Found;
         }
       } Search;
@@ -2473,9 +2470,10 @@ namespace {
           Expr *Transformed = Result.get();
           if (auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Transformed))
             Transformed = Bind->getSubExpr();
-          if (auto *Copy = dyn_cast<LambdaExpr>(Transformed); Copy && Copy != E)
-            SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(
-                E->getLambdaClass(), Copy->getLambdaClass());
+          if (auto *Copy = dyn_cast<LambdaExpr>(Transformed);
+              Copy && Copy != E) {
+            leaveWithClosureType(E->getLambdaClass(), Copy->getLambdaClass());
+          }
         }
       }
       return Result;
@@ -2762,6 +2760,8 @@ private:
   /// The class or enumeration whose names these are, if it is not a closure
   /// type: it can name itself.
   const TagDecl *Tag = nullptr;
+  /// The closure type of the lambda-expression whose names these are.
+  const CXXRecordDecl *Closure = nullptr;
   /// What findInCopy found.
   llvm::SmallDenseMap<const NamedDecl *, const NamedDecl *, 4> InCopy;
 
@@ -2784,6 +2784,12 @@ public:
       if (D && D->getDefinition())
         D = D->getDefinition();
     }
+  }
+
+  /// The names in the lambda-expression \p Lambda.
+  void collect(LambdaExpr *Lambda) {
+    Closure = Lambda->getLambdaClass();
+    TraverseStmt(Lambda);
   }
 
   void addType(QualType T) {
@@ -2859,7 +2865,7 @@ public:
       Named = TagLoc.getDecl();
     else if (auto TypedefLoc = TL.getAs<TypedefTypeLoc>())
       Named = TypedefLoc.getTypePtr()->getDecl();
-    if (!Named || !SemaRef.CurrentInstantiationScope)
+    if (!Named || !SemaRef.CurrentInstantiationScope || isOfClosure(Named))
       return true;
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(Named);
@@ -2875,9 +2881,13 @@ public:
         return true;
       }
       // (A typedef that names a type that is the same in each copy is not what
-      // the candidate changes.)
+      // the candidate changes. The closure type of a lambda-expression of the
+      // handler is not a dependent type, and is another one in the copy.)
       if (auto *Typedef = dyn_cast<TypedefNameDecl>(Named);
-          Typedef && !Typedef->getUnderlyingType()->isDependentType())
+          Typedef && !Typedef->getUnderlyingType()->isDependentType() &&
+          SemaRef.Context.hasSameType(
+              Typedef->getUnderlyingType(),
+              cast<TypedefNameDecl>(Mapped)->getUnderlyingType()))
         return true;
       DependsOnCandidate = true;
     } else {
@@ -2910,6 +2920,22 @@ private:
   bool isTag(const NamedDecl *D) const {
     return Tag && D->getLocation() == Tag->getLocation() &&
            D->getDeclName() == Tag->getDeclName();
+  }
+
+  /// Whether \p D is the closure type of the lambda-expression whose names
+  /// these are, or is declared in the lambda-expression. (The members that the
+  /// compiler declares name the closure type, and the one of another copy can
+  /// be what is known for it.)
+  bool isOfClosure(const TypeDecl *D) const {
+    if (!Closure)
+      return false;
+    if (D == Closure)
+      return true;
+    for (const DeclContext *DC = D->getDeclContext(); !DC->isFileContext();
+         DC = DC->getParent())
+      if (DC == Closure)
+        return true;
+    return false;
   }
 
   /// Whether \p D is, in the copy, what is declared in its place: not a name
@@ -3430,8 +3456,10 @@ bool Sema::InstantiateFunctionParameterPacksOfConstraint(
 }
 
 bool TemplateInstantiator::transformsArgumentsBeforeCallee(const CallExpr *E) {
-  if (!copiesCaseCode())
-    return false;
+  return copiesCaseCode() && callsSpecializationForLocalType(E);
+}
+
+bool clang::callsSpecializationForLocalType(const CallExpr *E) {
   const Expr *Callee = E->getCallee()->IgnoreParenImpCasts();
   const ValueDecl *D = nullptr;
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Callee))
@@ -3440,6 +3468,48 @@ bool TemplateInstantiator::transformsArgumentsBeforeCallee(const CallExpr *E) {
     D = Member->getMemberDecl();
   const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
   return FD && specializationNamesLocalType(FD);
+}
+
+FunctionDecl *clang::getHiddenBodyOf(Expr *E) {
+  struct Finder : DynamicRecursiveASTVisitor {
+    FunctionDecl *Body = nullptr;
+    bool Found = false;
+    bool declaredIn(DeclContext *DC) {
+      while (isa<ExpansionStmtDecl, CapturedDecl>(DC))
+        DC = DC->getParent();
+      Found = true;
+      if (isDoExprBodyContext(DC))
+        Body = cast<FunctionDecl>(DC);
+      return false;
+    }
+    bool TraverseDecl(Decl *D) override {
+      return !D || declaredIn(D->getDeclContext());
+    }
+    bool TraverseLambdaExpr(LambdaExpr *L) override {
+      return declaredIn(L->getLambdaClass()->getDeclContext());
+    }
+  } Search;
+  Search.TraverseStmt(E);
+  return Search.Body;
+}
+
+Decl *clang::getDeclInCopyOfCode(Sema &S, SourceLocation Loc, Decl *D) {
+  auto OfSpecialization = [](const Decl *D) {
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    const auto *RD = dyn_cast<CXXRecordDecl>(D);
+    return (FD && specializationNamesLocalType(FD)) ||
+           (RD && classNamesLocalType(RD)) || memberOfClassNamingLocalType(D);
+  };
+  // (The closure type of a lambda-expression in a specialization is another
+  // one in the specialization of the copy.)
+  auto *Closure = dyn_cast<CXXRecordDecl>(D);
+  if (!OfSpecialization(D) &&
+      !(Closure && Closure->isLambda() &&
+        OfSpecialization(cast<Decl>(Closure->getDeclContext()))))
+    return D;
+  MultiLevelTemplateArgumentList NoArgs;
+  TemplateInstantiator Instantiator(S, NoArgs, Loc, DeclarationName());
+  return Instantiator.TransformDecl(Loc, D);
 }
 
 namespace {
@@ -3524,7 +3594,7 @@ ExprResult TemplateInstantiator::ShareClosureTypeOfCopy(LambdaExpr *Old,
     return Result;
 
   NamesThatTheCopyDeclaresAgain Names(SemaRef);
-  Names.TraverseStmt(Old);
+  Names.collect(Old);
   if (!Names.Shareable)
     return Result;
 
@@ -3557,6 +3627,30 @@ ExprResult TemplateInstantiator::ShareClosureTypeOfCopy(LambdaExpr *Old,
                                            std::get<1>(Fields)->getType());
       }))
     return Result;
+
+  // The lambda-expressions in the body are those of the shared closure type as
+  // well, for a value of the type of one of them that the body returns.
+  struct LambdasInBody : DynamicRecursiveASTVisitor {
+    SmallVector<CXXRecordDecl *, 4> Classes;
+    explicit LambdasInBody(CXXRecordDecl *Class) {
+      if (CXXMethodDecl *Call = Class->getLambdaCallOperator())
+        TraverseStmt(Call->getBody());
+    }
+    bool VisitLambdaExpr(LambdaExpr *Lambda) override {
+      Classes.push_back(Lambda->getLambdaClass());
+      return true;
+    }
+  } SharedLambdas(Shared), NewLambdas(NewClass);
+  if (SharedLambdas.Classes.size() == NewLambdas.Classes.size())
+    for (CXXRecordDecl *Class : LambdasInBody(OldClass).Classes)
+      if (auto *Found =
+              SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(
+                  Class))
+        for (auto [New, InShared] :
+             llvm::zip_equal(NewLambdas.Classes, SharedLambdas.Classes))
+          if (Found->dyn_cast<Decl *>() == New &&
+              New->getLocation() == InShared->getLocation())
+            leaveWithClosureType(Class, InShared);
 
   SmallVector<Expr *, 4> Inits(Copy->capture_inits().begin(),
                                Copy->capture_inits().end());

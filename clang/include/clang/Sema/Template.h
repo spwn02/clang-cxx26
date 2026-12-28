@@ -537,6 +537,7 @@ enum class TemplateSubstitutionKind : char {
     /// not (a combined one is searched by findInstantiationOf, one that is not
     /// is not).
     LocalInstantiationScope *getOuterScope() const { return Outer; }
+    bool isCombinedWithOuterScope() const { return CombineWithOuterScope; }
 
     /// Find the instantiation of the declaration D within the current
     /// instantiation scope.
@@ -614,6 +615,27 @@ enum class TemplateSubstitutionKind : char {
     /// Determine whether this scope is for instantiating a lambda or block.
     bool isLambdaOrBlock() const { return InstantiatingLambdaOrBlock; }
   };
+
+  /// Whether \p E calls a specialization of a function template that has a
+  /// template argument that names a type that is local to a function or
+  /// unnamed. Where code is copied, the closure type of a lambda-expression
+  /// that is an argument of the call is another one, and so is the function:
+  /// the arguments are transformed first.
+  bool callsSpecializationForLocalType(const CallExpr *E);
+
+  /// The declaration that a copy of code that is not a template names in the
+  /// place of \p D (the predicate of a contract that is made again for another
+  /// declaration of the function, or with the type of the result). It is
+  /// another one for a specialization with a template argument that names a
+  /// type that the code declares, and for a member of one: the types that the
+  /// copy has are what the current instantiation scope maps those to. Null if
+  /// there is an error.
+  Decl *getDeclInCopyOfCode(Sema &S, SourceLocation Loc, Decl *D);
+
+  /// The function that holds what the body of the do-expression or the match
+  /// \p E declares, if it is the one of a body that is in no function of the
+  /// program (see FunctionDecl::isDoExprBody).
+  FunctionDecl *getHiddenBodyOf(Expr *E);
 
   class TemplateDeclInstantiator
     : public DeclVisitor<TemplateDeclInstantiator, Decl *>

@@ -551,21 +551,36 @@ namespace {
         // (the types that are declared in the same order) the same: it is named
         // by the template and the arguments, not by the address of the
         // specialization that one of the declarations happens to make first.
-        if (const auto *Fn = dyn_cast<FunctionDecl>(D)) {
+        // (The class can be one that is nested in the specialization, and the
+        // function a specialization of a member template. The same is true of a
+        // specialization of a variable template.)
+        const auto *Fn = dyn_cast<FunctionDecl>(D);
+        const auto *VarSpec = dyn_cast<VarTemplateSpecializationDecl>(D);
+        if (Fn || VarSpec) {
           const Decl *Pattern = nullptr;
           SmallVector<TemplateArgument, 4> Args;
-          if (const TemplateArgumentList *FnArgs =
-                  Fn->getTemplateSpecializationArgs()) {
-            Pattern = Fn->getPrimaryTemplate();
+          auto SetTemplate = [&](const auto *Template) {
+            while (const auto *From =
+                       Template->getInstantiatedFromMemberTemplate())
+              Template = From;
+            Pattern = Template;
+          };
+          if (VarSpec) {
+            SetTemplate(VarSpec->getSpecializedTemplate());
+            llvm::append_range(Args, VarSpec->getTemplateArgs().asArray());
+          } else if (const TemplateArgumentList *FnArgs =
+                         Fn->getTemplateSpecializationArgs()) {
+            SetTemplate(Fn->getPrimaryTemplate());
             llvm::append_range(Args, FnArgs->asArray());
+          } else {
+            Pattern = Fn->getInstantiatedFromMemberFunction();
           }
-          if (const auto *Parent = dyn_cast<ClassTemplateSpecializationDecl>(
-                  Fn->getDeclContext());
-              Parent && !isa<ClassTemplatePartialSpecializationDecl>(Parent)) {
-            if (!Pattern)
-              Pattern = Fn->getInstantiatedFromMemberFunction();
-            llvm::append_range(Args, Parent->getTemplateArgs().asArray());
-          }
+          for (const DeclContext *Class = D->getDeclContext();
+               Class->isRecord(); Class = Class->getParent())
+            if (const auto *Spec =
+                    dyn_cast<ClassTemplateSpecializationDecl>(Class);
+                Spec && !isa<ClassTemplatePartialSpecializationDecl>(Spec))
+              llvm::append_range(Args, Spec->getTemplateArgs().asArray());
           if (Pattern && llvm::any_of(Args, [&](const TemplateArgument &Arg) {
                 return argumentIsTypeOfPredicateCode(Arg);
               })) {

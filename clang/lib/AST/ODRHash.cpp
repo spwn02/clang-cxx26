@@ -866,6 +866,33 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   if (Body)
     AddStmt(Body);
 
+  // The code of a constructor is what initializes the bases and the members
+  // as well: two classes that a predicate declares are the same class only if
+  // they have the same initializers.
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function);
+      Constructor && HashLambdaBodies) {
+    SmallVector<const CXXCtorInitializer *, 4> Written;
+    for (const CXXCtorInitializer *Initializer : Constructor->inits())
+      if (Initializer->isWritten())
+        Written.push_back(Initializer);
+    llvm::sort(Written, [](const CXXCtorInitializer *LHS,
+                           const CXXCtorInitializer *RHS) {
+      return LHS->getSourceOrder() < RHS->getSourceOrder();
+    });
+    ID.AddInteger(Written.size());
+    for (const CXXCtorInitializer *Initializer : Written) {
+      AddBoolean(Initializer->isAnyMemberInitializer());
+      if (Initializer->isAnyMemberInitializer())
+        AddDecl(Initializer->getAnyMember());
+      else
+        AddQualType(Initializer->getTypeSourceInfo()->getType());
+      AddBoolean(Initializer->isPackExpansion());
+      AddBoolean(Initializer->getInit());
+      if (Initializer->getInit())
+        AddStmt(Initializer->getInit());
+    }
+  }
+
   // Filter out sub-Decls which will not be processed in order to get an
   // accurate count of Decl's.
   llvm::SmallVector<const Decl *, 16> Decls;

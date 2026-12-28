@@ -17,9 +17,10 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
 #include "clang/AST/CXXInheritance.h"
-#include "clang/AST/ContractPredicateEquivalence.h"
 #include "clang/AST/CharUnits.h"
+#include "clang/AST/ContractPredicateEquivalence.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
@@ -952,8 +953,14 @@ struct RebuildFunctionContracts
   bool IsAlwaysRebuild = false;
   bool AlwaysRebuild() const { return IsAlwaysRebuild; }
 
+  /// The predicate is a copy of the one that was parsed, for what is
+  /// substituted in it as well (the initializer of a variable that a lambda
+  /// declares).
+  Sema::CaseCodeDiagnosticsScope Copy;
+
   RebuildFunctionContracts(Sema &S, bool Rebuild = false)
-      : TreeTransform<RebuildFunctionContracts>(S), IsAlwaysRebuild(Rebuild) {}
+      : TreeTransform<RebuildFunctionContracts>(S), IsAlwaysRebuild(Rebuild),
+        Copy(S, Sema::CaseCodeDiagnosticsScope::Copy) {}
 
   /// The variables that the predicate declares (the variable of a
   /// do-expression, a pattern variable of a match, a local of a lambda) are
@@ -983,10 +990,10 @@ struct RebuildFunctionContracts
     // (A type that depends on nothing is kept: the function that it is in is
     // not a template, and what names a member of it names the one that was
     // parsed.)
-    bool IsLocalType =
-        isa<TagDecl, TypedefNameDecl>(D) &&
-        D->getDeclContext()->isFunctionOrMethod() &&
-        (D->getDeclContext()->isDependentContext() || isTypeToBeMade(D));
+    bool IsLocalType = isa<TagDecl, TypedefNameDecl>(D) &&
+                       D->getDeclContext()->isFunctionOrMethod() &&
+                       (D->getDeclContext()->isDependentContext() ||
+                        isTypeToBeMade(D) || namesTypeMadeAgain(D));
     if (!IsStaticAssert && !IsLocalType &&
         (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
          !Var->isLocalVarDecl()))
@@ -1015,6 +1022,43 @@ struct RebuildFunctionContracts
       if (auto *NewDecomposition = dyn_cast<DecompositionDecl>(New))
         transformedBindings(OldDecomposition, NewDecomposition);
     return New;
+  }
+
+  /// Whether the class, the enumeration or the alias \p D names a type of the
+  /// predicate that was made again for the contract: the closure type of a
+  /// lambda ('auto l = [] { ... }; using L = decltype(l);'), or a class
+  /// template with such an argument.
+  bool namesTypeMadeAgain(Decl *D) {
+    struct Finder : DynamicRecursiveASTVisitor {
+      RebuildFunctionContracts &Rebuild;
+      bool Found = false;
+      explicit Finder(RebuildFunctionContracts &Rebuild) : Rebuild(Rebuild) {}
+      void check(QualType T) {
+        if (!T.isNull() && !Found)
+          TraverseType(T.getCanonicalType());
+      }
+      bool VisitTagType(TagType *T) override {
+        // (The type of a variable that the predicate declares is made by the
+        // substitution of the variable, which the scope has.)
+        TagDecl *Tag = T->getDecl();
+        auto *Known =
+            Rebuild.getSema()
+                .CurrentInstantiationScope->getInstantiationOfIfExists(Tag);
+        Found |= (Known && Known->dyn_cast<Decl *>() != Tag) ||
+                 Rebuild.TransformDecl(Tag->getLocation(), Tag) != Tag;
+        return !Found;
+      }
+      bool VisitTypeLoc(TypeLoc TL) override {
+        check(TL.getType());
+        return !Found;
+      }
+      bool VisitExpr(Expr *E) override {
+        check(E->getType());
+        return !Found;
+      }
+    } Names(*this);
+    Names.TraverseDecl(D);
+    return Names.Found;
   }
 
   /// Whether the type that \p D declares is made of the result whose type was
@@ -1205,10 +1249,21 @@ struct RebuildFunctionContracts
     return false;
   }
 
+  bool transformsArgumentsBeforeCallee(const CallExpr *E) {
+    return callsSpecializationForLocalType(E);
+  }
+
   /// A use of a pack of structured bindings in an expansion that is expanded
   /// names the element at the position.
+  ///
+  /// The predicate can name a specialization for the closure type of a lambda
+  /// that it has ('pre(std::ranges::all_of(v, [](int x) { return x > 0; }))'):
+  /// the lambda that is made again has a closure type of its own, and the
+  /// specialization that it is passed to is the one for that type.
   Decl *TransformDecl(SourceLocation Loc, Decl *D) {
     Decl *New = Inherited::TransformDecl(Loc, D);
+    if (New && New == D)
+      New = getDeclInCopyOfCode(getSema(), Loc, D);
     if (auto *BD = dyn_cast_or_null<BindingDecl>(New);
         BD && BD->isParameterPack() && getSema().ArgPackSubstIndex &&
         isa_and_nonnull<FunctionParmPackExpr>(BD->getBinding())) {
