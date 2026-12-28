@@ -73,6 +73,7 @@
 #include "clang/Sema/TypoCorrection.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <optional>
@@ -1846,6 +1847,22 @@ void Sema::EmitDiagnostic(unsigned DiagID, const DiagnosticBuilder &DB) {
   // Copy the diagnostic printing policy over the ASTContext printing policy.
   // TODO: Stop doing that.  See: https://reviews.llvm.org/D45093#1090292
   Context.setPrintingPolicy(getPrintingPolicy());
+
+  // An error that nothing tells again (see
+  // TellsSuppressedErrorsOfInstantiations), with its notes.
+  bool AllSuppressed = Diags.getSuppressAllDiagnostics();
+  llvm::scope_exit RestoreSuppression(
+      [&] { Diags.setSuppressAllDiagnostics(AllSuppressed); });
+  if (AllSuppressed && TellsSuppressedErrorsOfInstantiations &&
+      !getSFINAEContext()) {
+    if (Diags.getDiagnosticIDs()->isNote(DiagID)
+            ? !Diags.isLastDiagnosticIgnored()
+            : Diags.getDiagnosticLevel(DiagID, DiagInfo.getLocation()) >=
+                  DiagnosticsEngine::Error)
+      Diags.setSuppressAllDiagnostics(false);
+    else
+      Diags.setLastDiagnosticIgnored(true);
+  }
 
   // The code that a case condition copies for each of its candidates has one
   // diagnostic for a problem that the reader sees once (see

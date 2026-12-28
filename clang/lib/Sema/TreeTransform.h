@@ -1053,8 +1053,9 @@ public:
     return Depth;
   }
 
-  CXXRecordDecl::LambdaDependencyKind
-  ComputeLambdaDependency(LambdaScopeInfo *LSI) {
+  /// Whether the type of the lambda \p LSI, a copy in what is not a dependent
+  /// context, depends on what is around the lambda all the same.
+  bool isLambdaOfUnexpandedPattern(LambdaScopeInfo *LSI) {
     // A lambda in a function that is not a template that copies a variable of a
     // pattern that is not expanded for a candidate yet (the code of a case
     // condition that is in the handler of another one is copied before the
@@ -1068,14 +1069,28 @@ public:
     // of the parameter is still the one of a template parameter (the call
     // operator is not declared as a template until its declaration is made),
     // whatever the context of the parameter says.
+    //
+    // (An init-capture is in the call operator, which is a dependent context
+    // when the lambda is generic; its type depends on what is around the
+    // lambda, never on the parameters of the lambda.)
     for (const sema::Capture &C : LSI->Captures)
       if (C.isVariableCapture() && C.isCopyCapture()) {
         const ValueDecl *Var = C.getVariable();
         if (Var->getType()->isDependentType() &&
             (!Var->getDeclContext()->isDependentContext() ||
-             isa<ParmVarDecl>(Var)))
-          return CXXRecordDecl::LDK_AlwaysDependent;
+             isa<ParmVarDecl>(Var) ||
+             (C.isInitCapture() &&
+              !LSI->Lambda->getDeclContext()->isDependentContext())))
+          return true;
       }
+    return !LSI->Lambda->getDeclContext()->isDependentContext() &&
+           SemaRef.isCopyInUnexpandedPattern(LSI->Lambda->getLocation());
+  }
+
+  CXXRecordDecl::LambdaDependencyKind
+  ComputeLambdaDependency(LambdaScopeInfo *LSI) {
+    if (isLambdaOfUnexpandedPattern(LSI))
+      return CXXRecordDecl::LDK_AlwaysDependent;
     return static_cast<CXXRecordDecl::LambdaDependencyKind>(
         LSI->Lambda->getLambdaDependencyKind());
   }
@@ -18630,6 +18645,13 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       return E;
     TRC.ConstraintExpr = E.get();
   }
+
+  // The body is in a dependent context when the type of the lambda depends on
+  // what is around it (see the dependency that is computed after the body): a
+  // local class in it that names a variable of a pattern that is not expanded
+  // yet has no layout, and no return type is deduced.
+  if (getDerived().isLambdaOfUnexpandedPattern(LSI))
+    Class->setLambdaDependencyKind(CXXRecordDecl::LDK_AlwaysDependent);
 
   getSema().CompleteLambdaCallOperator(
       NewCallOperator, E->getCallOperator()->getLocation(),

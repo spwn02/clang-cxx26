@@ -21838,11 +21838,16 @@ void Sema::MarkFunctionReferenced(SourceLocation Loc, FunctionDecl *Func,
           // instantiation: nothing drains the local instantiations at the end
           // of the function, and a constexpr function that calls the member of
           // a local class (the call operator of a generic lambda) would be
-          // evaluated before it is defined.
-          bool InInstantiation = llvm::any_of(
-              CodeSynthesisContexts, [](const CodeSynthesisContext &Ctx) {
-                return Ctx.Kind != CodeSynthesisContext::ExpansionStmtInstantiation &&
-                       Ctx.Kind != CodeSynthesisContext::PatternMatchingExpansion;
+          // evaluated before it is defined. The same is anything else that is
+          // made meanwhile (the definition of a defaulted comparison).
+          bool InInstantiation =
+              NumLocalEagerInstantiationScopes != 0 &&
+              llvm::any_of(CodeSynthesisContexts, [](const CodeSynthesisContext
+                                                         &Ctx) {
+                return Ctx.Kind !=
+                           CodeSynthesisContext::ExpansionStmtInstantiation &&
+                       Ctx.Kind !=
+                           CodeSynthesisContext::PatternMatchingExpansion;
               });
           if (isa<CXXRecordDecl>(Func->getDeclContext()) &&
               cast<CXXRecordDecl>(Func->getDeclContext())->isLocalClass() &&

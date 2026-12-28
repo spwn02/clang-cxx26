@@ -8557,7 +8557,7 @@ unsigned ASTContext::getIntegerRank(const Type *T) const {
 /// \returns the type this bit-field will promote to, or NULL if no
 /// promotion occurs.
 QualType ASTContext::isPromotableBitField(Expr *E) const {
-  if (E->isTypeDependent() || E->isValueDependent())
+  if (E->isTypeDependent())
     return {};
 
   // C++ [conv.prom]p5:
@@ -8575,6 +8575,12 @@ QualType ASTContext::isPromotableBitField(Expr *E) const {
     return {};
 
   QualType FT = Field->getType();
+
+  // The type of the promoted value is known if the bit-field is, whether or not
+  // the value is (a member of a local class of a template, or of the code of a
+  // pattern whose names have no type yet).
+  if (FT->isDependentType() || Field->getBitWidth()->isValueDependent())
+    return {};
 
   uint64_t BitWidth = Field->getBitWidthValue();
   uint64_t IntSize = getTypeSize(IntTy);

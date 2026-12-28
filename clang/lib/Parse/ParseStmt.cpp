@@ -1786,6 +1786,9 @@ void Parser::expandDeferredCaseStatement(Stmt *S) {
   {
     DiagnosticsEngine &Diags = PP.getDiagnostics();
     bool PreviouslySuppressed = Diags.getSuppressAllDiagnostics();
+    llvm::SaveAndRestore TellErrorsOfInstantiations(
+        Actions.TellsSuppressedErrorsOfInstantiations,
+        Actions.TellsSuppressedErrorsOfInstantiations || !PreviouslySuppressed);
     Diags.setSuppressAllDiagnostics(true);
     llvm::scope_exit RestoreDiagnostics(
         [&] { Diags.setSuppressAllDiagnostics(PreviouslySuppressed); });

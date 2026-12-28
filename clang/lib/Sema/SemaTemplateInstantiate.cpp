@@ -2742,29 +2742,59 @@ public:
 
 /// The names in code of a handler that the copy of the handler that is being
 /// made declares again (the variable of a pattern, a variable of the handler),
-/// with the types that the copy gives them: what the entities that the code
-/// declares (a closure type, a class) depend on, when the types are not the
-/// same for each copy.
+/// with the types that the copy gives them, and the values of the constants:
+/// what the entities that the code declares (a closure type, a class) depend
+/// on, when these are not the same for each copy.
 class NamesThatTheCopyDeclaresAgain : public DynamicRecursiveASTVisitor {
 public:
   Sema &SemaRef;
-  /// The types, in the order of the first mention of the names.
-  SmallVector<QualType, 4> Types;
+  /// The types and the values, in the order of the names.
+  llvm::FoldingSetNodeID Key;
   /// Whether the declaration is the same entity whatever the types are: false
-  /// when it reads the value of a name of a copy without using the object (a
-  /// constant that the copy has).
+  /// when what one of the names is in the copy is not known.
   bool Shareable = true;
   /// Whether one of the names has a type that depends on the candidate (the
   /// type of a variable that a pattern declares with a placeholder).
   bool DependsOnCandidate = false;
 
+private:
+  /// The class or enumeration whose names these are, if it is not a closure
+  /// type: it can name itself.
+  const TagDecl *Tag = nullptr;
+  /// What findInCopy found.
+  llvm::SmallDenseMap<const NamedDecl *, const NamedDecl *, 4> InCopy;
+
+public:
   explicit NamesThatTheCopyDeclaresAgain(Sema &SemaRef) : SemaRef(SemaRef) {
     ShouldVisitImplicitCode = true;
   }
 
+  /// The names in the class or enumeration \p D, and in the ones that it was
+  /// instantiated from: what is instantiated when it is needed (a constraint, a
+  /// default member initializer, an exception specification) is in those only.
+  void collect(TagDecl *D) {
+    Tag = D;
+    while (D) {
+      TraverseDecl(D);
+      if (auto *Record = dyn_cast<CXXRecordDecl>(D))
+        D = Record->getInstantiatedFromMemberClass();
+      else
+        D = cast<EnumDecl>(D)->getInstantiatedFromMemberEnum();
+      if (D && D->getDefinition())
+        D = D->getDefinition();
+    }
+  }
+
+  void addType(QualType T) {
+    Key.AddPointer(T.isNull()
+                       ? nullptr
+                       : SemaRef.Context.getCanonicalType(T).getAsOpaquePtr());
+  }
+
   bool VisitDeclRefExpr(DeclRefExpr *E) override {
     ValueDecl *D = E->getDecl();
-    if (!isa<VarDecl, BindingDecl>(D) || !SemaRef.CurrentInstantiationScope)
+    if (!isa<VarDecl, BindingDecl, EnumConstantDecl>(D) ||
+        !SemaRef.CurrentInstantiationScope)
       return true;
     if (visitPack(D)) {
       if (E->isNonOdrUse() == NOUR_Constant)
@@ -2773,48 +2803,43 @@ public:
     }
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
-    // The constraint of a member function names what was parsed, even in the
-    // code that is substituted for an iteration: the name is the one of the
-    // copy around it. (A name that the code declares itself is in no scope.)
-    if (!Found &&
-        (D->getType()->isUndeducedType() || D->getType()->isDependentType())) {
-      for (LocalInstantiationScope *Scope = SemaRef.CurrentInstantiationScope;
-           Scope && !Found; Scope = Scope->getOuterScope())
-        Found = Scope->getInstantiationOfIfExists(D);
-      if (Found && !isa<Decl *>(*Found)) {
+    const ValueDecl *Mapped = nullptr;
+    if (Found) {
+      Mapped = dyn_cast<ValueDecl>(cast<Decl *>(*Found));
+      if (Mapped == D)
+        return true;
+      Mapped = cast_or_null<ValueDecl>(followToCopy(D, Mapped));
+      if (!Mapped) {
         Shareable = false;
         return true;
       }
-    }
-    if (!Found) {
+      // The name has another type in the copy (a closure type, a type that the
+      // alternative deduced).
+      DependsOnCandidate |=
+          D->getType()->isDependentType() || D->getType()->isUndeducedType() ||
+          Mapped->getType().isNull() ||
+          !SemaRef.Context.hasSameType(D->getType(), Mapped->getType());
+    } else {
       // A variable that a copy of the code declared (the code of the pattern
       // of an expansion statement that a copy of the handler has is
-      // substituted for each iteration: the names in it are the copy's own).
-      // Its type is what the code that names it depends on, as the type of a
-      // name that the copy declares again is.
-      if (D->getDeclContext()->isFunctionOrMethod() && !isa<ParmVarDecl>(D) &&
-          !D->getType().isNull() && !D->getType()->isUndeducedType() &&
-          !D->getType()->isDependentType())
-        Types.push_back(SemaRef.Context.getCanonicalType(D->getType()));
-      return true;
+      // substituted for each iteration: the names in it are the copy's own), or
+      // the one of the copy where the code names what was parsed (a
+      // constraint). What it is, is what the code that names it depends on, as
+      // for a name that the copy declares again. (A name that the code
+      // declares itself is in no scope.)
+      if (isa<ParmVarDecl>(D) || !isLocal(D))
+        return true;
+      Mapped = cast_or_null<ValueDecl>(findInCopy(D));
+      if (!Mapped)
+        return true;
+      DependsOnCandidate |= Mapped != D;
     }
-    Decl *MappedDecl = cast<Decl *>(*Found);
-    if (MappedDecl == D)
-      return true;
-    auto *Mapped = dyn_cast<ValueDecl>(MappedDecl);
-    if (!Mapped || Mapped->getType().isNull() ||
-        Mapped->getType()->isUndeducedType()) {
+    if (Mapped->getType().isNull() || Mapped->getType()->isUndeducedType()) {
       Shareable = false;
       return true;
     }
-    if (E->isNonOdrUse() == NOUR_Constant)
-      Shareable = false;
-    // The name has another type in the copy (a closure type, a type that the
-    // alternative deduced).
-    DependsOnCandidate |=
-        D->getType()->isDependentType() || D->getType()->isUndeducedType() ||
-        !SemaRef.Context.hasSameType(D->getType(), Mapped->getType());
-    Types.push_back(SemaRef.Context.getCanonicalType(Mapped->getType()));
+    addType(Mapped->getType());
+    addValue(Mapped, E);
     return true;
   }
 
@@ -2822,6 +2847,177 @@ public:
     if (SemaRef.CurrentInstantiationScope && isa<ValueDecl>(E->getPack()))
       visitPack(cast<ValueDecl>(E->getPack()));
     return true;
+  }
+
+  // A class or enumeration that the code names, which the copy declares again
+  // (a local class that names what the candidate gives another type), or a
+  // typedef of the handler that is another type in the copy.
+  bool VisitTypeLoc(TypeLoc TL) override {
+    TypeDecl *Named = nullptr;
+    if (auto TagLoc = TL.getAs<TagTypeLoc>())
+      Named = TagLoc.getDecl();
+    else if (auto TypedefLoc = TL.getAs<TypedefTypeLoc>())
+      Named = TypedefLoc.getTypePtr()->getDecl();
+    if (!Named || !SemaRef.CurrentInstantiationScope)
+      return true;
+    auto *Found =
+        SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(Named);
+    const TypeDecl *Mapped = nullptr;
+    if (Found) {
+      Mapped = dyn_cast_or_null<TypeDecl>(Found->dyn_cast<Decl *>());
+      if (Mapped == Named)
+        return true;
+      if (!isTag(Named))
+        Mapped = cast_or_null<TypeDecl>(followToCopy(Named, Mapped));
+      if (!Mapped) {
+        Shareable = false;
+        return true;
+      }
+      // (A typedef that names a type that is the same in each copy is not what
+      // the candidate changes.)
+      if (auto *Typedef = dyn_cast<TypedefNameDecl>(Named);
+          Typedef && !Typedef->getUnderlyingType()->isDependentType())
+        return true;
+      DependsOnCandidate = true;
+    } else {
+      // (The code that is substituted for an iteration is the code of one copy,
+      // and nothing is mapped for what that copy declared.)
+      if (!isLocal(Named) || isTag(Named))
+        return true;
+      Mapped = cast_or_null<TypeDecl>(findInCopy(Named));
+      if (!Mapped || isTag(Mapped))
+        return true;
+      DependsOnCandidate |= Mapped != Named;
+    }
+    addType(SemaRef.Context.getTypeDeclType(Mapped));
+    return true;
+  }
+
+private:
+  /// Whether \p D is declared in a function, and not in a class of it.
+  static bool isLocal(const NamedDecl *D) {
+    const DeclContext *DC = D->getDeclContext();
+    if (isa<EnumDecl>(DC))
+      DC = DC->getParent();
+    while (isa<ExpansionStmtDecl>(DC))
+      DC = DC->getParent();
+    return DC->isFunctionOrMethod();
+  }
+
+  /// Whether \p D is the class or enumeration whose names these are, or what
+  /// another copy made of it.
+  bool isTag(const NamedDecl *D) const {
+    return Tag && D->getLocation() == Tag->getLocation() &&
+           D->getDeclName() == Tag->getDeclName();
+  }
+
+  /// Whether \p D is, in the copy, what is declared in its place: not a name
+  /// of the code that the copy is made of.
+  bool isOfCopy(const NamedDecl *D) const {
+    if (!D->getDeclContext()->Encloses(SemaRef.CurContext))
+      return false;
+    if (const auto *Type = dyn_cast<TypeDecl>(D))
+      return !SemaRef.Context.getTypeDeclType(Type)->isDependentType();
+    const auto *Value = cast<ValueDecl>(D);
+    if (Value->getType()->isUndeducedType() ||
+        Value->getType()->isDependentType())
+      return false;
+    if (const auto *Enumerator = dyn_cast<EnumConstantDecl>(D))
+      return !Enumerator->getInitExpr() ||
+             !Enumerator->getInitExpr()->isValueDependent();
+    const VarDecl *Var = Value->getPotentiallyDecomposedVarDecl();
+    return !Var || !Var->getInit() || !Var->getInit()->isValueDependent();
+  }
+
+  /// The declaration of the copy that \p D is, where it is mapped to
+  /// \p Mapped: what was parsed is mapped to the declaration in the pattern of
+  /// an expansion statement that the copy has, and that to the one of the
+  /// iteration.
+  const NamedDecl *followToCopy(const NamedDecl *D, const NamedDecl *Mapped) {
+    while (Mapped && !isOfCopy(Mapped)) {
+      auto *Next =
+          SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(Mapped);
+      const auto *New =
+          Next ? dyn_cast_or_null<NamedDecl>(Next->dyn_cast<Decl *>())
+               : nullptr;
+      if (!New || New == Mapped) {
+        const NamedDecl *Found = isLocal(D) ? findInCopy(D) : nullptr;
+        return Found ? Found : Mapped;
+      }
+      Mapped = New;
+    }
+    return Mapped;
+  }
+
+  /// The declaration of the copy of the local declaration \p D, that nothing
+  /// maps: \p D itself, or the last one in the functions around the copy that
+  /// was made of it (the copies are made one after the other).
+  const NamedDecl *findInCopy(const NamedDecl *D) {
+    if (isOfCopy(D))
+      return D;
+    auto [It, Inserted] = InCopy.try_emplace(D, nullptr);
+    if (!Inserted)
+      return It->second;
+    // An enumerator is a declaration of its enumeration.
+    if (isa<EnumConstantDecl>(D)) {
+      const auto *Old = cast<EnumDecl>(D->getDeclContext());
+      const auto *New = cast_or_null<EnumDecl>(findInCopy(Old));
+      const NamedDecl *Found = nullptr;
+      if (New && New != Old)
+        for (const EnumConstantDecl *Enumerator : New->enumerators())
+          if (Enumerator->getDeclName() == D->getDeclName())
+            Found = Enumerator;
+      return InCopy[D] = Found;
+    }
+    // A binding of an or-pattern is the one of the alternative that the copy is
+    // for, at another location than the one that names in the code name.
+    const NamedDecl *Found = nullptr;
+    bool FromPattern = false;
+    auto Consider = [&](const NamedDecl *New) {
+      if (!New || New == D || New->getDeclName() != D->getDeclName())
+        return;
+      if (const NamedDecl *Source =
+              SemaRef.Context.SourceOfPatternBinding.lookup(New)) {
+        if (Source->getLocation() != D->getLocation())
+          return;
+        FromPattern = true;
+      } else if (FromPattern || New->getKind() != D->getKind() ||
+                 New->getLocation() != D->getLocation()) {
+        return;
+      }
+      Found = New;
+    };
+    for (const DeclContext *DC = SemaRef.CurContext;
+         DC && !DC->isFileContext() && !Found; DC = DC->getParent())
+      for (const Decl *Local : DC->decls()) {
+        Consider(dyn_cast<NamedDecl>(Local));
+        if (auto *Bindings = dyn_cast<DecompositionDecl>(Local))
+          for (const BindingDecl *Binding : Bindings->bindings())
+            Consider(Binding);
+      }
+    return InCopy[D] = Found;
+  }
+
+  /// Adds the value of \p Mapped, which \p E names, if it is a constant that
+  /// the code can depend on the value of: one that is read without a use of the
+  /// object, or that \p E, which is not substituted yet, can read so.
+  void addValue(const ValueDecl *Mapped, const DeclRefExpr *E) {
+    if (const auto *Enumerator = dyn_cast<EnumConstantDecl>(Mapped)) {
+      Enumerator->getInitVal().Profile(Key);
+      return;
+    }
+    if (E->isNonOdrUse() != NOUR_Constant && !E->isValueDependent())
+      return;
+    const APValue *Value = nullptr;
+    const VarDecl *Var = Mapped->getPotentiallyDecomposedVarDecl();
+    if (Var && Var->getInit() && !Var->getInit()->isValueDependent() &&
+        Var->isUsableInConstantExpressions(SemaRef.Context))
+      Value = Var->evaluateValue();
+    if (Value)
+      Value->Profile(Key);
+    else if (E->isNonOdrUse() == NOUR_Constant ||
+             (Var && Var->getInit() && Var->getInit()->isValueDependent()))
+      Shareable = false;
   }
 
   /// If \p D is a pack that the copy has the elements of (a function parameter
@@ -2850,43 +3046,10 @@ public:
         Shareable = false;
         return true;
       }
-      Types.push_back(SemaRef.Context.getCanonicalType(Element->getType()));
+      addType(Element->getType());
     }
     // The end of the pack: the types of the next name are not elements.
-    Types.push_back(QualType());
-    return true;
-  }
-
-  // A class or enumeration that the code names, which the copy declares again
-  // (a local class that names what the candidate gives another type), or a
-  // typedef of the handler that is another type in the copy.
-  bool VisitTypeLoc(TypeLoc TL) override {
-    TypeDecl *Named = nullptr;
-    if (auto TagLoc = TL.getAs<TagTypeLoc>())
-      Named = TagLoc.getDecl();
-    else if (auto TypedefLoc = TL.getAs<TypedefTypeLoc>())
-      Named = TypedefLoc.getTypePtr()->getDecl();
-    if (!Named || !SemaRef.CurrentInstantiationScope)
-      return true;
-    auto *Found =
-        SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(Named);
-    if (!Found)
-      return true;
-    auto *Mapped = dyn_cast_or_null<TypeDecl>(Found->dyn_cast<Decl *>());
-    if (!Mapped) {
-      Shareable = false;
-      return true;
-    }
-    if (Mapped == Named)
-      return true;
-    // (A typedef that names a type that is the same in each copy is not what
-    // the candidate changes.)
-    if (auto *Typedef = dyn_cast<TypedefNameDecl>(Named);
-        Typedef && !Typedef->getUnderlyingType()->isDependentType())
-      return true;
-    DependsOnCandidate = true;
-    Types.push_back(SemaRef.Context.getCanonicalType(
-        SemaRef.Context.getTypeDeclType(Mapped)));
+    addType(QualType());
     return true;
   }
 };
@@ -3289,20 +3452,21 @@ namespace {
 /// the iteration of each expansion statement that is being substituted,
 /// outermost first, and of the element of each pack that is being expanded: the
 /// code of another iteration declares the entities of that iteration) and by
-/// the key, the types that the entity depends on, which are not the same for
-/// each copy when they depend on the candidate (the type of a name that an
-/// alternative declares with a placeholder). One rule for every kind of
+/// the key, the types and values that the entity depends on, which are not the
+/// same for each copy when they depend on the candidate (the type of a name
+/// that an alternative declares with a placeholder). One rule for every kind of
 /// declaration that has an entity: a closure type, a local class, union or
 /// enumeration, a variable with static storage duration.
 class EntityOfCopies {
   Sema &SemaRef;
   Sema::CaseCodeDiagnostics::SharedEntityId Id;
   SmallVector<unsigned, 4> Path;
-  SmallVector<QualType, 4> Key;
+  llvm::FoldingSetNodeID Key;
 
 public:
-  EntityOfCopies(Sema &SemaRef, const Decl *Declaration, ArrayRef<QualType> Key)
-      : SemaRef(SemaRef), Key(Key.begin(), Key.end()) {
+  EntityOfCopies(Sema &SemaRef, const Decl *Declaration,
+                 const llvm::FoldingSetNodeID &Key)
+      : SemaRef(SemaRef), Key(Key) {
     const void *Name = nullptr;
     if (const auto *Named = dyn_cast<NamedDecl>(Declaration))
       Name = Named->getDeclName().getAsOpaquePtr();
@@ -3332,15 +3496,15 @@ public:
     if (Found == SemaRef.CaseCodeDiags.SharedEntities.end())
       return nullptr;
     for (const Sema::CaseCodeDiagnostics::SharedEntity &Entity : Found->second)
-      if (llvm::equal(Entity.Path, Path) && llvm::equal(Entity.Key, Key))
+      if (llvm::equal(Entity.Path, Path) && Entity.Key == Key)
         return Entity.Entity;
     return nullptr;
   }
 
   void record(NamedDecl *Entity) const {
     SemaRef.CaseCodeDiags.SharedEntities[Id].push_back(
-        {llvm::SmallVector<unsigned, 2>(Path.begin(), Path.end()),
-         llvm::SmallVector<QualType, 2>(Key.begin(), Key.end()), Entity});
+        {llvm::SmallVector<unsigned, 2>(Path.begin(), Path.end()), Key,
+         Entity});
   }
 };
 } // namespace
@@ -3367,8 +3531,13 @@ ExprResult TemplateInstantiator::ShareClosureTypeOfCopy(LambdaExpr *Old,
   // that copy has (the code that the handler was parsed with is completed for
   // each copy: the case conditions that it has are expanded for the
   // candidates), and the copies that have it too use it.
+  // (The closure type of a copy that is made where the code of an outer pattern
+  // is parsed is still a dependent one, and is not that of the copies that are
+  // made when that pattern is expanded.)
   CXXRecordDecl *Shared = nullptr;
-  EntityOfCopies Entity(SemaRef, OldClass, Names.Types);
+  Names.Key.AddBoolean(
+      SemaRef.isCopyInUnexpandedPattern(OldClass->getLocation()));
+  EntityOfCopies Entity(SemaRef, OldClass, Names.Key);
   if (auto *Found = Entity.find()) {
     Shared = cast<CXXRecordDecl>(Found);
   } else {
@@ -3444,22 +3613,21 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
       // A class that is declared before it is defined is the class that is
       // defined: the declaration is of the entity that the definition makes
       // for the types that the copy has, one entity for each.
-      const TagDecl *Defined = Tag->getDefinition();
+      TagDecl *Defined = Tag->getDefinition();
       NamesThatTheCopyDeclaresAgain Names(SemaRef);
-      Names.TraverseDecl(const_cast<TagDecl *>(Defined ? Defined : Tag));
+      Names.collect(Defined ? Defined : Tag);
       if (OfNonTemplate && (!Names.DependsOnCandidate || !Names.Shareable))
         return D;
       if (Names.Shareable) {
-        // The types of the bases and the members that the class has are what
-        // makes it another class for a copy when it names them through a name
-        // that the copy declared before (a type that the copy gave a name:
-        // the code that is substituted for an iteration is the code of one
-        // copy, and nothing is mapped for what that copy declared).
-        SmallVector<QualType, 8> Key(Names.Types.begin(), Names.Types.end());
-        Key.push_back(QualType());
+        // The types of the bases and the members that the class has make it
+        // another class for a copy where they name something of the copy in a
+        // way that the code does not show (the code that is substituted for an
+        // iteration is the code of one copy). A type that is not known yet
+        // depends on names that the code does show.
         auto AddType = [&](QualType T) {
-          Key.push_back(T.isNull() ? T : SemaRef.Context.getCanonicalType(T));
+          Names.addType(T.isNull() || T->isDependentType() ? QualType() : T);
         };
+        AddType(QualType());
         if (auto *Record = dyn_cast<CXXRecordDecl>(Defined ? Defined : Tag);
             Record && Record->hasDefinition()) {
           for (const CXXBaseSpecifier &Base : Record->bases())
@@ -3469,7 +3637,12 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
         } else if (auto *Enum = dyn_cast<EnumDecl>(Defined ? Defined : Tag)) {
           AddType(Enum->getIntegerType());
         }
-        EntityOfCopies Entity(SemaRef, Tag, Key);
+        // (Nor is the class that is still a dependent type, in a copy that is
+        // made where the code of an outer pattern is parsed, the one of the
+        // copies that are made when that pattern is expanded.)
+        Names.Key.AddBoolean(
+            SemaRef.isCopyInUnexpandedPattern(Tag->getLocation()));
+        EntityOfCopies Entity(SemaRef, Tag, Names.Key);
         if (auto *Shared = Entity.find()) {
           getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Shared);
           return Shared;
@@ -3500,14 +3673,28 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   std::optional<EntityOfCopies> Entity;
   if (Var && Var->isStaticLocal() && !Var->isInvalidDecl() &&
       declaresEntitiesOfCopies()) {
-    QualType Type = Var->getType();
-    if (TypeSourceInfo *Written = Var->getTypeSourceInfo()) {
-      TypeSourceInfo *Substituted = TransformType(Written);
-      Type = Substituted ? Substituted->getType() : QualType();
+    NamesThatTheCopyDeclaresAgain Names(SemaRef);
+    // The type of an anonymous union is declared with the variable, and is no
+    // type of the copies until then: what it names tells whether it is the
+    // same one.
+    CXXRecordDecl *Union = Var->getType()->getAsCXXRecordDecl();
+    if (Union && !Union->isAnonymousStructOrUnion())
+      Union = nullptr;
+    if (Union) {
+      Names.collect(Union);
+    } else {
+      QualType Type = Var->getType();
+      if (TypeSourceInfo *Written = Var->getTypeSourceInfo()) {
+        TypeSourceInfo *Substituted = TransformType(Written);
+        Type = Substituted ? Substituted->getType() : QualType();
+      }
+      if (Type.isNull())
+        Names.Shareable = false;
+      else
+        Names.addType(Type);
     }
-    if (!Type.isNull()) {
-      QualType Canonical = SemaRef.Context.getCanonicalType(Type);
-      Entity.emplace(SemaRef, Var, ArrayRef<QualType>(Canonical));
+    if (Names.Shareable) {
+      Entity.emplace(SemaRef, Var, Names.Key);
       if (auto *Shared = cast_or_null<VarDecl>(Entity->find());
           Shared && !isa<DecompositionDecl>(Var)) {
         // Not a variable whose initializer is not the same code in each copy.
@@ -3516,6 +3703,9 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
           Check.TraverseStmt(const_cast<Expr *>(Init));
         if (Check.Independent) {
           getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Shared);
+          if (Union)
+            getSema().CurrentInstantiationScope->ReInstantiatedLocal(
+                Union, Shared->getType()->getAsCXXRecordDecl());
           return Shared;
         }
       }

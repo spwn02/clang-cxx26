@@ -16,6 +16,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/Initialization.h"
@@ -1210,20 +1211,52 @@ void Sema::CompleteLambdaCallOperator(
 /// has the type that the alternative selected deduces, which is known when the
 /// code is expanded for that alternative. A lambda that copies the variable has
 /// a member of a type that cannot be laid out before then.
-bool Sema::isInScopeOfUnexpandedPattern(Scope *S) {
+///
+/// (The scope of a do-expression that is in no function is a function scope
+/// that is the one of no declaration. The pattern that it is in the code of is
+/// in the same initializer.)
+static bool
+isInScopeOfUnexpandedPattern(Scope *S,
+                             llvm::function_ref<bool(ValueDecl *)> Consider) {
   for (; S; S = S->getParent()) {
     for (Decl *D : S->decls())
       if (auto *Value = dyn_cast<ValueDecl>(D);
           Value && isa<VarDecl, BindingDecl>(Value) &&
           (Value->isParameterPack() ||
-           (!Value->getType().isNull() &&
-            Value->getType()->isDependentType() &&
-            !Value->getDeclContext()->isDependentContext())))
+           (!Value->getType().isNull() && Value->getType()->isDependentType() &&
+            !Value->getDeclContext()->isDependentContext())) &&
+          Consider(Value))
         return true;
-    if (S->isFunctionScope())
+    if (S->isFunctionScope() && S->getEntity())
       break;
   }
   return false;
+}
+
+bool Sema::isInScopeOfUnexpandedPattern(Scope *S) {
+  return ::isInScopeOfUnexpandedPattern(S, [](ValueDecl *) { return true; });
+}
+
+bool Sema::isCopyInUnexpandedPattern(SourceLocation Loc) const {
+  if (!CurrentInstantiationScope || !isCopyingCaseCode())
+    return false;
+  // The names of the pattern that is expanded have declarations in the copy,
+  // and those of the patterns around it have them in the copies that the code
+  // is in: a condition in a handler is expanded in a scope of its own, which is
+  // not combined with the one of the handler.
+  auto HasCopy = [&](const ValueDecl *Value) {
+    for (LocalInstantiationScope *Scope = CurrentInstantiationScope; Scope;
+         Scope = Scope->getOuterScope())
+      if (Scope->getInstantiationOfIfExists(Value))
+        return true;
+    return false;
+  };
+  // The code of a function that is instantiated meanwhile, or of a generic
+  // lambda that is called, is not in the scope of the name.
+  return ::isInScopeOfUnexpandedPattern(CurScope, [&](ValueDecl *Value) {
+    return !HasCopy(Value) && Value->getDeclContext()->Encloses(CurContext) &&
+           SourceMgr.isBeforeInTranslationUnit(Value->getLocation(), Loc);
+  });
 }
 
 /// The result name of a postcondition whose type is not deduced yet (a function

@@ -1028,13 +1028,13 @@ public:
     /// instantiation), where it was written and its name, and the entity of it
     /// by the path of iterations (the index of the iteration of each expansion
     /// statement, and of the element of a pack, that the copy is substituted
-    /// for, outermost first) and the types that the entity depends on, which
-    /// are not the same for each copy when they depend on the candidate (the
-    /// type of a name that an alternative declares with a placeholder): that is
-    /// the key.
+    /// for, outermost first) and the types and the values of the constants that
+    /// the entity depends on, which are not the same for each copy when they
+    /// depend on the candidate (the type of a name that an alternative declares
+    /// with a placeholder): that is the key.
     struct SharedEntity {
       llvm::SmallVector<unsigned, 2> Path;
-      llvm::SmallVector<QualType, 2> Key;
+      llvm::FoldingSetNodeID Key;
       NamedDecl *Entity;
     };
     using SharedEntityId = std::tuple<const void *, unsigned, const void *>;
@@ -1056,6 +1056,13 @@ public:
   /// the types that they give the names (a lambda, a local class or
   /// enumeration: see RecordDecl::dependsOnPattern).
   static bool isInScopeOfUnexpandedPattern(Scope *S);
+
+  /// Whether the copy that is being made of what is declared at \p Loc is in
+  /// the code of another pattern that is not expanded yet: the case condition
+  /// of a handler is expanded where the handler is parsed, and what its code
+  /// declares still depends on the types that the outer pattern gives the
+  /// names (see isInScopeOfUnexpandedPattern).
+  bool isCopyInUnexpandedPattern(SourceLocation Loc) const;
 
   /// Whether \p S is in the predicate of a postcondition with a result name
   /// whose type is not known yet (the return type of the function is deduced,
@@ -15616,6 +15623,7 @@ public:
         : S(S), AtEndOfTU(AtEndOfTU) {
       SavedPendingLocalImplicitInstantiations.swap(
           S.PendingLocalImplicitInstantiations);
+      ++S.NumLocalEagerInstantiationScopes;
     }
 
     void perform() {
@@ -15628,6 +15636,7 @@ public:
              "there shouldn't be any pending local implicit instantiations");
       SavedPendingLocalImplicitInstantiations.swap(
           S.PendingLocalImplicitInstantiations);
+      --S.NumLocalEagerInstantiationScopes;
     }
 
     LocalEagerInstantiationScope(const LocalEagerInstantiationScope &) = delete;
@@ -18223,7 +18232,17 @@ public:
         Path.push_back(*Index->OldSubstIndex);
   }
 
+  /// Whether the errors of what is instantiated are told although the
+  /// diagnostics are suppressed. The parser expands a case condition that is in
+  /// the handler of another one with the diagnostics suppressed, for the
+  /// expansion of the outer one to tell them; but the specialization of a
+  /// template that the first of them makes, and the member of a local class
+  /// that their copies share, is not instantiated again.
+  bool TellsSuppressedErrorsOfInstantiations = false;
 
+  /// How many LocalEagerInstantiationScopes there are. Without one, nothing
+  /// makes the instantiations that are put in the queue of the local ones.
+  unsigned NumLocalEagerInstantiationScopes = 0;
 };
 
 DeductionFailureInfo
