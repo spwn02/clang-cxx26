@@ -15317,6 +15317,17 @@ public:
   ExprResult SubstConstraintExprWithoutSatisfaction(
       Expr *E, const MultiLevelTemplateArgumentList &TemplateArgs);
 
+  /// Instantiate those of the function parameter packs in \p Unexpanded, which
+  /// are what the pattern of a fold expanded constraint names, that the current
+  /// instantiation scope does not have. The constraints of a function template
+  /// are checked before its declaration is instantiated ([temp.deduct]p5), and
+  /// a parameter is instantiated where a constraint is found to name it: the
+  /// number of elements that a fold over a pack of them has is asked for
+  /// before anything in its pattern is transformed. Returns true on error.
+  bool InstantiateFunctionParameterPacksOfConstraint(
+      SourceLocation Loc, ArrayRef<UnexpandedParameterPack> Unexpanded,
+      const MultiLevelTemplateArgumentList &TemplateArgs);
+
   /// Substitute the given template arguments into a list of
   /// expressions, expanding pack expansions if required.
   ///

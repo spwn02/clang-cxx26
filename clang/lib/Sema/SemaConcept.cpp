@@ -869,6 +869,27 @@ ConstraintSatisfactionChecker::EvaluateFoldExpandedConstraintSize(
   SmallVector<UnexpandedParameterPack, 2> Unexpanded;
   S.collectUnexpandedParameterPacks(Pattern, Unexpanded);
   assert(!Unexpanded.empty() && "Pack expansion without parameter packs?");
+
+  if (llvm::any_of(Unexpanded, [](const UnexpandedParameterPack &Pack) {
+        return isa_and_present<ParmVarDecl>(Pack.first.dyn_cast<NamedDecl *>());
+      })) {
+    TemplateDeductionInfo Info(TemplateNameLoc);
+    Sema::InstantiatingTemplate Inst(
+        S, Pattern->getBeginLoc(),
+        Sema::InstantiatingTemplate::ConstraintSubstitution{},
+        // FIXME: improve const-correctness of InstantiatingTemplate
+        const_cast<NamedDecl *>(Template), Pattern->getSourceRange());
+    if (Inst.isInvalid())
+      return std::nullopt;
+    // The type of a parameter for which the substitution fails makes the
+    // constraint one that is not satisfied, as it does for an atomic one.
+    Sema::SFINAETrap Trap(S, Info);
+    if (S.InstantiateFunctionParameterPacksOfConstraint(Pattern->getExprLoc(),
+                                                        Unexpanded, MLTAL) ||
+        Trap.hasErrorOccurred())
+      return std::nullopt;
+  }
+
   bool Expand = true;
   bool RetainExpansion = false;
   UnsignedOrNone NumExpansions(std::nullopt);

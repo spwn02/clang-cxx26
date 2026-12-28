@@ -1555,6 +1555,12 @@ namespace {
     ExprResult ShareClosureTypeOfCopy(LambdaExpr *Old, ExprResult Result);
 
   public:
+    /// Instantiates a parameter that a constraint names, if the current
+    /// instantiation scope does not have it. Returns true on error.
+    bool instantiateFunctionParameterOfConstraint(ParmVarDecl *OldParm) {
+      return maybeInstantiateFunctionParameterToScope(OldParm);
+    }
+
     typedef TreeTransform<TemplateInstantiator> inherited;
 
     /// A call whose callee is a specialization of a function template whose
@@ -2939,6 +2945,20 @@ bool TemplateInstantiator::maybeInstantiateFunctionParameterToScope(
       return true;
   }
   return false;
+}
+
+bool Sema::InstantiateFunctionParameterPacksOfConstraint(
+    SourceLocation Loc, ArrayRef<UnexpandedParameterPack> Unexpanded,
+    const MultiLevelTemplateArgumentList &TemplateArgs) {
+  if (!CurrentInstantiationScope)
+    return false;
+  TemplateInstantiator Instantiator(*this, TemplateArgs, Loc,
+                                    DeclarationName());
+  return llvm::any_of(Unexpanded, [&](const UnexpandedParameterPack &Pack) {
+    auto *Parm =
+        dyn_cast_if_present<ParmVarDecl>(Pack.first.dyn_cast<NamedDecl *>());
+    return Parm && Instantiator.instantiateFunctionParameterOfConstraint(Parm);
+  });
 }
 
 bool TemplateInstantiator::transformsArgumentsBeforeCallee(const CallExpr *E) {
