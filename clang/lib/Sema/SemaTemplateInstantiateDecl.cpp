@@ -2683,6 +2683,18 @@ Decl *TemplateDeclInstantiator::VisitExpansionStmtDecl(ExpansionStmtDecl *D) {
   return Result;
 }
 
+/// Whether the class or enumeration that the substitution of \p D declares in
+/// \p Owner depends on the pattern as \p D does (see
+/// RecordDecl::dependsOnPattern): it is declared while the code is parsed, for
+/// an iteration of an expansion statement of code whose names have no type yet.
+/// The one that a copy of that code declares is for alternatives that have
+/// given the names their types.
+static bool instantiationDependsOnPattern(const Sema &SemaRef, const TagDecl *D,
+                                          const DeclContext *Owner) {
+  return D->dependsOnPattern() && !Owner->isDependentContext() &&
+         !SemaRef.CaseCodeDiags.HandlerCopies && !SemaRef.isCopyingCaseCode();
+}
+
 Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
   EnumDecl *PrevDecl = nullptr;
   if (EnumDecl *PatternPrev = getPreviousDeclForInstantiation(D)) {
@@ -2697,6 +2709,8 @@ Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
       EnumDecl::Create(SemaRef.Context, Owner, D->getBeginLoc(),
                        D->getLocation(), D->getIdentifier(), PrevDecl,
                        D->isScoped(), D->isScopedUsingClassTag(), D->isFixed());
+  if (instantiationDependsOnPattern(SemaRef, D, Owner))
+    Enum->setDependsOnPattern();
   if (D->isFixed()) {
     if (TypeSourceInfo *TI = D->getIntegerTypeSourceInfo()) {
       // If we have type source information for the underlying type, it means it
@@ -3213,6 +3227,8 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
     Record = CXXRecordDecl::Create(SemaRef.Context, D->getTagKind(), Owner,
                                    D->getBeginLoc(), D->getLocation(),
                                    D->getIdentifier(), PrevDecl);
+  if (!D->isLambda() && instantiationDependsOnPattern(SemaRef, D, Owner))
+    Record->setDependsOnPattern();
 
   Record->setImplicit(D->isImplicit());
 

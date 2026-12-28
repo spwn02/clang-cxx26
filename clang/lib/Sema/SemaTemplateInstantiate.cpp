@@ -2603,8 +2603,18 @@ public:
     }
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
-    if (!Found)
+    if (!Found) {
+      // A variable that a copy of the code declared (the code of the pattern
+      // of an expansion statement that a copy of the handler has is
+      // substituted for each iteration: the names in it are the copy's own).
+      // Its type is what the code that names it depends on, as the type of a
+      // name that the copy declares again is.
+      if (D->getDeclContext()->isFunctionOrMethod() && !isa<ParmVarDecl>(D) &&
+          !D->getType().isNull() && !D->getType()->isUndeducedType() &&
+          !D->getType()->isDependentType())
+        Types.push_back(SemaRef.Context.getCanonicalType(D->getType()));
       return true;
+    }
     Decl *MappedDecl = cast<Decl *>(*Found);
     if (MappedDecl == D)
       return true;
@@ -3248,17 +3258,46 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   if (auto *Tag = dyn_cast<TagDecl>(D);
       Tag && TagContext->isFunctionOrMethod() &&
       (!isa<CXXRecordDecl>(Tag) || !cast<CXXRecordDecl>(Tag)->isLambda())) {
-    bool OfNonTemplate = !TagContext->isDependentContext() && !InExpansionBody;
+    // (A class of the code of a pattern whose names have no type yet is
+    // declared by every copy, whatever it names: it is a dependent type until
+    // then, and no object of it can be made from the parsed one.)
+    bool OfNonTemplate = !TagContext->isDependentContext() &&
+                         !InExpansionBody && !Tag->dependsOnPattern();
     if (OfNonTemplate && (!copiesCaseCode() || !Tag->isCompleteDefinition()))
       return D;
-    if (OfNonTemplate ||
-        (declaresEntitiesOfCopies() && Tag->isCompleteDefinition())) {
+    // (The declaration of a class that is declared before it is defined is an
+    // entity of its own: the copies that name it name the same class, as the
+    // one that is defined is made from it.)
+    if (OfNonTemplate || declaresEntitiesOfCopies()) {
+      // A class that is declared before it is defined is the class that is
+      // defined: the declaration is of the entity that the definition makes
+      // for the types that the copy has, one entity for each.
+      const TagDecl *Defined = Tag->getDefinition();
       NamesThatTheCopyDeclaresAgain Names(SemaRef);
-      Names.TraverseDecl(Tag);
+      Names.TraverseDecl(const_cast<TagDecl *>(Defined ? Defined : Tag));
       if (OfNonTemplate && (!Names.DependsOnCandidate || !Names.Shareable))
         return D;
       if (Names.Shareable) {
-        EntityOfCopies Entity(SemaRef, Tag, Names.Types);
+        // The types of the bases and the members that the class has are what
+        // makes it another class for a copy when it names them through a name
+        // that the copy declared before (a type that the copy gave a name:
+        // the code that is substituted for an iteration is the code of one
+        // copy, and nothing is mapped for what that copy declared).
+        SmallVector<QualType, 8> Key(Names.Types.begin(), Names.Types.end());
+        Key.push_back(QualType());
+        auto AddType = [&](QualType T) {
+          Key.push_back(T.isNull() ? T : SemaRef.Context.getCanonicalType(T));
+        };
+        if (auto *Record = dyn_cast<CXXRecordDecl>(Defined ? Defined : Tag);
+            Record && Record->hasDefinition()) {
+          for (const CXXBaseSpecifier &Base : Record->bases())
+            AddType(Base.getType());
+          for (const FieldDecl *Field : Record->fields())
+            AddType(Field->getType());
+        } else if (auto *Enum = dyn_cast<EnumDecl>(Defined ? Defined : Tag)) {
+          AddType(Enum->getIntegerType());
+        }
+        EntityOfCopies Entity(SemaRef, Tag, Key);
         if (auto *Shared = Entity.find()) {
           getSema().CurrentInstantiationScope->ReInstantiatedLocal(D, Shared);
           return Shared;

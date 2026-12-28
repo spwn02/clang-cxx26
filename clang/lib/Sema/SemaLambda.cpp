@@ -1210,7 +1210,7 @@ void Sema::CompleteLambdaCallOperator(
 /// has the type that the alternative selected deduces, which is known when the
 /// code is expanded for that alternative. A lambda that copies the variable has
 /// a member of a type that cannot be laid out before then.
-static bool isInScopeOfUnexpandedPattern(Scope *S) {
+bool Sema::isInScopeOfUnexpandedPattern(Scope *S) {
   for (; S; S = S->getParent()) {
     for (Decl *D : S->decls())
       if (auto *Value = dyn_cast<ValueDecl>(D);

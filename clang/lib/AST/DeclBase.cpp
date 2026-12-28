@@ -1431,6 +1431,17 @@ bool DeclContext::isDependentContext() const {
   if (auto *ESD = dyn_cast<ExpansionStmtDecl>(this))
     return true;
 
+  // A local class or enumeration of the code that a pattern gives names that
+  // have no type yet is as the one of a template (see
+  // RecordDecl::dependsOnPattern).
+  if (const auto *Record = dyn_cast<RecordDecl>(this)) {
+    if (Record->dependsOnPattern())
+      return true;
+  } else if (const auto *Enum = dyn_cast<EnumDecl>(this)) {
+    if (Enum->dependsOnPattern())
+      return true;
+  }
+
   if (const auto *Record = dyn_cast<CXXRecordDecl>(this)) {
     if (Record->getDescribedClassTemplate())
       return true;

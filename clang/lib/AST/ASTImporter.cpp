@@ -3395,6 +3395,7 @@ ExpectedDecl ASTNodeImporter::VisitEnumDecl(EnumDecl *D) {
     return D2;
 
   D2->setQualifierInfo(ToQualifierLoc);
+  D2->setDependsOnPattern(D->dependsOnPattern());
   D2->setIntegerType(ToIntegerType);
   D2->setBraceRange(ToBraceRange);
   D2->setAccess(D->getAccess());
@@ -3614,6 +3615,9 @@ ExpectedDecl ASTNodeImporter::VisitRecordDecl(RecordDecl *D) {
   if (D->isAnonymousStructOrUnion())
     D2->setAnonymousStructOrUnion(true);
 
+  // The type of the class is made from this (see RecordDecl::dependsOnPattern).
+  D2->setDependsOnPattern(D->dependsOnPattern());
+
   if (D->isCompleteDefinition())
     if (Error Err = ImportDefinition(D, D2, IDK_Default))
       return std::move(Err);
@@ -3633,8 +3637,14 @@ ExpectedDecl ASTNodeImporter::VisitEnumConstantDecl(EnumConstantDecl *D) {
     return ToD;
 
   // Determine whether there are any other declarations with the same name and
-  // in the same context.
-  if (!LexicalDC->isFunctionOrMethod()) {
+  // in the same context. The enumerators of an enumeration that a function
+  // declares are not looked for: the function has an enumeration of another
+  // block that has an enumerator of the name, and a local enumeration is
+  // declared again for the copy of the code of a pattern that has it (the
+  // enumeration as it was parsed and the copy are in the same function).
+  const DeclContext *EnumParent = LexicalDC->getParent();
+  if (!LexicalDC->isFunctionOrMethod() &&
+      !(EnumParent && EnumParent->isFunctionOrMethod())) {
     SmallVector<NamedDecl *, 4> ConflictingDecls;
     unsigned IDNS = Decl::IDNS_Ordinary;
     auto FoundDecls = Importer.findDeclsInToCtx(DC, Name);

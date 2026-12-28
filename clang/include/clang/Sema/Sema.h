@@ -1049,6 +1049,14 @@ public:
   /// deduced) is not one: the code of the template is what it was written.
   bool isCopyingCaseCode() const;
 
+  /// Whether a pack that the pattern of a match arm or of a case condition
+  /// declares is in scope at \p S, or a variable of a type that is not known
+  /// yet, in a function that is not a template: the code at \p S is written
+  /// once and expanded for the alternatives, and what it declares depends on
+  /// the types that they give the names (a lambda, a local class or
+  /// enumeration: see RecordDecl::dependsOnPattern).
+  static bool isInScopeOfUnexpandedPattern(Scope *S);
+
   /// The type that the copy of the code of a case condition has in the place of
   /// \p T, which the code that was parsed deduced (the return type of a
   /// function, of a match, of a do expression): the closure type of a

@@ -1638,10 +1638,15 @@ protected:
     /// True if a valid hash is stored in ODRHash.
     LLVM_PREFERRED_TYPE(bool)
     uint64_t HasODRHash : 1;
+
+    /// True if this enumeration is a local one that depends on a name of a
+    /// pattern that has no type yet (see RecordDeclBitfields).
+    LLVM_PREFERRED_TYPE(bool)
+    uint64_t DependsOnPattern : 1;
   };
 
   /// Number of inherited and non-inherited bits in EnumDeclBitfields.
-  enum { NumEnumDeclBits = NumTagDeclBits + 20 };
+  enum { NumEnumDeclBits = NumTagDeclBits + 21 };
 
   /// Stores the bits used by RecordDecl.
   /// If modified NumRecordDeclBits and the accessor
@@ -1720,10 +1725,20 @@ protected:
     /// True if a valid hash is stored in ODRHash. This should shave off some
     /// extra storage and prevent CXXRecordDecl to store unused bits.
     uint64_t ODRHash : NumOdrHashBits;
+
+    /// True if this is a local class of a function that is not a template, in
+    /// the code that a pattern gives names: a name of the pattern that is
+    /// declared with a placeholder (`auto v`) has the type that the
+    /// alternative selected deduces, which is known when the code is expanded
+    /// for that alternative, and the class is as one of a template until then
+    /// (it is a dependent context, and its type a dependent type). The copy
+    /// that the expansion makes does not have the bit.
+    LLVM_PREFERRED_TYPE(bool)
+    uint64_t DependsOnPattern : 1;
   };
 
   /// Number of inherited and non-inherited bits in RecordDeclBitfields.
-  enum { NumRecordDeclBits = NumTagDeclBits + 40 };
+  enum { NumRecordDeclBits = NumTagDeclBits + 41 };
 
   /// Stores the bits used by OMPDeclareReductionDecl.
   /// If modified NumOMPDeclareReductionDeclBits and the accessor

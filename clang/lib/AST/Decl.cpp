@@ -5297,6 +5297,12 @@ void TagDecl::printName(raw_ostream &OS, const PrintingPolicy &Policy) const {
   Name.print(OS, Policy);
 }
 
+bool TagDecl::dependsOnPattern() const {
+  if (const auto *Record = dyn_cast<RecordDecl>(this))
+    return Record->dependsOnPattern();
+  return cast<EnumDecl>(this)->dependsOnPattern();
+}
+
 void TagDecl::setTemplateParameterListsInfo(
     ASTContext &Context, ArrayRef<TemplateParameterList *> TPLists) {
   assert(!TPLists.empty());
@@ -5324,6 +5330,7 @@ EnumDecl::EnumDecl(ASTContext &C, DeclContext *DC, SourceLocation StartLoc,
   setScopedUsingClassTag(ScopedUsingClassTag);
   setFixed(Fixed);
   setHasODRHash(false);
+  setDependsOnPattern(false);
   ODRHash = 0;
 }
 
@@ -5484,6 +5491,7 @@ RecordDecl::RecordDecl(Kind DK, TagKind TK, const ASTContext &C,
   setParamDestroyedInCallee(false);
   setArgPassingRestrictions(RecordArgPassingKind::CanPassInRegs);
   setIsRandomized(false);
+  setDependsOnPattern(false);
   setODRHash(0);
 }
 

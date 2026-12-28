@@ -3987,6 +3987,10 @@ public:
   /// parameters.
   bool isDependentType() const { return isDependentContext(); }
 
+  /// Whether this is a local class or enumeration of the code of a pattern
+  /// whose names have no type yet (see RecordDecl::dependsOnPattern).
+  bool dependsOnPattern() const;
+
   /// Whether this declaration was a definition in some module but was forced
   /// to be a declaration.
   ///
@@ -4212,6 +4216,12 @@ public:
   /// True if this is an Objective-C, C++11, or
   /// Microsoft-style enumeration with a fixed underlying type.
   void setFixed(bool Fixed = true) { EnumDeclBits.IsFixed = Fixed; }
+
+  /// Whether this is a local enumeration of a function that is not a template
+  /// that depends on a name of a pattern that has no type yet (see
+  /// RecordDecl::dependsOnPattern).
+  bool dependsOnPattern() const { return EnumDeclBits.DependsOnPattern; }
+  void setDependsOnPattern(bool V = true) { EnumDeclBits.DependsOnPattern = V; }
 
   SourceRange getEnumKeyRange() const { return EnumKeyRange; }
 
@@ -4608,6 +4618,16 @@ public:
   }
 
   bool isRandomized() const { return RecordDeclBits.IsRandomized; }
+
+  /// Whether this is a local class of a function that is not a template, in
+  /// the code of a pattern that gives names a type that is not known yet: the
+  /// class is a dependent context until the code is expanded for the
+  /// alternative that gives the names their types, as the local class of a
+  /// function template is until the function is instantiated.
+  bool dependsOnPattern() const { return RecordDeclBits.DependsOnPattern; }
+  void setDependsOnPattern(bool V = true) {
+    RecordDeclBits.DependsOnPattern = V;
+  }
 
   void setIsRandomized(bool V) { RecordDeclBits.IsRandomized = V; }
 

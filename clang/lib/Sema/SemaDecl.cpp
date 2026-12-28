@@ -19169,12 +19169,33 @@ CreateNewDecl:
   // PrevDecl.
   TagDecl *New;
 
+  // A local class or enumeration of the code of a pattern whose names have no
+  // type yet (the name that an alternative of an or-pattern declares with a
+  // placeholder is given a type when the code is expanded for the alternative)
+  // is as the one of a template until then: its members and its objects
+  // depend on those types, and nothing of it can be checked, laid out or
+  // evaluated before. That is so before the type of the class is made (the
+  // dependence of a type is the one of its declaration when it is made).
+  bool DependsOnPattern = false;
+  if (getLangOpts().CPlusPlus) {
+    // What an expansion statement of the code declares is declared in the
+    // statement, which is a dependent context of its own.
+    const DeclContext *Function = SearchDC;
+    while (isa<ExpansionStmtDecl>(Function))
+      Function = Function->getParent();
+    DependsOnPattern = Function->isFunctionOrMethod() &&
+                       !Function->isDependentContext() &&
+                       isInScopeOfUnexpandedPattern(S);
+  }
+
   if (Kind == TagTypeKind::Enum) {
     // FIXME: Tag decls should be chained to any simultaneous vardecls, e.g.:
     // enum X { A, B, C } D;    D should chain to X.
     New = EnumDecl::Create(Context, SearchDC, KWLoc, Loc, Name,
                            cast_or_null<EnumDecl>(PrevDecl), ScopedEnum,
                            ScopedEnumUsesClassTag, IsFixed);
+    if (DependsOnPattern)
+      cast<EnumDecl>(New)->setDependsOnPattern();
 
     EnumDecl *ED = cast<EnumDecl>(New);
     ED->setEnumKeyRange(SourceRange(
@@ -19231,6 +19252,8 @@ CreateNewDecl:
     } else
       New = RecordDecl::Create(Context, Kind, SearchDC, KWLoc, Loc, Name,
                                cast_or_null<RecordDecl>(PrevDecl));
+    if (DependsOnPattern)
+      cast<RecordDecl>(New)->setDependsOnPattern();
   }
 
   // Only C23 and later allow defining new types in 'offsetof()'.
