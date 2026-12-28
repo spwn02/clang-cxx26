@@ -387,6 +387,29 @@ class CollectUnexpandedParameterPacksVisitor
       return DynamicRecursiveASTVisitor::TraverseDoExpr(E);
     }
 
+    /// The guard of an arm of a match is a part of the match whose
+    /// init-statement is a statement, which carries no bit, and a pack that it
+    /// names is expanded by an expansion that holds the match (see
+    /// Sema::MatchArmPacks): the code of the arms is searched in full once the
+    /// match has the bit, as the body of a do-expression is. A pack that the
+    /// bit does not tell (an attribute of a declaration in a guard names it) is
+    /// told to the lambda that holds the match, which is searched in full.
+    bool TraverseMatchSelectExpr(MatchSelectExpr *E) override {
+      if (!E->containsUnexpandedParameterPack() && !InLambdaOrBlock)
+        return true;
+
+      SaveAndRestore _(InLambdaOrBlock, true);
+      return DynamicRecursiveASTVisitor::TraverseMatchSelectExpr(E);
+    }
+
+    bool TraverseMatchTestExpr(MatchTestExpr *E) override {
+      if (!E->containsUnexpandedParameterPack() && !InLambdaOrBlock)
+        return true;
+
+      SaveAndRestore _(InLambdaOrBlock, true);
+      return DynamicRecursiveASTVisitor::TraverseMatchTestExpr(E);
+    }
+
     bool TraverseLambdaExpr(LambdaExpr *Lambda) override {
       // The ContainsUnexpandedParameterPack bit on a lambda is always correct,
       // even if it's contained within another lambda.
@@ -540,6 +563,19 @@ Sema::DiagnoseUnexpandedParameterPacks(SourceLocation Loc,
                                  ArrayRef<UnexpandedParameterPack> Unexpanded) {
   if (Unexpanded.empty())
     return false;
+
+  // The guard and the handler of an arm of a match expression belong to the
+  // full-expression of the match: a pack that they name is expanded, or
+  // diagnosed, where that one ends (see Sema::MatchArmPacks).
+  if (isInMatchArmPackScope()) {
+    MatchArmPackEntry &Arm = MatchArmPacks.back();
+    if (Arm.Packs.empty()) {
+      Arm.Loc = Loc;
+      Arm.Context = UPPC;
+      Arm.Packs.assign(Unexpanded.begin(), Unexpanded.end());
+    }
+    return false;
+  }
 
   // If we are within a lambda expression and referencing a pack that is not
   // declared within the lambda itself, that lambda contains an unexpanded

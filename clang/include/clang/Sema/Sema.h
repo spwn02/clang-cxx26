@@ -18043,6 +18043,88 @@ public:
   ExprResult BuildCXXExpansionInitList(SourceLocation LBraceLoc,
                                        MultiExprArg SubExprs,
                                        SourceLocation RBraceLoc);
+
+  /// \name Packs named in the arms of a match expression
+  /// @{
+
+  /// Where each of the guards and handlers of the arms of match expressions
+  /// that are being parsed began, innermost last: the number of function scopes
+  /// (FunctionScopes.size()) and of open do-expressions (DoExprStack.size()).
+  ///
+  /// A guard or the expression of a handler is a full-expression by itself, and
+  /// a pack that it names and that the pattern of its arm does not declare is
+  /// not expanded by anything inside the arm: an expansion that holds the match
+  /// expands it (`(... || (match (v) { case 1 if (Ns > 1) => true; ... }))`),
+  /// as it expands what a lambda body names. The check for an unexpanded pack
+  /// (DiagnoseUnexpandedParameterPacks) is not made for what the arm itself
+  /// holds, a variable that its guard declares included: it is made where the
+  /// full-expression of the match ends, which finds what the arm names (the arm
+  /// is a part of the match, and the match of what it is in) and tells the pack
+  /// that nothing expands there. The packs that the pattern of the arm declares
+  /// are told by the parser, as no expansion outside the arm expands them.
+  /// A lambda or a do-expression in the arm has the checks of its own, which
+  /// carry the pack out of it (to the arm, which carries it out of the match),
+  /// so the counts tell that the code is still the arm's own.
+  struct MatchArmPackEntry {
+    unsigned FunctionScopeDepth;
+    unsigned DoExprDepth;
+
+    /// The first check that was not made, if there is one.
+    SourceLocation Loc;
+    UnexpandedParameterPackContext Context = UPPC_Expression;
+    llvm::SmallVector<UnexpandedParameterPack, 1> Packs;
+  };
+  llvm::SmallVector<MatchArmPackEntry, 1> MatchArmPacks;
+
+  /// Whether the code that is being checked is the guard, or the handler, of an
+  /// arm of a match expression, and not the code of a lambda or of a
+  /// do-expression in it (see MatchArmPacks).
+  bool isInMatchArmPackScope() const {
+    return !MatchArmPacks.empty() &&
+           MatchArmPacks.back().FunctionScopeDepth == FunctionScopes.size() &&
+           MatchArmPacks.back().DoExprDepth == DoExprStack.size();
+  }
+
+  /// Marks the code that is parsed while it lives as the guard, or the handler,
+  /// of an arm of a match expression (see MatchArmPacks).
+  class MatchArmPackScope {
+    Sema &S;
+    bool Active;
+
+  public:
+    MatchArmPackScope(Sema &S, bool Active) : S(S), Active(Active) {
+      if (Active)
+        S.MatchArmPacks.push_back(
+            {static_cast<unsigned>(S.FunctionScopes.size()),
+             static_cast<unsigned>(S.DoExprStack.size()),
+             SourceLocation(),
+             UPPC_Expression,
+             {}});
+    }
+    ~MatchArmPackScope() {
+      if (Active)
+        S.MatchArmPacks.pop_back();
+    }
+
+    /// Ends the scope with the dependence of the guard, or the handler, that
+    /// was parsed in it, which is what the match has from it. A pack that is
+    /// named where the dependence does not show it (`alignas(Ns) int z = 1;`)
+    /// would not be found from the match, so the check that was left to its
+    /// full-expression is made here. Returns true if it diagnosed a pack.
+    bool finish(ExprDependence D) {
+      if (!Active)
+        return false;
+      Active = false;
+      MatchArmPackEntry Entry = S.MatchArmPacks.pop_back_val();
+      if (Entry.Packs.empty() || (D & ExprDependence::UnexpandedPack))
+        return false;
+      return S.DiagnoseUnexpandedParameterPacks(Entry.Loc, Entry.Context,
+                                                Entry.Packs);
+    }
+    MatchArmPackScope(const MatchArmPackScope &) = delete;
+    MatchArmPackScope &operator=(const MatchArmPackScope &) = delete;
+  };
+  /// @}
 };
 
 DeductionFailureInfo

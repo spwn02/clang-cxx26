@@ -130,6 +130,7 @@ class ObjCMessageExpr;
 class OpenACCAsteriskSizeExpr;
 class MatchTestExpr;
 class MatchSelectExpr;
+struct MatchGuard;
 
 // The following functions are called from constructors of `Expr`, so they
 // should not access anything beyond basic
@@ -252,6 +253,7 @@ ExprDependence computeDependence(OpenACCAsteriskSizeExpr *E);
 
 ExprDependence computeDependence(MatchTestExpr *E);
 ExprDependence computeDependence(MatchSelectExpr *E);
+ExprDependence computeDependence(const MatchGuard &Guard);
 
 } // namespace clang
 #endif

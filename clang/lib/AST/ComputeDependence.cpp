@@ -1250,12 +1250,13 @@ static ExprDependence getMatchStmtDependence(const Stmt *S) {
           D |= Message->getDependence();
       }
       if (const auto *Alias = dyn_cast<TypedefNameDecl>(Declaration))
-        D |= toExprDependenceForImpliedType(
+        D |= toExprDependenceAsWritten(
             Alias->getUnderlyingType()->getDependence());
       const auto *Value = dyn_cast<ValueDecl>(Declaration);
       if (!Value)
         continue;
-      D |= toExprDependenceForImpliedType(Value->getType()->getDependence());
+      // The type is written here, with the packs that it names ('Ts z = 1;').
+      D |= toExprDependenceAsWritten(Value->getType()->getDependence());
       if (const auto *Variable = dyn_cast<VarDecl>(Value))
         if (const Expr *Init = Variable->getInit())
           D |= Init->getDependence();
@@ -1266,10 +1267,10 @@ static ExprDependence getMatchStmtDependence(const Stmt *S) {
   return D;
 }
 
-static ExprDependence getMatchGuardDependence(const MatchGuard &Guard) {
+ExprDependence clang::computeDependence(const MatchGuard &Guard) {
   ExprDependence D = getMatchStmtDependence(Guard.Init);
   if (const VarDecl *Variable = Guard.ConditionVariable) {
-    D |= toExprDependenceForImpliedType(Variable->getType()->getDependence());
+    D |= toExprDependenceAsWritten(Variable->getType()->getDependence());
     if (const Expr *Init = Variable->getInit())
       D |= Init->getDependence();
   }
@@ -1375,7 +1376,7 @@ ExprDependence clang::computeDependence(MatchTestExpr *E) {
   ExprDependence D = turnTypeToValueDependence(
       E->getSubject()->getDependence() | getMatchSubjectProductDependence(E) |
       getMatchPatternDependence(E->getPattern(), E->getPatternInstantiation()) |
-      getMatchGuardDependence(E->getGuard()));
+      computeDependence(E->getGuard()));
   // A test that the transformation which expands it still has to make (the
   // alternatives of an or-pattern that declares variables, or a pack, are
   // chosen by it) has no value to evaluate before then, as the match that is
@@ -1402,7 +1403,7 @@ ExprDependence clang::computeDependence(MatchSelectExpr *E) {
   for (const MatchCaseInstantiation &Case : E->getCaseInstantiations()) {
     D |= turnTypeToValueDependence(
         getMatchPatternDependence(Case.Pattern, Case.PatternInstantiation));
-    D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
+    D |= turnTypeToValueDependence(computeDependence(Case.Guard));
     D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
     if (matchPatternAwaitsAlternativeChoice(Case.Pattern,
                                             Case.PatternInstantiation))
@@ -1415,7 +1416,7 @@ ExprDependence clang::computeDependence(MatchSelectExpr *E) {
     for (const MatchCase &Case : E->getCases()) {
       D |= turnTypeToValueDependence(
           getMatchPatternDependence(Case.Pattern, Case.PatternInstantiation));
-      D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
+      D |= turnTypeToValueDependence(computeDependence(Case.Guard));
       D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
     }
     // Its arms are not made yet: nothing selects one, and the expression has no

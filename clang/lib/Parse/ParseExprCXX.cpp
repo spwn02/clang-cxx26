@@ -5039,6 +5039,63 @@ bool Parser::isPrefixMatchSelection(bool StatementContext,
   return false;
 }
 
+static bool DiagnoseUnexpandedPatternPacks(
+    Sema &Actions, MatchPattern *Pattern,
+    SmallVectorImpl<UnexpandedParameterPack> &Unexpanded);
+
+/// Diagnose the references that the guard of an arm (its init-statement, its
+/// condition variable and its condition) has to the packs \p Pattern declares
+/// and does not expand. A guard that is a part of a match expression is not
+/// checked where it ends for the packs of an enclosing template (see
+/// Sema::MatchArmPacks), and no expansion outside the arm expands the
+/// packs of the pattern.
+static bool
+DiagnoseUnexpandedPatternPacksInGuard(Sema &Actions, MatchPattern *Pattern,
+                                      const StmtResult &Init,
+                                      const Sema::ConditionResult &Guard) {
+  SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+  auto CollectExpr = [&](Expr *E) {
+    if (E && E->containsUnexpandedParameterPack())
+      Actions.collectUnexpandedParameterPacks(E, Unexpanded);
+  };
+  auto CollectType = [&](TypeSourceInfo *TSI) {
+    if (TSI && TSI->getType()->containsUnexpandedParameterPack())
+      Actions.collectUnexpandedParameterPacks(TSI->getTypeLoc(), Unexpanded);
+  };
+  auto CollectDecl = [&](Decl *D) {
+    if (auto *VD = dyn_cast<VarDecl>(D)) {
+      CollectType(VD->getTypeSourceInfo());
+      CollectExpr(VD->getInit());
+    } else if (auto *Alias = dyn_cast<TypedefNameDecl>(D)) {
+      CollectType(Alias->getTypeSourceInfo());
+    }
+  };
+  if (Stmt *S = Init.get()) {
+    if (auto *DS = dyn_cast<DeclStmt>(S))
+      llvm::for_each(DS->decls(), CollectDecl);
+    else
+      CollectExpr(dyn_cast<Expr>(S));
+  }
+  auto [Variable, Condition] = Guard.get();
+  if (Variable)
+    CollectDecl(Variable);
+  CollectExpr(Condition);
+  return DiagnoseUnexpandedPatternPacks(Actions, Pattern, Unexpanded);
+}
+
+/// End \p ArmScope, which \p Guard and \p Init were parsed in.
+static Sema::ConditionResult FinishMatchGuard(Sema::MatchArmPackScope &ArmScope,
+                                              Sema::ConditionResult Guard,
+                                              const StmtResult &Init) {
+  if (Guard.isInvalid() || Init.isInvalid())
+    return Guard;
+  auto [Variable, Condition] = Guard.get();
+  if (ArmScope.finish(
+          computeDependence(MatchGuard{Init.get(), Variable, Condition})))
+    return Sema::ConditionError();
+  return Guard;
+}
+
 ExprResult Parser::ParseMatchTestExpression() {
   SourceLocation MatchLoc = ConsumeToken();
   ParseScope MatchTestScope(this, Scope::DeclScope);
@@ -5122,7 +5179,17 @@ ExprResult Parser::ParseMatchTestExpression() {
     return ExprError();
   SourceLocation IfLoc;
   StmtResult GuardInit;
-  Sema::ConditionResult Guard = ParseMatchGuard(IfLoc, GuardInit);
+  Sema::ConditionResult Guard = [&] {
+    // A match test is an expression: its guard is part of the full-expression
+    // that holds it.
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/true);
+    return FinishMatchGuard(ArmScope, ParseMatchGuard(IfLoc, GuardInit),
+                            GuardInit);
+  }();
+  if (!Guard.isInvalid() && Pattern.isUsable() &&
+      DiagnoseUnexpandedPatternPacksInGuard(Actions, Pattern.get(), GuardInit,
+                                            Guard))
+    Guard = Sema::ConditionError();
   if (Guard.isInvalid()) {
     SkipUntil(tok::r_paren, StopBeforeMatch);
     return ExprError();
@@ -5258,11 +5325,12 @@ bool Parser::ParseMatchBody(Expr *Subject, TypeLoc OrigResultType,
   return InvalidBody;
 }
 
-/// Diagnose the references that \p Handler has to the packs \p Pattern declares
-/// and does not expand.
-static bool DiagnoseUnexpandedPatternPacks(Sema &Actions, MatchPattern *Pattern,
-                                           Expr *Handler) {
-  if (!Handler->containsUnexpandedParameterPack())
+/// Diagnose the packs that \p Pattern declares of those in \p Unexpanded, which
+/// are what the guard or the handler of its arm names and does not expand.
+static bool DiagnoseUnexpandedPatternPacks(
+    Sema &Actions, MatchPattern *Pattern,
+    SmallVectorImpl<UnexpandedParameterPack> &Unexpanded) {
+  if (Unexpanded.empty())
     return false;
   llvm::SmallPtrSet<const NamedDecl *, 4> Packs;
   auto Collect = [&](MatchPattern *P, auto &Collect) -> void {
@@ -5280,16 +5348,14 @@ static bool DiagnoseUnexpandedPatternPacks(Sema &Actions, MatchPattern *Pattern,
       Collect(Child, Collect);
   };
   Collect(Pattern, Collect);
-  if (Packs.empty())
-    return false;
-  SmallVector<UnexpandedParameterPack, 2> Unexpanded;
-  Actions.collectUnexpandedParameterPacks(Handler, Unexpanded);
   llvm::erase_if(Unexpanded, [&](const UnexpandedParameterPack &Pack) {
     NamedDecl *ND = Pack.first.dyn_cast<NamedDecl *>();
     return !ND || !Packs.contains(ND);
   });
+  if (Unexpanded.empty())
+    return false;
   return Actions.DiagnoseUnexpandedParameterPacks(
-      Handler->getBeginLoc(), Sema::UPPC_Expression, Unexpanded);
+      Unexpanded.front().second, Sema::UPPC_Expression, Unexpanded);
 }
 
 bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
@@ -5342,7 +5408,17 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
       *this, !Actions.CurContext->isDependentContext(), /*IsMatchArm=*/true);
   SourceLocation IfLoc;
   StmtResult GuardInit;
-  Sema::ConditionResult Guard = ParseMatchGuard(IfLoc, GuardInit);
+  Sema::ConditionResult Guard = [&] {
+    // The guard of an arm of a match expression is part of the full-expression
+    // that holds the match; that of a statement is a full-expression.
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/!IsStatement);
+    return FinishMatchGuard(ArmScope, ParseMatchGuard(IfLoc, GuardInit),
+                            GuardInit);
+  }();
+  if (!IsStatement && !Guard.isInvalid() && Pattern.isUsable() &&
+      DiagnoseUnexpandedPatternPacksInGuard(Actions, Pattern.get(), GuardInit,
+                                            Guard))
+    Guard = Sema::ConditionError();
   if (Pattern.isUsable() && IfLoc.isValid())
     Actions.CheckGuardedMatchPattern(Pattern.get());
   if (Guard.isInvalid()) {
@@ -5364,9 +5440,12 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
   // diagnose.
   if (Pattern.isUsable() && Handler.isUsable() && !IsStatement)
     if (auto *HandlerExpr = dyn_cast<Expr>(Handler.get());
-        HandlerExpr &&
-        DiagnoseUnexpandedPatternPacks(Actions, Pattern.get(), HandlerExpr))
-      Handler = StmtError();
+        HandlerExpr && HandlerExpr->containsUnexpandedParameterPack()) {
+      SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+      Actions.collectUnexpandedParameterPacks(HandlerExpr, Unexpanded);
+      if (DiagnoseUnexpandedPatternPacks(Actions, Pattern.get(), Unexpanded))
+        Handler = StmtError();
+    }
   bool InvalidConstantPattern =
       Pattern.isUsable() &&
       Actions.CheckConstantExpressionPatterns(Pattern.get());
@@ -5402,6 +5481,14 @@ Sema::ConditionResult Parser::ParseMatchGuard(SourceLocation &IfLoc,
   return {};
 }
 
+/// End \p ArmScope, which the expression that is \p Handler was parsed in.
+/// Returns true if a pack was diagnosed.
+static bool FinishMatchHandler(Sema::MatchArmPackScope &ArmScope,
+                               const Stmt *Handler) {
+  const auto *E = dyn_cast<Expr>(Handler);
+  return ArmScope.finish(E ? E->getDependence() : ExprDependence::None);
+}
+
 StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
                                      bool IsStatement,
                                      SourceLocation &NotReturnLoc,
@@ -5417,12 +5504,15 @@ StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
   const char *SemiError = nullptr;
   StmtResult Result;
   if (NotReturnLoc.isValid()) {
+    // The handler is part of the full-expression that holds the match (see
+    // Sema::MatchArmPacks).
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/true);
     ExprResult Expression = ParseExpression();
     if (DeferSemanticChecking)
       Result = Expression.isInvalid() ? StmtError() : Expression.get();
     else
       Result = Actions.ActOnExprStmt(Expression, /*DiscardedValue=*/true);
-    if (Result.isInvalid() ||
+    if (Result.isInvalid() || FinishMatchHandler(ArmScope, Result.get()) ||
         ExpectAndConsumeSemi(diag::err_expected_semi_after_expr))
       return StmtError();
     return Result;
@@ -5430,6 +5520,7 @@ StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
 
   switch (Tok.getKind()) {
   default: {
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/true);
     ExprResult Expression =
         Tok.is(tok::l_brace) ? ParseBraceInitializer() : ParseExpression();
     if (DeferSemanticChecking)
@@ -5437,7 +5528,7 @@ StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
     else
       Result = Actions.ActOnMatchExprHandler(OrigResultType, RetTy,
                                              Expression);
-    if (Result.isInvalid() ||
+    if (Result.isInvalid() || FinishMatchHandler(ArmScope, Result.get()) ||
         ExpectAndConsumeSemi(diag::err_expected_semi_after_expr)) {
       return StmtError();
     }
