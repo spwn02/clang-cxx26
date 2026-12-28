@@ -64,6 +64,15 @@ namespace {
     /// type depends on a template parameter is (CXXUnresolvedConstructExpr).
     void VisitWrittenConstruction(const CXXConstructExpr *S, QualType Type);
 
+    /// Profile the access to a member as it is written (Textual): the object,
+    /// the name of the member, the arrow, and the qualifier. The member that
+    /// is found is what the name and the qualifier name in the class of the
+    /// object, where the class is one that the predicate declares (and the
+    /// access of an object that depends on a template parameter is not looked
+    /// up yet): 'd.v' and 'd.B::v' are two accesses.
+    void VisitWrittenMemberAccess(const Expr *Base, DeclarationName Name,
+                                  bool IsArrow, NestedNameSpecifier Qualifier);
+
     void VisitStmtNoChildren(const Stmt *S) {
       Stmt::StmtClass SC = S->getStmtClass();
       if (Textual && SC == Stmt::CXXMemberCallExprClass)
@@ -134,18 +143,50 @@ namespace {
   /// written, and the parameters that the expression names are of the
   /// declaration they are in), or a type that the predicate declares (a local
   /// class or enumeration: each declaration declares one of its own).
+  bool argumentIsTypeOfPredicateCode(const TemplateArgument &Arg);
+
   bool typeHasStructureOfItsOwn(QualType T) {
     if (T->hasUnnamedOrLocalType())
       return true;
-    if (!T->isInstantiationDependentType())
-      return false;
     struct Finder : RecursiveASTVisitor<Finder> {
       bool Found = false;
       bool VisitDecltypeType(DecltypeType *) { return Found = true, false; }
       bool VisitTypeOfExprType(TypeOfExprType *) { return Found = true, false; }
+      // A specialization of a class template on a type that the predicate
+      // declares ('V<L>') is a type with linkage (it is named, in a namespace),
+      // and it is a specialization of the class that each declaration of the
+      // predicate makes of its own: the type that has no linkage is its
+      // argument.
+      bool VisitRecordType(RecordType *RT) {
+        if (const auto *Spec =
+                dyn_cast<ClassTemplateSpecializationDecl>(RT->getDecl()))
+          if (llvm::any_of(Spec->getTemplateArgs().asArray(),
+                           argumentIsTypeOfPredicateCode))
+            Found = true;
+        return !Found;
+      }
     } F;
     F.TraverseType(T);
     return F.Found;
+  }
+
+  /// Whether the template argument \p Arg is, or holds, a type that the code of
+  /// the predicate declares (typeHasStructureOfItsOwn), or the closure type of
+  /// a lambda-expression of it.
+  bool argumentIsTypeOfPredicateCode(const TemplateArgument &Arg) {
+    switch (Arg.getKind()) {
+    case TemplateArgument::Type: {
+      QualType T = Arg.getAsType();
+      const CXXRecordDecl *Class = T->getAsCXXRecordDecl();
+      return typeHasStructureOfItsOwn(T) || (Class && Class->isLambda());
+    }
+    case TemplateArgument::Integral:
+      return typeHasStructureOfItsOwn(Arg.getIntegralType());
+    case TemplateArgument::Pack:
+      return llvm::any_of(Arg.pack_elements(), argumentIsTypeOfPredicateCode);
+    default:
+      return false;
+    }
   }
 
   /// Whether \p D is the closure type of a lambda or one of its members.
@@ -154,6 +195,24 @@ namespace {
     if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
       Class = Method->getParent();
     return Class && Class->isLambda();
+  }
+
+  /// Whether \p S is, or holds, an expression of a type that the code of the
+  /// predicate declares (typeHasStructureOfItsOwn): what it names is not looked
+  /// up where the function is a template and the specifier is parsed with it,
+  /// and what is not looked up is not part of the profile that is the same for
+  /// the declarations that are parsed before the function is made.
+  bool mentionsTypeOfPredicateCode(const Stmt *S) {
+    struct Finder : RecursiveASTVisitor<Finder> {
+      bool Found = false;
+      bool VisitExpr(Expr *E) {
+        if (typeHasStructureOfItsOwn(E->getType()))
+          Found = true;
+        return !Found;
+      }
+    } F;
+    F.TraverseStmt(const_cast<Stmt *>(S));
+    return F.Found;
   }
 
   /// Whether \p D is declared in the code of a lambda or of a do-expression
@@ -351,6 +410,38 @@ namespace {
             ID.AddPointer(Method->getDeclName().getAsOpaquePtr());
           return;
         }
+        // A specialization of a function template, or a member of a
+        // specialization of a class template, whose arguments are types that
+        // the statement declares ('use(L{})' of a local class L, 'v.size()' of
+        // a 'V<L>'): each declaration of the predicate declares a class of its
+        // own, and the specialization it makes is another one of the same
+        // template, which is the same specialization where the arguments are
+        // (the types that are declared in the same order) the same: it is named
+        // by the template and the arguments, not by the address of the
+        // specialization that one of the declarations happens to make first.
+        if (const auto *Fn = dyn_cast<FunctionDecl>(D)) {
+          const Decl *Pattern = nullptr;
+          SmallVector<TemplateArgument, 4> Args;
+          if (const TemplateArgumentList *FnArgs =
+                  Fn->getTemplateSpecializationArgs()) {
+            Pattern = Fn->getPrimaryTemplate();
+            llvm::append_range(Args, FnArgs->asArray());
+          }
+          if (const auto *Parent = dyn_cast<ClassTemplateSpecializationDecl>(
+                  Fn->getDeclContext());
+              Parent && !isa<ClassTemplatePartialSpecializationDecl>(Parent)) {
+            if (!Pattern)
+              Pattern = Fn->getInstantiatedFromMemberFunction();
+            llvm::append_range(Args, Parent->getTemplateArgs().asArray());
+          }
+          if (Pattern && llvm::any_of(Args, argumentIsTypeOfPredicateCode)) {
+            ID.AddPointer(Pattern->getCanonicalDecl());
+            ID.AddInteger(Args.size());
+            for (const TemplateArgument &Arg : Args)
+              VisitTemplateArgument(Arg);
+            return;
+          }
+        }
       }
 
       if (Canonical && D) {
@@ -462,6 +553,22 @@ namespace {
     }
 
     void VisitName(DeclarationName Name, bool /*TreatAsDecl*/) override {
+      // The name of a constructor, a destructor or a conversion function is the
+      // type that it is of, and the pointer of that is not what the same text
+      // names where it is a type that the statement declares (each declaration
+      // of the predicate declares one): the type is named as a type is.
+      if (Structural) {
+        switch (Name.getNameKind()) {
+        case DeclarationName::CXXConstructorName:
+        case DeclarationName::CXXDestructorName:
+        case DeclarationName::CXXConversionFunctionName:
+          ID.AddInteger(llvm::to_underlying(Name.getNameKind()));
+          VisitType(Name.getCXXNameType());
+          return;
+        default:
+          break;
+        }
+      }
       ID.AddPointer(Name.getAsOpaquePtr());
     }
 
@@ -2088,6 +2195,8 @@ void StmtProfiler::VisitParenListExpr(const ParenListExpr *S) {
 void StmtProfiler::VisitUnaryOperator(const UnaryOperator *S) {
   VisitExpr(S);
   ID.AddInteger(S->getOpcode());
+  if (Textual)
+    ID.AddBoolean(false); // Not a call of a function (see the operator call).
 }
 
 void StmtProfiler::VisitOffsetOfExpr(const OffsetOfExpr *S) {
@@ -2128,6 +2237,8 @@ StmtProfiler::VisitUnaryExprOrTypeTraitExpr(const UnaryExprOrTypeTraitExpr *S) {
 
 void StmtProfiler::VisitArraySubscriptExpr(const ArraySubscriptExpr *S) {
   VisitExpr(S);
+  if (Textual)
+    ID.AddBoolean(false); // Not a call of a function (see the operator call).
 }
 
 void StmtProfiler::VisitMatrixSingleSubscriptExpr(
@@ -2158,7 +2269,6 @@ void StmtProfiler::VisitCallExpr(const CallExpr *S) {
 }
 
 void StmtProfiler::VisitMemberExpr(const MemberExpr *S) {
-  VisitExpr(S);
   // A member of a class that the predicate declares is named by what the
   // member is called: where the class is dependent the member is the first one
   // of that name (the overload is chosen when the call is built), where it is
@@ -2166,13 +2276,19 @@ void StmtProfiler::VisitMemberExpr(const MemberExpr *S) {
   if (const ValueDecl *Member = S->getMemberDecl();
       Textual && isa<CXXMethodDecl, FieldDecl>(Member) &&
       !isLambdaClassOrMember(Member) && isDeclaredByPredicateCode(Member)) {
-    VisitName(Member->getDeclName());
-    ID.AddBoolean(S->isArrow());
+    VisitWrittenMemberAccess(S->getBase(), Member->getDeclName(),
+                             S->isArrow(), S->getQualifier());
     return;
   }
+  VisitExpr(S);
   VisitDecl(S->getMemberDecl());
   if (!Canonical)
     VisitNestedNameSpecifier(S->getQualifier());
+  // The qualifier is not part of what a canonical profile holds (the member
+  // is what it names), but it is what tells 'p->f()' from 'p->B::f()': the
+  // second is not a virtual call.
+  if (Textual)
+    ID.AddBoolean(S->hasQualifier());
   ID.AddBoolean(S->isArrow());
 }
 
@@ -2206,6 +2322,8 @@ void StmtProfiler::VisitCStyleCastExpr(const CStyleCastExpr *S) {
 void StmtProfiler::VisitBinaryOperator(const BinaryOperator *S) {
   VisitExpr(S);
   ID.AddInteger(S->getOpcode());
+  if (Textual)
+    ID.AddBoolean(false); // Not a call of a function (see the operator call).
 }
 
 void
@@ -2633,6 +2751,22 @@ void StmtProfiler::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *S) {
     else
       assert(SC == Stmt::ArraySubscriptExprClass || SC == Stmt::CallExprClass);
 
+    if (Textual) {
+      // The function that the operator calls is the one that the declarations
+      // before the expression make it ('a + 1' is a call of 'operator+(A,
+      // int)' where that is declared before it, and of 'operator+(A, long)'
+      // where only that is): the same text is not the same expression where
+      // the call is another. An operand of a type that the predicate declares
+      // makes the call one that is not made yet where the specifier is parsed
+      // with a function that is a template, and then the operator is no part
+      // of what is written.
+      const FunctionDecl *Callee = S->getDirectCallee();
+      bool Resolved = Callee && !S->isTypeDependent() &&
+                      !mentionsTypeOfPredicateCode(S);
+      ID.AddBoolean(Resolved);
+      if (Resolved)
+        VisitDecl(Callee);
+    }
     return;
   }
 
@@ -2766,6 +2900,18 @@ void StmtProfiler::VisitCXXBindTemporaryExpr(const CXXBindTemporaryExpr *S) {
   VisitExpr(S);
   VisitDecl(
          const_cast<CXXDestructorDecl *>(S->getTemporary()->getDestructor()));
+}
+
+void StmtProfiler::VisitWrittenMemberAccess(const Expr *Base,
+                                            DeclarationName Name, bool IsArrow,
+                                            NestedNameSpecifier Qualifier) {
+  HandleStmtClass(Stmt::MemberExprClass);
+  Visit(Base);
+  VisitName(Name);
+  ID.AddBoolean(IsArrow);
+  ID.AddBoolean(bool(Qualifier));
+  if (Qualifier)
+    VisitNestedNameSpecifier(Qualifier);
 }
 
 void StmtProfiler::VisitWrittenConstruction(const CXXConstructExpr *S,
@@ -3069,12 +3215,9 @@ void StmtProfiler::VisitCXXDependentScopeMemberExpr(
   // The access to a member of an object whose type depends on a template
   // parameter ('(a + b).v' where 'a' is of a class that the predicate declares
   // in a template) is the access that names the member (VisitMemberExpr).
-  if (Textual && !S->isImplicitAccess() && !S->getQualifier() &&
-      !S->hasExplicitTemplateArgs()) {
-    HandleStmtClass(Stmt::MemberExprClass);
-    Visit(S->getBase());
-    VisitName(S->getMember());
-    ID.AddBoolean(S->isArrow());
+  if (Textual && !S->isImplicitAccess() && !S->hasExplicitTemplateArgs()) {
+    VisitWrittenMemberAccess(S->getBase(), S->getMember(), S->isArrow(),
+                             S->getQualifier());
     return;
   }
   ID.AddBoolean(S->isImplicitAccess());
@@ -3093,16 +3236,14 @@ void StmtProfiler::VisitUnresolvedMemberExpr(const UnresolvedMemberExpr *S) {
   // The access to a member of a class that the predicate declares, where it
   // is made before the overload is chosen, is the access that names the member
   // (VisitMemberExpr).
-  if (Textual && !S->isImplicitAccess() && !S->getQualifier() &&
-      !S->hasExplicitTemplateArgs() && S->getNumDecls() != 0) {
+  if (Textual && !S->isImplicitAccess() && !S->hasExplicitTemplateArgs() &&
+      S->getNumDecls() != 0) {
     const auto *Method =
         dyn_cast<CXXMethodDecl>((*S->decls_begin())->getUnderlyingDecl());
     if (Method && !isLambdaClassOrMember(Method) &&
         isDeclaredByPredicateCode(Method)) {
-      HandleStmtClass(Stmt::MemberExprClass);
-      Visit(S->getBase());
-      VisitName(S->getMemberName());
-      ID.AddBoolean(S->isArrow());
+      VisitWrittenMemberAccess(S->getBase(), S->getMemberName(), S->isArrow(),
+                               S->getQualifier());
       return;
     }
   }

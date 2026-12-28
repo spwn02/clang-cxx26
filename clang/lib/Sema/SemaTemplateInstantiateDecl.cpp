@@ -6303,7 +6303,18 @@ void Sema::InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
   if (Inst.isInvalid())
     return;
   ContextRAII SavedContext(*this, Function);
-  LocalInstantiationScope Scope(*this, true);
+  // The scope of the function is its own, as the one of its definition is
+  // (InstantiateFunctionDefinition): the pattern has one parameter for every
+  // specialization, and a scope that is combined with the one that is current
+  // (the specifier or the body of another specialization of the same function
+  // is being instantiated, when it calls this one: 'f<1>' calls 'f<0>') maps
+  // the parameter to the other one's. The member of a local class is the
+  // exception, for the local entities of the function that it is in.
+  bool MergeWithParentScope = false;
+  if (const auto *Rec = dyn_cast<CXXRecordDecl>(Function->getDeclContext()))
+    MergeWithParentScope =
+        Rec->isLocalClass() && !Function->isFunctionTemplateSpecialization();
+  LocalInstantiationScope Scope(*this, MergeWithParentScope);
   auto TemplateArgs = getTemplateInstantiationArgs(
       Function, Function->getLexicalDeclContext(), /*Final=*/false,
       /*Innermost=*/std::nullopt, /*RelativeToPrimary=*/true);

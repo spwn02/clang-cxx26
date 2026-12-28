@@ -2824,14 +2824,18 @@ bool Sema::addInstantiatedCapturesToScope(
 }
 
 namespace {
-/// Collects the result names that an expression names.
+/// Collects the result names, and the init-captures, that an expression names.
 class ResultNameCollector : public RecursiveASTVisitor<ResultNameCollector> {
 public:
   SmallVector<ResultNameDecl *, 2> Names;
+  SmallVector<VarDecl *, 2> InitCaptures;
 
   bool VisitDeclRefExpr(DeclRefExpr *E) {
     if (auto *RND = dyn_cast<ResultNameDecl>(E->getDecl()))
       Names.push_back(RND);
+    else if (auto *VD = dyn_cast<VarDecl>(E->getDecl());
+             VD && VD->isInitCapture())
+      InitCaptures.push_back(VD);
     return true;
   }
 };
@@ -2964,6 +2968,26 @@ static void addStaleResultNamesToScope(
           Scope.InstantiatedLocal(Name, Target);
         break;
       }
+  }
+
+  // The init-captures of the lambda-expression are declared again as well,
+  // with the initializer that names the result name ('[k = r](auto z) requires
+  // (sizeof(k) == sizeof(z))'): the constraint names the one of the lambda
+  // that was parsed, and the closure type that the call operator belongs to
+  // has the one of the lambda that was built again, at the same location.
+  const CXXRecordDecl *Closure = cast<CXXMethodDecl>(Call)->getParent();
+  for (VarDecl *Old : Collector.InitCaptures) {
+    if (Scope.getInstantiationOfIfExists(Old))
+      continue;
+    for (const LambdaCapture &C : Closure->captures()) {
+      auto *New = dyn_cast_if_present<VarDecl>(C.getCapturedVar());
+      if (New && New != Old && New->isInitCapture() &&
+          New->getLocation() == Old->getLocation() &&
+          New->getIdentifier() == Old->getIdentifier()) {
+        Scope.InstantiatedLocal(Old, New);
+        break;
+      }
+    }
   }
 }
 

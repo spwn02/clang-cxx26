@@ -3682,7 +3682,20 @@ ExprResult Sema::BuildDeclarationNameExpr(
     break;
   }
 
-  const ContractConstification Constification = getContractConstification(VD);
+  ContractConstification Constification = getContractConstification(VD);
+  // [expr.prim.id.unqual]: what is const is what the unqualified-id names where
+  // it appears in the predicate. The one that is made while the predicate is
+  // parsed, for a name that is written before it (the constraint of a concept
+  // or of a template that the predicate names, which is substituted where the
+  // predicate is: 'requires (I i) { ++i; }'), is not in it.
+  if (Constification == CC_ApplyConst && !isa<ResultNameDecl>(VD)) {
+    const ContractScopeRecord *CSR =
+        getLastEnclosingContractScopeForContext(CurContext);
+    SourceLocation NameLoc = NameInfo.getLoc();
+    if (CSR && CSR->KeywordLoc.isValid() && NameLoc.isValid() &&
+        getSourceManager().isBeforeInTranslationUnit(NameLoc, CSR->KeywordLoc))
+      Constification = CC_None;
+  }
   bool ApplyConstification = Constification == CC_ApplyConst;
 
   // (A type that is const already, whatever the way: the type of the result of
@@ -22171,7 +22184,11 @@ static bool isVariableCapturable(CapturingScopeInfo *CSI, ValueDecl *Var,
   // (e.g. anonymous unions).
   // FIXME: The C++11 rule don't actually state this explicitly, but I'm
   // assuming that's the intent.
-  if (IsLambda && !Var->getDeclName()) {
+  // (A parameter that a declaration leaves without a name is not one of them:
+  // the predicate of a contract that is written on the first declaration is
+  // made for each of the others, and names the parameter of the one it is made
+  // for, whatever that declaration calls it. No other code can name it.)
+  if (IsLambda && !Var->getDeclName() && !isa<ParmVarDecl>(Var)) {
     if (Diagnose) {
       S.Diag(Loc, diag::err_lambda_capture_anonymous_var);
       S.Diag(Var->getLocation(), diag::note_declared_at);
@@ -22680,6 +22697,57 @@ bool Sema::tryCaptureVariable(
       IsContractPrototypeParameter = true;
     }
   }
+  // [expr.prim.lambda.capture]p9: a lambda-expression in a default argument
+  // cannot capture any local entity, and the parameters of the declarator
+  // whose default argument it is are local entities. They are not in a context
+  // that the lambda is in: the translation unit's, until the function is made
+  // (and the one of a lambda too), or the member's of a class that is complete
+  // when the default argument is parsed, which is not one that the lambda is
+  // in either. A capture of one was dropped without a word (the body then
+  // named the parameter of the function, which the closure does not hold: an
+  // unreachable in the code generator), or the walk to the context of the
+  // parameter below went past the scopes of the lambdas.
+  if (isa<ParmVarDecl>(Var) &&
+      !IsContractPrototypeParameter && !FunctionScopeIndexToStopAt &&
+      !FunctionScopes.empty() &&
+      (VarDC->isTranslationUnit() ||
+       (VarDC->isFunctionOrMethod() && !VarDC->Encloses(CurContext))) &&
+      llvm::any_of(ExprEvalContexts,
+                   [](const ExpressionEvaluationContextRecord &Rec) {
+                     return isa_and_nonnull<ParmVarDecl>(
+                         Rec.ManglingContextDecl);
+                   })) {
+    if (auto *LSI = dyn_cast<LambdaScopeInfo>(FunctionScopes.back())) {
+      // The capture is recorded as one that is invalid, as the one that cannot
+      // be made is anywhere else: a use of the parameter after it is not
+      // another error, and the lambda-expression is not one.
+      if (BuildAndDiagnose && !LSI->isCaptured(Var)) {
+        if (Kind == TryCaptureKind::Implicit &&
+            LSI->ImpCaptureStyle == CapturingScopeInfo::ImpCap_None) {
+          // A lambda that has neither a capture-default nor a capture of the
+          // parameter is told what every lambda that names a local entity is
+          // told (it is what a lambda in the default argument of a member
+          // function was told already).
+          Diag(ExprLoc, diag::err_lambda_impcap) << Var;
+          Diag(Var->getLocation(), diag::note_previous_decl) << Var;
+          if (LSI->Lambda) {
+            Diag(LSI->Lambda->getBeginLoc(), diag::note_lambda_decl);
+            buildLambdaCaptureFixit(*this, LSI, Var);
+          }
+        } else {
+          Diag(ExprLoc, diag::err_lambda_capture_default_arg);
+          Diag(Var->getLocation(), diag::note_entity_declared_at) << Var;
+          LSI->addCapture(Var, /*isBlock=*/false,
+                          Kind == TryCaptureKind::ExplicitByRef,
+                          /*isNested=*/false, ExprLoc, EllipsisLoc,
+                          Var->getType(), /*AcrossContract=*/false,
+                          SourceLocation(), /*Invalid=*/true);
+        }
+      }
+      return true;
+    }
+  }
+
   if (isa<ParmVarDecl>(Var) && !VarDC->isFunctionOrMethod() &&
       !IsContractPrototypeParameter)
     return true;

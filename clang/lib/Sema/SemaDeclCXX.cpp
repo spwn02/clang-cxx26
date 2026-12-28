@@ -771,15 +771,22 @@ static bool isInTemplate(Scope *S, const DeclContext *DC) {
       Call->getParent()->getDeclContext()->isDependentContext() ||
       (S && S->getTemplateParamParent()))
     return true;
+  // The function itself is a template where one of its parameters is declared
+  // with a placeholder ('auto f(const auto q)': the parameter is of an invented
+  // template parameter, and no template parameter scope says so).
+  bool CopiesPlaceholder = false;
   for (; S; S = S->getParent()) {
-    for (Decl *D : S->decls())
+    for (Decl *D : S->decls()) {
       if (auto *RND = dyn_cast<ResultNameDecl>(D);
           RND && RND->hasInventedPlaceholderType())
-        return false;
-    if (S->isContractAssertScope())
-      break;
+        CopiesPlaceholder = true;
+      else if (auto *Parm = dyn_cast<ParmVarDecl>(D);
+               Parm && S->isFunctionPrototypeScope() &&
+               Parm->getType()->isDependentType())
+        return true;
+    }
   }
-  return true;
+  return !CopiesPlaceholder;
 }
 
 NamedDecl *

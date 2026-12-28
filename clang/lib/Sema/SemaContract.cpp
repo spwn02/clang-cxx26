@@ -1071,6 +1071,56 @@ struct RebuildFunctionContracts
     if (getSema().CurrentInstantiationScope && New.size() == 1)
       getSema().CurrentInstantiationScope->InstantiatedLocal(Old, New.front());
   }
+
+  /// A fold expression or an expansion in the predicate that names a pack of
+  /// structured bindings that the predicate declares ('[&] { auto [...xs] = r;
+  /// return (xs + ... + 0) > 0; }()' in a postcondition whose result type is
+  /// deduced) is left as it was written when the declaration is made again
+  /// with the type of the result: the size of the pack is known now, and the
+  /// elements are the ones that the new declaration has, as they are for the
+  /// substitution of a template.
+  bool TryExpandParameterPacks(SourceLocation EllipsisLoc,
+                               SourceRange PatternRange,
+                               ArrayRef<UnexpandedParameterPack> Unexpanded,
+                               bool FailOnPackProducingTemplates,
+                               bool &ShouldExpand, bool &RetainExpansion,
+                               UnsignedOrNone &NumExpansions) {
+    ShouldExpand = false;
+    RetainExpansion = false;
+    std::optional<unsigned> Size;
+    for (const UnexpandedParameterPack &Pack : Unexpanded) {
+      auto *Old = dyn_cast_if_present<BindingDecl>(
+          Pack.first.dyn_cast<NamedDecl *>());
+      auto *New = Old ? dyn_cast_or_null<BindingDecl>(
+                            getDerived().TransformDecl(EllipsisLoc, Old))
+                      : nullptr;
+      auto *Elements =
+          New ? dyn_cast_if_present<FunctionParmPackExpr>(New->getBinding())
+              : nullptr;
+      if (!Elements || (Size && *Size != Elements->getNumExpansions()))
+        return false;
+      Size = Elements->getNumExpansions();
+    }
+    if (!Size)
+      return false;
+    ShouldExpand = true;
+    NumExpansions = *Size;
+    return false;
+  }
+
+  /// A use of a pack of structured bindings in an expansion that is expanded
+  /// names the element at the position.
+  Decl *TransformDecl(SourceLocation Loc, Decl *D) {
+    Decl *New = Inherited::TransformDecl(Loc, D);
+    if (auto *BD = dyn_cast_or_null<BindingDecl>(New);
+        BD && BD->isParameterPack() && getSema().ArgPackSubstIndex &&
+        isa_and_nonnull<FunctionParmPackExpr>(BD->getBinding())) {
+      ArrayRef<BindingDecl *> Elements = BD->getBindingPackDecls();
+      if (*getSema().ArgPackSubstIndex < Elements.size())
+        return Elements[*getSema().ArgPackSubstIndex];
+    }
+    return New;
+  }
 };
 
 } // namespace
@@ -1083,8 +1133,11 @@ Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
   assert(Def->getContracts() == First->getContracts() || !Def->hasContracts());
   Def->setContracts(nullptr);
   Sema::ContextRAII SavedContext(*this, Def);
-  assert(FunctionScopes.empty());
-
+  // A declaration of the function that a block makes ('int f(int);' in the
+  // body of another function) is a declaration of it as well, and the scope of
+  // that function is the one that is current: the contract is rebuilt in a
+  // function scope of its own, on top of it, as it is made in one wherever it
+  // is (see InstantiateContractSpecifier).
   FunctionScopeRAII SavedFunctionContext(*this);
   PushFunctionScope();
 
@@ -1466,13 +1519,9 @@ static const DeclContext* walkUpDeclContextToFunction(const DeclContext *DC, boo
     } else
       break;
   }
-  if (DC) {
-    if (!DC->isFunctionOrMethod()) {
-      assert(!DC->getParent() || !DC->getParent()->isFunctionOrMethod());
-      assert(!DC->getLexicalParent() ||
-             !DC->getLexicalParent()->isFunctionOrMethod());
-    }
-  }
+  // A context that is not a function has no function: a class that is local
+  // to one has the function that it is in as its parent (the initializer of a
+  // member of it, in the predicate of a lambda, is parsed in it).
   if (DC && !DC->isFunctionOrMethod())
     return nullptr;
   return DC;
