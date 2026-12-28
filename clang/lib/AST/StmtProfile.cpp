@@ -207,12 +207,25 @@ namespace {
       }
       bool VisitDecltypeType(DecltypeType *) { return Found = true, false; }
       bool VisitTypeOfExprType(TypeOfExprType *) { return Found = true, false; }
+      // What the predicate declares and an expression in the type names (the
+      // enumerator that is the length of an array): in a template the type is
+      // one of the expression.
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        if (E->getDecl()->getParentFunctionOrMethod() &&
+            !isa<ParmVarDecl>(E->getDecl()))
+          Found = true;
+        return !Found;
+      }
       // A specialization of a class template on a type that the predicate
       // declares ('V<L>') is a type with linkage (it is named, in a namespace),
       // and it is a specialization of the class that each declaration of the
       // predicate makes of its own: the type that has no linkage is its
       // argument.
+      // (A class that is nested in one that the predicate declares is no local
+      // class, and is one that each declaration of the predicate makes.)
       bool VisitRecordType(RecordType *RT) {
+        if (RT->getDecl()->getParentFunctionOrMethod())
+          return Found = true, false;
         if (const auto *Spec =
                 dyn_cast<ClassTemplateSpecializationDecl>(RT->getDecl()))
           for (const TemplateArgument &Arg : Spec->getTemplateArgs().asArray())
@@ -220,6 +233,11 @@ namespace {
               Found = true;
               break;
             }
+        return !Found;
+      }
+      bool VisitEnumType(EnumType *ET) {
+        if (ET->getDecl()->getParentFunctionOrMethod())
+          Found = true;
         return !Found;
       }
       // The same where the type is not made yet: in a template, a local class
@@ -443,6 +461,18 @@ namespace {
           ID.AddInteger(declaredLocalIndex(D));
           return;
         }
+        // A declaration that declares nothing is what it is written with.
+        if (const auto *Assert = dyn_cast<StaticAssertDecl>(D)) {
+          Visit(Assert->getAssertExpr());
+          ID.AddBoolean(Assert->getMessage());
+          if (Assert->getMessage())
+            Visit(Assert->getMessage());
+          return;
+        }
+        if (const auto *Using = dyn_cast<UsingEnumDecl>(D)) {
+          VisitDecl(Using->getEnumDecl());
+          return;
+        }
         // A class, an enumeration (and its enumerators), a type alias, or a
         // member of a class that a lambda or a do-expression of the statement
         // declares: each declaration of the statement declares its own, and
@@ -544,6 +574,22 @@ namespace {
             for (const TemplateArgument &Arg : Args)
               VisitTemplateArgument(Arg);
             return;
+          }
+        }
+        // Any other member of such a specialization, and a static data member
+        // of a class that the statement declares, is the one of that name.
+        if (isa<FieldDecl, VarDecl, EnumConstantDecl, IndirectFieldDecl>(D)) {
+          const DeclContext *Scope = D->getDeclContext();
+          while (isa<EnumDecl>(Scope))
+            Scope = Scope->getParent();
+          if (const auto *Class = dyn_cast<CXXRecordDecl>(Scope);
+              Class && !Class->isLambda()) {
+            QualType ClassType = Context.getCanonicalTagType(Class);
+            if (typeHasStructureOfItsOwn(ClassType)) {
+              ID.AddPointer(cast<NamedDecl>(D)->getDeclName().getAsOpaquePtr());
+              VisitType(ClassType);
+              return;
+            }
           }
         }
       }

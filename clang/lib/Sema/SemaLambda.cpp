@@ -2794,8 +2794,16 @@ bool Sema::addInstantiatedCapturesToScope(
   // facilitate constraint evaluation. However, these captures don't appear in
   // the CXXRecordDecl until after the lambda expression is rebuilt, so we
   // pull them out from the corresponding LSI.
+  //
+  // (Only the init-captures are added below. The others can be captures of the
+  // pattern alone: a lambda in a contract that is built again when the type of
+  // the result is known is no lambda that is being transformed.)
   LambdaScopeInfo *InstantiatingScope = nullptr;
-  if (LambdaPattern->capture_size() && !LambdaClass->capture_size()) {
+  if (!LambdaClass->capture_size() &&
+      llvm::any_of(LambdaPattern->captures(), [](const LambdaCapture &Capture) {
+        return Capture.capturesVariable() &&
+               Capture.getCapturedVar()->isInitCapture();
+      })) {
     for (FunctionScopeInfo *Scope : llvm::reverse(FunctionScopes)) {
       auto *LSI = dyn_cast<LambdaScopeInfo>(Scope);
       if (!LSI || getPatternFunctionDecl(LSI->CallOperator) != PatternDecl)

@@ -6826,9 +6826,17 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
 
       if (Body.isInvalid())
         Function->setInvalidDecl();
+      // (Until its contracts are instantiated, the function has the ones of the
+      // pattern that its declaration was made from, which is not the definition
+      // when the member of a class template is defined outside of the class. A
+      // function that nothing refers to, which an explicit instantiation or a
+      // virtual table asks for, still has them here.)
+      auto IsContractOfPattern = [&](const FunctionDecl *Redecl) {
+        return Function->getContracts() == Redecl->getContracts();
+      };
       if (PatternDecl->hasContracts() &&
           (!Function->hasContracts() ||
-           Function->getContracts() == PatternDecl->getContracts()))
+           llvm::any_of(PatternDecl->redecls(), IsContractOfPattern)))
         InstantiateContractSpecifier(PointOfInstantiation, Function,
                                      PatternDecl, TemplateArgs);
     }
@@ -8062,6 +8070,15 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       ParentDC->isFunctionOrMethod() &&
       cast<Decl>(ParentDC)->getTemplateDepth() == 0)
     ParentDependsOnArgs = false;
+  // A member of a local class that is declared again with a contract that is
+  // built again (which maps the members, see RebuildFunctionContracts): what
+  // another class of the contract names ('using A::v;') is the member of the
+  // new one.
+  if (CurrentInstantiationScope && isa<TagDecl>(ParentDC) &&
+      cast<Decl>(ParentDC)->getParentFunctionOrMethod() && !isa<TagDecl>(D))
+    if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
+      if (Decl *Rebuilt = Found->dyn_cast<Decl *>())
+        return cast<NamedDecl>(Rebuilt);
   // An enumerator of a local enumeration that the transformation declared again
   // for the copy of a handler is the enumerator of that enumeration that has
   // the name.

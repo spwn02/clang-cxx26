@@ -976,10 +976,11 @@ void ASTDeclWriter::VisitFunctionDecl(FunctionDecl *D) {
 
 void ASTDeclWriter::VisitContractSpecifierDecl(ContractSpecifierDecl *CSD) {
   // The result name of a declaration that is not a definition, with a deduced
-  // return type, keeps its invented placeholder (the postcondition is
-  // diagnosed, and the name invalid): -fallow-pch-with-compiler-errors writes
-  // it as it is.
+  // return type, keeps its invented placeholder: in a template, until it is
+  // instantiated, and otherwise the postcondition is diagnosed, and the name
+  // invalid (-fallow-pch-with-compiler-errors writes it as it is).
   assert((!CSD->hasInventedPlaceholdersTypes() || CSD->isInvalidDecl() ||
+          CSD->getDeclContext()->isDependentContext() ||
           CSD->getCanonicalResultName()->isInvalidDecl()) &&
          "Cannot have invented placeholders on a serializable declaration");
 

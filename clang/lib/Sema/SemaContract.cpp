@@ -979,10 +979,14 @@ struct RebuildFunctionContracts
     // rebuilt call operator is not the current instantiation of. And one that
     // is declared while the type of the result is not known can be made of it
     // ('struct L { decltype(r) v; };'), in any function.
+    //
+    // (A type that depends on nothing is kept: the function that it is in is
+    // not a template, and what names a member of it names the one that was
+    // parsed.)
     bool IsLocalType =
         isa<TagDecl, TypedefNameDecl>(D) &&
         D->getDeclContext()->isFunctionOrMethod() &&
-        (IsAlwaysRebuild || D->getDeclContext()->isDependentContext());
+        (D->getDeclContext()->isDependentContext() || isTypeToBeMade(D));
     if (!IsStaticAssert && !IsLocalType &&
         (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
          !Var->isLocalVarDecl()))
@@ -1013,6 +1017,28 @@ struct RebuildFunctionContracts
     return New;
   }
 
+  /// Whether the type that \p D declares is made of the result whose type was
+  /// not known when the predicate was parsed.
+  bool isTypeToBeMade(const Decl *D) {
+    if (const auto *Tag = dyn_cast<TagDecl>(D))
+      return Tag->dependsOnPattern();
+    QualType T = cast<TypedefNameDecl>(D)->getUnderlyingType();
+    return T->isInstantiationDependentType() || T->isUndeducedType() ||
+           T->getContainedDeducedType();
+  }
+
+  /// The variable of a handler is declared again with the handler.
+  VarDecl *RebuildExceptionDecl(VarDecl *ExceptionDecl,
+                                TypeSourceInfo *Declarator,
+                                SourceLocation StartLoc, SourceLocation IdLoc,
+                                IdentifierInfo *Id) {
+    VarDecl *New = Inherited::RebuildExceptionDecl(ExceptionDecl, Declarator,
+                                                   StartLoc, IdLoc, Id);
+    if (New)
+      getDerived().transformedLocalDecl(ExceptionDecl, {New});
+    return New;
+  }
+
   /// The members of a class, and the enumerators of an enumeration, that is
   /// declared again: a use of one names the one of the new declaration (a class
   /// that is instantiated has them in the order it is written, and the ones
@@ -1022,9 +1048,13 @@ struct RebuildFunctionContracts
     auto *NewContext = dyn_cast<DeclContext>(New);
     if (!OldContext || !NewContext || !isa<TagDecl>(Old))
       return;
+    // (The object of an anonymous union, the names that the class has from it,
+    // and the names that a using-declaration introduces are not written, and
+    // are declared where the union and the using-declaration are.)
     auto Written = [](Decl *Member) {
-      return !Member->isImplicit() && !isa<AccessSpecDecl>(Member) &&
-             !isa<FriendDecl>(Member);
+      return (!Member->isImplicit() ||
+              isa<FieldDecl, IndirectFieldDecl, UsingShadowDecl>(Member)) &&
+             !isa<AccessSpecDecl>(Member) && !isa<FriendDecl>(Member);
     };
     auto OldMember = OldContext->decls_begin(), OldEnd = OldContext->decls_end();
     auto NewMember = NewContext->decls_begin(), NewEnd = NewContext->decls_end();
