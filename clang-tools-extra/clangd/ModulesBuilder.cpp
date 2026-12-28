@@ -68,7 +68,8 @@ createModuleFileDirectory(const ProcessDirectory &Directory,
                               "-%%-%%-%%-%%-%%-%%");
   llvm::SmallString<256> Result;
   llvm::sys::fs::createUniquePath(Pattern, Result, /*MakeAbsolute=*/false);
-  llvm::sys::fs::create_directories(Result);
+  // (Not create_directories(): see ProcessDirectory::exists().)
+  llvm::sys::fs::create_directory(Result);
   return Result;
 }
 
@@ -870,11 +871,15 @@ public:
   const GlobalCompilationDatabase &getCDB() const { return Cache.getCDB(); }
 
   /// The directory for the module files, which is kept from the first module
-  /// file that is built.
+  /// file that is built. (If it is not there, because there was no space for it
+  /// or it was removed, this is another one: files in a directory without a
+  /// lock file would stay if this process is killed.)
   std::shared_ptr<ProcessDirectory> getDirectory() {
     std::lock_guard<std::mutex> Lock(DirectoryMutex);
-    if (!Directory)
+    if (!Directory || !Directory->exists()) {
+      Directory = nullptr;
       Directory = getModuleFilesDirectory();
+    }
     return Directory;
   }
 

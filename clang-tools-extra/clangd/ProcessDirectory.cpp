@@ -8,8 +8,11 @@
 
 #include "ProcessDirectory.h"
 #include "support/Logger.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Config/llvm-config.h" // for LLVM_ON_UNIX
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -36,13 +39,6 @@ ProcessDirectory::CurrentDirectories &ProcessDirectory::getCurrent() {
   return Current;
 }
 
-static llvm::SmallString<256> getRoot(llvm::StringRef Kind) {
-  llvm::SmallString<256> Root;
-  llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true, Root);
-  llvm::sys::path::append(Root, "clangd", Kind);
-  return Root;
-}
-
 /// Whether the file or directory belongs to the user of this process.
 static bool isOwnedByUser(const llvm::sys::fs::file_status &Status) {
 #ifdef LLVM_ON_UNIX
@@ -52,13 +48,53 @@ static bool isOwnedByUser(const llvm::sys::fs::file_status &Status) {
 #endif
 }
 
+/// Whether \p Path is a directory of the user of this process, and not a link
+/// to one: another user can have made the link.
+static bool isDirectoryOfUser(PathRef Path) {
+  llvm::sys::fs::file_status Status;
+  return !llvm::sys::fs::status(Path, Status, /*follow=*/false) &&
+         llvm::sys::fs::is_directory(Status) && isOwnedByUser(Status);
+}
+
+/// The directory above the ones of all the processes of this user.
+static llvm::SmallString<256> getRoot(llvm::StringRef Kind) {
+  llvm::SmallString<256> Root;
+  llvm::sys::path::system_temp_directory(/*erasedOnReboot=*/true, Root);
+  llvm::sys::path::append(Root, "clangd");
+#ifdef LLVM_ON_UNIX
+  // Another user of the system may have been there first.
+  llvm::sys::fs::file_status Status;
+  if (llvm::sys::fs::status(Root, Status, /*follow=*/false) !=
+          std::errc::no_such_file_or_directory &&
+      !isDirectoryOfUser(Root))
+    Root += "-" + llvm::utostr(::geteuid());
+#endif
+  llvm::sys::path::append(Root, Kind);
+  return Root;
+}
+
+// The names of the directories, "01-23-45-67-89-ab".
+static constexpr llvm::StringLiteral NamePattern = "%%-%%-%%-%%-%%-%%";
+
+/// Whether createUniquePath() can have made \p Name from NamePattern.
+static bool isUniqueName(llvm::StringRef Name) {
+  return Name.size() == NamePattern.size() &&
+         llvm::all_of(llvm::zip_equal(Name, NamePattern), [](auto Chars) {
+           auto [Char, Expected] = Chars;
+           return Expected == '%' ? llvm::isHexDigit(Char) : Char == Expected;
+         });
+}
+
 std::shared_ptr<ProcessDirectory> ProcessDirectory::get(llvm::StringRef Kind,
                                                         bool KeepFiles) {
   CurrentDirectories &Current = getCurrent();
   std::lock_guard<std::mutex> Lock(Current.Mutex);
   std::weak_ptr<ProcessDirectory> &Directory = Current.ByKind[Kind];
   std::shared_ptr<ProcessDirectory> Result = Directory.lock();
-  if (!Result) {
+  // There may have been no space for the directory, or somebody has cleaned the
+  // temporary directory. Who has the old one keeps it.
+  if (!Result || !Result->exists()) {
+    Result = nullptr;
     llvm::SmallString<256> Root = getRoot(Kind);
     if (!KeepFiles)
       removeAbandoned(Root, /*OwnDirectory=*/"");
@@ -78,8 +114,12 @@ void ProcessDirectory::removeAbandoned(llvm::StringRef Kind) {
 ProcessDirectory::ProcessDirectory(CtorTag, PathRef Root, bool KeepFiles)
     : KeepFiles(KeepFiles) {
   llvm::sys::fs::create_directories(Root);
-  if (KeepFiles || !createLocked(Root))
-    createUnlocked(Root);
+  llvm::SmallString<256> Result;
+  llvm::sys::fs::createUniquePath(Root + "/" + NamePattern, Result,
+                                  /*MakeAbsolute=*/false);
+  Path = Result.str().str();
+  if (KeepFiles || !createLocked())
+    llvm::sys::fs::create_directory(Path);
 }
 
 ProcessDirectory::~ProcessDirectory() {
@@ -95,43 +135,37 @@ bool ProcessDirectory::exists() const {
   return llvm::sys::fs::is_directory(Path);
 }
 
-void ProcessDirectory::createUnlocked(PathRef Root) {
-  llvm::SmallString<256> Result;
-  llvm::sys::fs::createUniquePath(Root + "/%%-%%-%%-%%-%%-%%", Result,
-                                  /*MakeAbsolute=*/false);
-  Path = Result.str().str();
-  llvm::sys::fs::create_directories(Path);
-}
-
-bool ProcessDirectory::createLocked(PathRef Root) {
+/// Returns false if the file system has no locks. If there is no space for the
+/// lock file or the directory, there is no directory: the files in one without
+/// a lock file would stay if this process is killed.
+bool ProcessDirectory::createLocked() {
+  std::string LockFile = Path + LockExtension.str();
   // The file gets the name that others look for when it is locked already.
-  llvm::SmallString<256> NewFile;
+  std::string NewFile = Path + ".new";
   int FD;
-  if (llvm::sys::fs::createUniqueFile(Root + "/%%-%%-%%-%%-%%-%%.new", FD,
-                                      NewFile))
-    return false;
-  llvm::SmallString<256> Directory = NewFile;
-  llvm::sys::path::replace_extension(Directory, "");
-  // (Not every file system has locks.)
-  if (llvm::sys::fs::tryLockFile(FD) ||
-      llvm::sys::fs::rename(NewFile, Directory + LockExtension)) {
-    llvm::sys::fs::remove(NewFile);
-    llvm::sys::Process::SafelyCloseFileDescriptor(FD);
-    return false;
+  if (llvm::sys::fs::openFileForReadWrite(
+          NewFile, FD, llvm::sys::fs::CD_CreateNew, llvm::sys::fs::OF_None,
+          llvm::sys::fs::owner_read | llvm::sys::fs::owner_write))
+    return true;
+  bool HasLock = !llvm::sys::fs::tryLockFile(FD) &&
+                 !llvm::sys::fs::rename(NewFile, LockFile);
+  if (HasLock && !llvm::sys::fs::create_directory(Path)) {
+    LockFD = FD;
+    return true;
   }
-  LockFD = FD;
-  Path = Directory.str().str();
-  llvm::sys::fs::create_directories(Path);
-  return true;
+  llvm::sys::fs::remove(HasLock ? LockFile : NewFile);
+  llvm::sys::Process::SafelyCloseFileDescriptor(FD);
+  return HasLock;
 }
 
 /// Removes the directories in \p Root of processes that have ended.
 /// \p OwnDirectory is the one of this process, if it has one.
 void ProcessDirectory::removeAbandoned(PathRef Root, PathRef OwnDirectory) {
-  llvm::sys::fs::file_status RootStatus;
   // The temporary directory is shared by the users of the system: what is in
-  // a directory of another user can change at any time.
-  if (llvm::sys::fs::status(Root, RootStatus) || !isOwnedByUser(RootStatus))
+  // a directory of another user can change at any time, and can be a link to
+  // where this user has other files.
+  if (!isDirectoryOfUser(llvm::sys::path::parent_path(Root)) ||
+      !isDirectoryOfUser(Root))
     return;
 
   std::error_code EC;
@@ -141,8 +175,8 @@ void ProcessDirectory::removeAbandoned(PathRef Root, PathRef OwnDirectory) {
     if (!LockFile.ends_with(LockExtension))
       continue;
     PathRef Directory = LockFile.drop_back(LockExtension.size());
-    // A file with no name before the extension would stand for Root.
-    if (Directory.empty() || llvm::sys::path::is_separator(Directory.back()))
+    // Nothing but what a clangd has made is removed.
+    if (!isUniqueName(llvm::sys::path::filename(Directory)))
       continue;
     // A lock file of this process must not even be opened: on POSIX, closing
     // it would unlock it.
@@ -156,17 +190,14 @@ void ProcessDirectory::removeAbandoned(PathRef Root, PathRef OwnDirectory) {
                                 llvm::sys::fs::OF_None))
       continue;
     if (!llvm::sys::fs::tryLockFile(FD)) {
-      llvm::sys::fs::file_status Status;
-      std::error_code StatusEC =
-          llvm::sys::fs::status(Directory, Status, /*follow=*/false);
-      if (!StatusEC && llvm::sys::fs::is_directory(Status) &&
-          isOwnedByUser(Status)) {
+      if (isDirectoryOfUser(Directory)) {
         log("Removing the files of a clangd that has ended: {0}", Directory);
         llvm::sys::fs::remove_directories(Directory);
-        StatusEC = llvm::sys::fs::status(Directory, Status, /*follow=*/false);
       }
       // What could not be removed now can be removed later.
-      if (StatusEC == std::errc::no_such_file_or_directory)
+      llvm::sys::fs::file_status Status;
+      if (llvm::sys::fs::status(Directory, Status, /*follow=*/false) ==
+          std::errc::no_such_file_or_directory)
         llvm::sys::fs::remove(LockFile);
     }
     llvm::sys::Process::SafelyCloseFileDescriptor(FD);

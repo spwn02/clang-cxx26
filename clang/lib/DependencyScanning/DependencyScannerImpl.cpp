@@ -339,8 +339,9 @@ public:
 void sanitizeDiagOpts(DiagnosticOptions &DiagOpts) {
   // Don't print 'X warnings and Y errors generated'.
   DiagOpts.ShowCarets = false;
-  // Don't write out diagnostic file.
+  // Don't write out diagnostic files.
   DiagOpts.DiagnosticSerializationFile.clear();
+  DiagOpts.DiagnosticLogFile.clear();
   // Don't emit warnings except for scanning specific warnings.
   // TODO: It would be useful to add a more principled way to ignore all
   //       warnings that come from source code. The issue is that we need to

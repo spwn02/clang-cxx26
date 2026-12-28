@@ -428,6 +428,22 @@ TEST(CommandMangler, StripsMultipleArch) {
             1);
 }
 
+TEST(CommandMangler, StripsCompilationDatabaseOutputs) {
+  const auto Mangler = CommandMangler::forTests();
+  for (std::vector<std::string> Option :
+       {std::vector<std::string>{"-MJ", "foo.json"},
+        {"-MJfoo.json"},
+        {"-gen-cdb-fragment-path", "dir"}}) {
+    tooling::CompileCommand Cmd;
+    Cmd.CommandLine = {"clang", "-DA"};
+    llvm::append_range(Cmd.CommandLine, Option);
+    llvm::append_range(Cmd.CommandLine,
+                       std::vector<std::string>{"-DB", "/foo.cc"});
+    Mangler(Cmd, "/foo.cc");
+    EXPECT_THAT(Cmd.CommandLine, ElementsAre(_, "-DA", "-DB", "--", "/foo.cc"));
+  }
+}
+
 TEST(CommandMangler, EmptyArgs) {
   const auto Mangler = CommandMangler::forTests();
   tooling::CompileCommand Cmd;

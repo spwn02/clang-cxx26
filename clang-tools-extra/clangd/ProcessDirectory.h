@@ -24,7 +24,9 @@ namespace clangd {
 ///   {TEMP_DIRS}/clangd/{kind}/{unique name}/
 ///
 /// {TEMP_DIRS} is the temporary directory for the system, e.g., "/var/tmp"
-/// or "C:/TEMP". The directory exists as long as somebody has a pointer to it.
+/// or "C:/TEMP". (If "clangd" belongs to another user of the system, it is
+/// "clangd-{user id}".) The directory exists as long as somebody has a pointer
+/// to it.
 ///
 /// A process that crashes or is killed cannot remove its files, and they can be
 /// large (module files, preambles). So there is a file "{unique name}.lock"
@@ -57,15 +59,14 @@ public:
   PathRef path() const { return Path; }
 
   /// Whether the directory is there: it could not be created if the file system
-  /// is full or the parent directory belongs to another user.
+  /// is full. get() tries again then.
   bool exists() const;
 
 private:
   struct CurrentDirectories;
   static CurrentDirectories &getCurrent();
   static void removeAbandoned(PathRef Root, PathRef OwnDirectory);
-  void createUnlocked(PathRef Root);
-  bool createLocked(PathRef Root);
+  bool createLocked();
 
   std::string Path;
   const bool KeepFiles;

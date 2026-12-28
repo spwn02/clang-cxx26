@@ -342,6 +342,16 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     return Elem.starts_with("--save-temps") || Elem.starts_with("-save-temps");
   });
 
+  // The driver adds the command to these files (compilation databases that are
+  // outputs of the build) each time it parses one.
+  static const ArgStripper *BuildOutputs = [] {
+    auto *Result = new ArgStripper;
+    Result->strip("-MJ");
+    Result->strip("-gen-cdb-fragment-path");
+    return Result;
+  }();
+  BuildOutputs->process(Cmd);
+
   std::vector<std::string> ToAppend;
   if (ResourceDir && !HasExact("-resource-dir") && !HasPrefix("-resource-dir="))
     ToAppend.push_back(("-resource-dir=" + *ResourceDir));

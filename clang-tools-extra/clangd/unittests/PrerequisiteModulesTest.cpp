@@ -1699,6 +1699,13 @@ protected:
            WEXITSTATUS(Status) == 1;
   }
 
+  // Names of the kind that clangd gives its directories.
+  const std::string EndedDir = "00-00-00-00-00-0e";
+  const std::string EndedWithoutDirectoryDir = "00-00-00-00-00-ed";
+  const std::string RunningDir = "00-00-00-00-00-0a";
+  const std::string WithoutLockDir = "00-00-00-00-00-01";
+  const std::string LinkDir = "00-00-00-00-00-02";
+
   std::string Temporary;
   std::string Root;
   std::optional<std::string> OldTemporary;
@@ -1746,35 +1753,41 @@ TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
   CDB.addFile("Use.cpp", "import M;\n");
 
   // The process has ended.
-  addToRoot("ended.lock");
-  addToRoot("ended/M.cppm123-01/M.pcm", "content");
-  addToRoot("ended-without-directory.lock");
+  addToRoot(EndedDir + ".lock");
+  addToRoot(EndedDir + "/M.cppm123-01/M.pcm", "content");
+  addToRoot(EndedWithoutDirectoryDir + ".lock");
   // The process is running.
-  addToRoot("running.lock");
-  addToRoot("running/M.cppm123-01/M.pcm", "content");
-  pid_t Running = lockInAnotherProcess("running.lock");
+  addToRoot(RunningDir + ".lock");
+  addToRoot(RunningDir + "/M.cppm123-01/M.pcm", "content");
+  pid_t Running = lockInAnotherProcess(RunningDir + ".lock");
   ASSERT_GT(Running, 0);
   // Nothing tells whether the process is running.
-  addToRoot("without-lock/M.pcm", "content");
+  addToRoot(WithoutLockDir + "/M.pcm", "content");
   // Not a directory that clangd has created.
   addToRoot("../precious/file", "content");
-  addToRoot("link.lock");
+  addToRoot(LinkDir + ".lock");
   ASSERT_FALSE(
-      llvm::sys::fs::create_link(Root + "/../precious", Root + "/link"));
-  // Not the lock file of the directory that has all of these.
+      llvm::sys::fs::create_link(Root + "/../precious", Root + "/" + LinkDir));
+  // Not lock files of a clangd. The first ones would stand for the directory
+  // that has all of these, and for the one above it.
   addToRoot(".lock");
+  addToRoot("..lock");
+  addToRoot("...lock");
+  addToRoot("Cargo.lock");
+  addToRoot("Cargo/file", "content");
 
   {
     // There may be no room for a module file, nor for the preamble that is
     // built before it, until this is done.
     ModulesBuilder Builder(CDB);
-    EXPECT_FALSE(isInRoot("ended"));
-    EXPECT_FALSE(isInRoot("ended.lock"));
-    EXPECT_FALSE(isInRoot("ended-without-directory.lock"));
-    EXPECT_TRUE(isInRoot("running/M.cppm123-01/M.pcm"));
-    EXPECT_TRUE(isInRoot("running.lock"));
-    EXPECT_TRUE(isInRoot("without-lock/M.pcm"));
+    EXPECT_FALSE(isInRoot(EndedDir));
+    EXPECT_FALSE(isInRoot(EndedDir + ".lock"));
+    EXPECT_FALSE(isInRoot(EndedWithoutDirectoryDir + ".lock"));
+    EXPECT_TRUE(isInRoot(RunningDir + "/M.cppm123-01/M.pcm"));
+    EXPECT_TRUE(isInRoot(RunningDir + ".lock"));
+    EXPECT_TRUE(isInRoot(WithoutLockDir + "/M.pcm"));
     EXPECT_TRUE(isInRoot("../precious/file"));
+    EXPECT_TRUE(isInRoot("Cargo/file"));
 
     auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
     EXPECT_THAT(entries(".pcm"), testing::SizeIs(3))
@@ -1787,8 +1800,8 @@ TEST_F(ModuleFilesDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
   ASSERT_EQ(Running, ::waitpid(Running, &Status, 0));
   ModulesBuilder Builder(CDB);
   auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
-  EXPECT_FALSE(isInRoot("running"));
-  EXPECT_FALSE(isInRoot("running.lock"));
+  EXPECT_FALSE(isInRoot(RunningDir));
+  EXPECT_FALSE(isInRoot(RunningDir + ".lock"));
   EXPECT_THAT(entries(".pcm"), testing::SizeIs(2)) << "M and without-lock";
 }
 
@@ -1796,17 +1809,70 @@ TEST_F(ModuleFilesDirectoryTests, WhatCannotBeRemovedIsRemovedLater) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "nothing is protected from this user";
   MockDirectoryCompilationDatabase CDB(TestDir, FS);
-  addToRoot("ended.lock");
-  addToRoot("ended/M.cppm123-01/M.pcm", "content");
-  std::string Protected = Root + "/ended/M.cppm123-01";
+  addToRoot(EndedDir + ".lock");
+  addToRoot(EndedDir + "/M.cppm123-01/M.pcm", "content");
+  std::string Protected = Root + "/" + EndedDir + "/M.cppm123-01";
   ASSERT_EQ(0, ::chmod(Protected.c_str(), 0500));
   { ModulesBuilder Builder(CDB); }
-  EXPECT_TRUE(isInRoot("ended/M.cppm123-01/M.pcm"));
-  EXPECT_TRUE(isInRoot("ended.lock"));
+  EXPECT_TRUE(isInRoot(EndedDir + "/M.cppm123-01/M.pcm"));
+  EXPECT_TRUE(isInRoot(EndedDir + ".lock"));
 
   ASSERT_EQ(0, ::chmod(Protected.c_str(), 0700));
   { ModulesBuilder Builder(CDB); }
   EXPECT_THAT(entries(), testing::IsEmpty());
+}
+
+// Another user can own the directories above the one that is looked at, and put
+// a link to a directory of this user there.
+TEST_F(ModuleFilesDirectoryTests, NothingIsRemovedThroughALink) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  addToRoot(EndedDir + ".lock");
+  addToRoot(EndedDir + "/file", "content");
+  std::string Project = (TestDir + "/project").str();
+  for (std::string Link : {Root, Temporary + "/clangd"}) {
+    ASSERT_FALSE(llvm::sys::fs::rename(Link, Project));
+    ASSERT_FALSE(llvm::sys::fs::create_link(Project, Link));
+    {
+      ModulesBuilder Builder(CDB);
+    }
+    EXPECT_TRUE(isInRoot(EndedDir + "/file"));
+    ASSERT_FALSE(llvm::sys::fs::remove(Link));
+    ASSERT_FALSE(llvm::sys::fs::rename(Project, Link));
+  }
+  {
+    ModulesBuilder Builder(CDB);
+  }
+  EXPECT_FALSE(isInRoot(EndedDir + "/file"));
+}
+
+TEST_F(ModuleFilesDirectoryTests, NoDirectoryAtFirst) {
+  if (::geteuid() == 0)
+    GTEST_SKIP() << "nothing is protected from this user";
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+  CDB.addFile("M.cppm", "export module M;\n");
+  CDB.addFile("Use.cpp", "import M;\n");
+  ModulesBuilder Builder(CDB);
+  // As when the file system is full.
+  ASSERT_EQ(0, ::chmod(Root.c_str(), 0500));
+  auto Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_EQ(0, ::chmod(Root.c_str(), 0700));
+  EXPECT_THAT(entries(), testing::IsEmpty());
+  // Nor was the module file stored anywhere else.
+  HeaderSearchOptions HSOpts;
+  Info->adjustHeaderSearchOptions(HSOpts);
+  EXPECT_THAT(HSOpts.PrebuiltModuleFiles, testing::IsEmpty());
+
+  Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  EXPECT_THAT(entries(".pcm"), testing::SizeIs(1));
+  ASSERT_THAT(entries(".lock"), testing::SizeIs(1));
+  EXPECT_TRUE(isLockedForOthers(entries(".lock").front()));
+
+  // As when somebody has cleaned the temporary directory.
+  ASSERT_FALSE(llvm::sys::fs::remove_directories(Temporary + "/clangd"));
+  Info = Builder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  EXPECT_THAT(entries(".pcm"), testing::SizeIs(1));
+  ASSERT_THAT(entries(".lock"), testing::SizeIs(1));
+  EXPECT_TRUE(isLockedForOthers(entries(".lock").front()));
 }
 
 // The preambles are stored the same way.
@@ -1862,19 +1928,19 @@ TEST_F(PreambleDirectoryTests, NothingIsLeft) {
 }
 
 TEST_F(PreambleDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
-  addToRoot("ended.lock");
-  addToRoot("ended/preamble-012345.pch", "content");
-  addToRoot("running.lock");
-  addToRoot("running/preamble-012345.pch", "content");
-  pid_t Running = lockInAnotherProcess("running.lock");
+  addToRoot(EndedDir + ".lock");
+  addToRoot(EndedDir + "/preamble-012345.pch", "content");
+  addToRoot(RunningDir + ".lock");
+  addToRoot(RunningDir + "/preamble-012345.pch", "content");
+  pid_t Running = lockInAnotherProcess(RunningDir + ".lock");
   ASSERT_GT(Running, 0);
 
   auto Preamble = build(/*StoreInMemory=*/false);
   EXPECT_TRUE(Preamble);
-  EXPECT_FALSE(isInRoot("ended"));
-  EXPECT_FALSE(isInRoot("ended.lock"));
-  EXPECT_TRUE(isInRoot("running/preamble-012345.pch"));
-  EXPECT_TRUE(isInRoot("running.lock"));
+  EXPECT_FALSE(isInRoot(EndedDir));
+  EXPECT_FALSE(isInRoot(EndedDir + ".lock"));
+  EXPECT_TRUE(isInRoot(RunningDir + "/preamble-012345.pch"));
+  EXPECT_TRUE(isInRoot(RunningDir + ".lock"));
 
   ::kill(Running, SIGKILL);
   int Status;
@@ -1882,18 +1948,32 @@ TEST_F(PreambleDirectoryTests, FilesOfProcessesThatHaveEndedAreRemoved) {
   Preamble = nullptr;
   Preamble = build(/*StoreInMemory=*/false);
   EXPECT_TRUE(Preamble);
-  EXPECT_FALSE(isInRoot("running"));
-  EXPECT_FALSE(isInRoot("running.lock"));
+  EXPECT_FALSE(isInRoot(RunningDir));
+  EXPECT_FALSE(isInRoot(RunningDir + ".lock"));
 }
 
-TEST_F(PreambleDirectoryTests, NoDirectory) {
-  // The directory may belong to another user of the system.
-  {
+TEST_F(PreambleDirectoryTests, DirectoryOfAnotherUser) {
+  // What another user of the system has there can be anything.
+  auto MakeFile = [](const std::string &File) {
     std::error_code EC;
-    llvm::raw_fd_ostream(Temporary + "/clangd", EC) << "not a directory";
+    llvm::raw_fd_ostream(File, EC) << "not a directory of this user";
     ASSERT_FALSE(EC);
-  }
+  };
+  MakeFile(Temporary + "/clangd");
   auto Preamble = build(/*StoreInMemory=*/false);
+  EXPECT_TRUE(Preamble);
+  EXPECT_THAT(outsideOfRoot(), testing::IsEmpty());
+  std::string Own = Temporary + "/clangd-" + std::to_string(::geteuid());
+  Root = Own + "/preambles";
+  EXPECT_THAT(entries(".pch"), testing::SizeIs(1));
+  EXPECT_THAT(entries(".lock"), testing::SizeIs(1));
+  Preamble = nullptr;
+  EXPECT_THAT(entries(), testing::IsEmpty());
+
+  // The last resort is the temporary directory itself.
+  ASSERT_FALSE(llvm::sys::fs::remove_directories(Own));
+  MakeFile(Own);
+  Preamble = build(/*StoreInMemory=*/false);
   EXPECT_TRUE(Preamble);
   EXPECT_THAT(outsideOfRoot(), testing::SizeIs(1));
   Preamble = nullptr;
