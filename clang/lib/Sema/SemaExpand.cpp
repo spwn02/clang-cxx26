@@ -791,6 +791,31 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
   return Expansion;
 }
 
+/// Whether the function \p DC has another entity than \p D for the declaration
+/// of \p D, because the code that has the declaration is transformed more than
+/// once for the function, or is the code of the same function as it was parsed
+/// (the handler of a case condition in a function that is not a template).
+static bool isDeclaredAgainInFunction(const Sema &S, const DeclContext *DC,
+                                      const NamedDecl *D) {
+  bool InHandler = S.CaseCodeDiags.HandlerCopies != 0 || S.isCopyingCaseCode();
+  // The variables of a handler have their numbers from what they are the same
+  // entity as (see numberStaticLocalOfCaseCopy).
+  if (!DC->isFunctionOrMethod() || (InHandler && isa<VarDecl>(D)))
+    return false;
+  if (!InHandler) {
+    SmallVector<unsigned, 4> Indices;
+    S.getIndicesOfPackExpansions(Indices);
+    if (Indices.empty())
+      return false;
+  }
+  return llvm::any_of(DC->decls(), [&](const Decl *Other) {
+    const auto *Named = dyn_cast<NamedDecl>(Other);
+    return Named && Named != D && Named->getKind() == D->getKind() &&
+           Named->getLocation() == D->getLocation() &&
+           Named->getDeclName() == D->getDeclName();
+  });
+}
+
 bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   // Only declarations synthesized directly into the function containing the
   // expansion statement need this; anything nested more deeply (e.g., inside a
@@ -798,8 +823,7 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   const DeclContext *DC = D->getDeclContext();
   while (auto *CD = dyn_cast<CapturedDecl>(DC))
     DC = CD->getParent();
-  if (!getLangOpts().CPlusPlus || !ExpansionStmtSynthesisContext ||
-      DC != ExpansionStmtSynthesisContext ||
+  if (!getLangOpts().CPlusPlus ||
       Context.getTargetInfo().getCXXABI().isMicrosoft())
     return false;
 
@@ -807,6 +831,18 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   auto *TD = dyn_cast<TagDecl>(D);
   if (!(VD && VD->isStaticLocal()) && !TD)
     return false;
+
+  bool InExpansionStmt =
+      ExpansionStmtSynthesisContext && DC == ExpansionStmtSynthesisContext;
+  if (!InExpansionStmt && !isDeclaredAgainInFunction(*this, DC, D))
+    return false;
+
+  // Another declaration of a class that is declared already is that class.
+  if (TD && TD->getPreviousDecl()) {
+    Context.setManglingNumber(TD,
+                              Context.getManglingNumber(TD->getPreviousDecl()));
+    return true;
+  }
 
   // Every expansion of the statement shares the same pattern declaration, so
   // forwarding the pattern's mangling number would give every expansion the

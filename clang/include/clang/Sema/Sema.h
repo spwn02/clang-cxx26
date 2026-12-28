@@ -17162,6 +17162,12 @@ public:
   /// synthesized as part of one expansion of an expansion statement, give it
   /// a fresh mangling number (rather than the one of the pattern it was
   /// instantiated from) and return true. Otherwise, return false.
+  ///
+  /// The same holds for one that the function already has another entity of,
+  /// for the same declaration: the code of a do-expression in the pattern of a
+  /// pack expansion is transformed for each element, and the handler of a case
+  /// condition for each candidate, and a class that is another one there has
+  /// another name.
   bool assignExpansionLocalManglingNumber(NamedDecl *D);
 
   /// \p Var is a variable with static storage duration that a copy of the
