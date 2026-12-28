@@ -779,6 +779,7 @@ void ASTStmtWriter::VisitCXXIterableExpansionSelectExpr(
 
   Record.AddStmt(E->getImplExpr());
   Record.AddDeclRef(E->getRangeVar());
+  Record.AddDeclRef(E->getBeginVar());
 
   Code = serialization::EXPR_ITERABLE_EXPANSION_SELECT;
 }

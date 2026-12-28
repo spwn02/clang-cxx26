@@ -2679,10 +2679,10 @@ CXXIndeterminateExpansionSelectExpr::getLifetimeExtendTemps() const {
 }
 
 CXXIterableExpansionSelectExpr::CXXIterableExpansionSelectExpr(
-        QualType ResultTy, VarDecl *RangeVar, Expr *Impl)
+    QualType ResultTy, VarDecl *RangeVar, VarDecl *BeginVar, Expr *Impl)
     : Expr(CXXIterableExpansionSelectExprClass, ResultTy, VK_PRValue,
            OK_Ordinary),
-      ImplExpr(Impl), RangeVar(RangeVar) {
+      ImplExpr(Impl), RangeVar(RangeVar), BeginVar(BeginVar) {
   setDependence(computeDependence(this));
 }
 
@@ -2692,8 +2692,9 @@ CXXIterableExpansionSelectExpr::CXXIterableExpansionSelectExpr(EmptyShell Empty)
 
 CXXIterableExpansionSelectExpr *
 CXXIterableExpansionSelectExpr::Create(const ASTContext &C, VarDecl *RangeVar,
-                                       Expr *Impl) {
-  return new (C) CXXIterableExpansionSelectExpr(C.DependentTy, RangeVar, Impl);
+                                       VarDecl *BeginVar, Expr *Impl) {
+  return new (C)
+      CXXIterableExpansionSelectExpr(C.DependentTy, RangeVar, BeginVar, Impl);
 }
 
 CXXIterableExpansionSelectExpr *

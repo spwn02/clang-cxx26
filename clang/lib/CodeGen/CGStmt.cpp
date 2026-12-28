@@ -1984,6 +1984,8 @@ void CodeGenFunction::EmitCXXExpansionStmt(const CXXExpansionStmt &S,
           EmitVarDecl(*H);
     } else if (auto *IS = dyn_cast<CXXIterableExpansionSelectExpr>(Select)) {
       EmitVarDecl(*IS->getRangeVar());
+      if (const VarDecl *Begin = IS->getBeginVar())
+        EmitVarDecl(*Begin);
     }
   }
 

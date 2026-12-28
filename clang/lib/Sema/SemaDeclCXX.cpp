@@ -1867,14 +1867,17 @@ bool Sema::CheckCompleteNestedDecompositionDeclaration(
 }
 
 UnsignedOrNone Sema::GetDecompositionElementCount(QualType T,
-                                                  SourceLocation Loc) {
+                                                  SourceLocation Loc,
+                                                  bool KeepQualifiers) {
   const ASTContext &Ctx = getASTContext();
   assert(!T->isDependentType());
 
-  Qualifiers Quals;
-  QualType Unqual = Context.getUnqualifiedArrayType(T, Quals);
-  Quals.removeCVRQualifiers();
-  T = Context.getQualifiedType(Unqual, Quals);
+  if (!KeepQualifiers) {
+    Qualifiers Quals;
+    QualType Unqual = Context.getUnqualifiedArrayType(T, Quals);
+    Quals.removeCVRQualifiers();
+    T = Context.getQualifiedType(Unqual, Quals);
+  }
 
   if (auto *CAT = Ctx.getAsConstantArrayType(T))
     return static_cast<unsigned>(CAT->getSize().getZExtValue());

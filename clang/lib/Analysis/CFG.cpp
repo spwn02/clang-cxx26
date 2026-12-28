@@ -5266,20 +5266,24 @@ CFGBlock *CFGBuilder::VisitDoReturnStmt(DoReturnStmt *S) {
   return Block;
 }
 
-/// Returns the variable that holds the range of an expansion statement that
-/// has been expanded, or the decomposition of it: the variable that the
-/// instantiations refer to and that the statement itself declares.
-static VarDecl *getExpansionRangeVar(CXXExpansionStmt *E) {
+/// Returns the variables that the instantiations of an expansion statement that
+/// has been expanded refer to, and that the statement itself declares: the one
+/// that holds the range and the iterator to the begin of it, or the
+/// decomposition of the range.
+static SmallVector<VarDecl *, 2> getExpansionRangeVars(CXXExpansionStmt *E) {
   const Expr *Select = E->getExpansionVariable()->getInit();
   if (const auto *WithCleanups = dyn_cast_or_null<ExprWithCleanups>(Select))
     Select = WithCleanups->getSubExpr();
   if (const auto *Destructurable =
           dyn_cast_or_null<CXXDestructurableExpansionSelectExpr>(Select))
-    return Destructurable->getDecompositionDecl();
+    return {Destructurable->getDecompositionDecl()};
   if (const auto *Iterable =
-          dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select))
-    return Iterable->getRangeVar();
-  return nullptr;
+          dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select)) {
+    if (VarDecl *Begin = Iterable->getBeginVar())
+      return {Iterable->getRangeVar(), Begin};
+    return {Iterable->getRangeVar()};
+  }
+  return {};
 }
 
 CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
@@ -5294,14 +5298,17 @@ CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
   //   {
   //     init-statement
   //     auto&& range = range-initializer;     // or the decomposition
-  //     { auto v = range[0]; body }
-  //     { auto v = range[1]; body }
+  //     auto begin = range.begin();
+  //     { auto v = begin[0]; body }
+  //     { auto v = begin[1]; body }
   //   }
   const bool Expanded = !E->hasDependentSize();
   Stmt *Init = E->getInit();
-  VarDecl *Range = Expanded ? getExpansionRangeVar(E) : nullptr;
+  SmallVector<VarDecl *, 2> RangeVars;
+  if (Expanded)
+    RangeVars = getExpansionRangeVars(E);
   const unsigned NumInstantiations = Expanded ? E->getNumInstantiations() : 0;
-  if (!Init && !Range && NumInstantiations == 0)
+  if (!Init && RangeVars.empty() && NumInstantiations == 0)
     return Block;
 
   // The init-statement and the range live until the end of the statement.
@@ -5309,8 +5316,11 @@ CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
   if (Init)
     addLocalScopeForStmt(Init);
   LocalScope::const_iterator InitScopePos = ScopePos;
-  if (Range)
-    addLocalScopeForVarDecl(Range);
+  SmallVector<LocalScope::const_iterator, 2> VarScopePos;
+  for (VarDecl *Var : RangeVars) {
+    addLocalScopeForVarDecl(Var);
+    VarScopePos.push_back(ScopePos);
+  }
   LocalScope::const_iterator RangeScopePos = ScopePos;
   addAutomaticObjHandling(ScopePos, save_scope_pos.get(), E);
 
@@ -5345,14 +5355,15 @@ CFGBlock *CFGBuilder::VisitCXXExpansionStmt(CXXExpansionStmt *E) {
       return nullptr;
   }
 
-  // The declaration of the range, or of its decomposition, comes first: the
-  // instantiations select the elements of it.
-  if (Range) {
+  // The declaration of the range and of the iterator, or of the decomposition,
+  // comes first: the instantiations select the elements of it.
+  for (unsigned I = RangeVars.size(); I-- > 0;) {
+    VarDecl *Var = RangeVars[I];
     DeclStmt *DS = new (Context)
-        DeclStmt(DeclGroupRef(Range), Range->getBeginLoc(), Range->getEndLoc());
+        DeclStmt(DeclGroupRef(Var), Var->getBeginLoc(), Var->getEndLoc());
     Block = nullptr;
     Succ = Next;
-    ScopePos = RangeScopePos;
+    ScopePos = VarScopePos[I];
     if (CFGBlock *Entry = addStmt(DS))
       Next = Entry;
     if (badCFG)

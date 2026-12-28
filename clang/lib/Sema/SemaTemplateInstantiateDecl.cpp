@@ -7148,6 +7148,25 @@ void Sema::InstantiateVariableInitializer(
       Var->isLocalVarDecl() && !DoExprStack.empty() &&
       (isUnevaluatedContext() ||
        OperandContext == ExpressionEvaluationContext::ConstantEvaluated);
+
+  // [class.temporary]p8, p9: the temporaries of an element of an
+  // expansion-init-list live as long as the variable that it initializes, and
+  // those of the range of an expansion statement as long as the reference that
+  // it initializes. The iterator `begin + i` is a variable of the instantiation
+  // in [stmt.expand]p5. (The initializer of the variable of a statement whose
+  // range is dependent has the range, which initializes a variable of its own.)
+  const Expr *Select = OldVar->getInit();
+  while (const auto *Full = dyn_cast_or_null<ExprWithCleanups>(Select))
+    Select = Full->getSubExpr();
+  const bool IsElement =
+      isa_and_nonnull<CXXExpansionInitListSelectExpr,
+                      CXXIterableExpansionSelectExpr>(Select);
+  const bool ExtendTemporaries =
+      IsElement || currentEvaluationContext().InitializesExpansionRange;
+  const bool CollectTemporaries =
+      ExtendTemporaries ||
+      isa_and_nonnull<CXXIndeterminateExpansionSelectExpr>(Select);
+
   EnterExpressionEvaluationContext Evaluated(
       *this,
       InOperand ? OperandContext
@@ -7177,8 +7196,10 @@ void Sema::InstantiateVariableInitializer(
     if (Ctx == ExpressionEvaluationContext::ImmediateFunctionContext)
       currentEvaluationContext().IsSynthesizedConstexprVarInitContext = true;
     currentEvaluationContext().InLifetimeExtendingContext =
+        CollectTemporaries ||
         parentEvaluationContext().InLifetimeExtendingContext;
     currentEvaluationContext().RebuildDefaultArgOrDefaultInit =
+        CollectTemporaries ||
         parentEvaluationContext().RebuildDefaultArgOrDefaultInit;
     currentEvaluationContext().DeclForInitializer = Var;
 
@@ -7195,6 +7216,18 @@ void Sema::InstantiateVariableInitializer(
            !InitExpr->isConstantInitializer(getASTContext(), false))) {
         // Do not dynamically initialize dllimport variables.
       } else if (InitExpr) {
+        if (ExtendTemporaries) {
+          auto Temps =
+              std::move(currentEvaluationContext().ForRangeLifetimeExtendTemps);
+          // Nothing tells when a temporary of a constant is destroyed, and one
+          // that is not destroyed with the initializer can make it no constant
+          // (`template for (constexpr auto n : {std::string("a").size()})`).
+          if (IsElement && Var->isConstexpr())
+            llvm::erase_if(Temps, [](const MaterializeTemporaryExpr *MTE) {
+              return MTE->getType().isDestructedType();
+            });
+          extendTemporariesOfExpansion(Var, Temps);
+        }
         bool DirectInit = OldVar->isDirectInit();
         AddInitializerToDecl(Var, InitExpr, DirectInit);
       } else

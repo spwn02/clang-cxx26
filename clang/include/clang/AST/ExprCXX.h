@@ -7245,19 +7245,25 @@ class CXXIterableExpansionSelectExpr : public Expr {
   Expr *ImplExpr;
   VarDecl *RangeVar;
 
-  CXXIterableExpansionSelectExpr(QualType ResultTy, VarDecl *DD, Expr *Impl);
+  /// The variable that holds the begin iterator, if the expansion variable is
+  /// not constexpr: what the instantiations select is relative to it.
+  VarDecl *BeginVar;
+
+  CXXIterableExpansionSelectExpr(QualType ResultTy, VarDecl *RangeVar,
+                                 VarDecl *BeginVar, Expr *Impl);
 
   CXXIterableExpansionSelectExpr(EmptyShell Empty);
 
 public:
-  static CXXIterableExpansionSelectExpr *Create(const ASTContext &C,
-                                                VarDecl *RangeVar, Expr *Impl);
+  static CXXIterableExpansionSelectExpr *
+  Create(const ASTContext &C, VarDecl *RangeVar, VarDecl *BeginVar, Expr *Impl);
 
   static CXXIterableExpansionSelectExpr *Create(const ASTContext &C,
                                                 EmptyShell Empty);
 
   Expr *getImplExpr() const { return ImplExpr; }
   VarDecl *getRangeVar() const { return RangeVar; }
+  VarDecl *getBeginVar() const { return BeginVar; }
 
   SourceLocation getBeginLoc() const {
     return RangeVar->getInit()->getBeginLoc();

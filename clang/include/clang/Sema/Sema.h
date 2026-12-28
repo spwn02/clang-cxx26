@@ -7227,8 +7227,11 @@ public:
                                          RecordDecl *ClassDecl,
                                          const IdentifierInfo *Name);
 
+  /// \param KeepQualifiers Whether to ask for the size of the type with its
+  /// cv-qualifiers, which is what a structured binding of it has.
   UnsignedOrNone GetDecompositionElementCount(QualType DecompType,
-                                              SourceLocation Loc);
+                                              SourceLocation Loc,
+                                              bool KeepQualifiers = false);
   void CheckCompleteDecompositionDeclaration(DecompositionDecl *DD);
   bool CheckCompleteNestedDecompositionDeclaration(DecompositionDecl *DD,
                                                    BindingDecl *Source,
@@ -7632,6 +7635,11 @@ public:
     /// member function of a local class, and the subject and the patterns of a
     /// match, which the variables of the patterns are initialized with.
     bool EvaluatesImmediateInvocationsWhereWritten : 1 = false;
+
+    /// Whether the variable that is instantiated in this context holds the
+    /// range of an expansion statement: the temporaries of the initializer live
+    /// as long as it does ([class.temporary]p9).
+    bool InitializesExpansionRange : 1 = false;
 
     /// True iff this record was pushed by BuildCXXDefaultInitExpr rebuilding
     /// a default member initializer that CWG2631 treats as its own,
@@ -18124,6 +18132,12 @@ public:
 
   StmtResult FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body);
 
+  /// The temporaries \p Temps, those of the range of an expansion statement or
+  /// of an element of an expansion-init-list, live as long as \p Var, which
+  /// that initializes ([class.temporary]p8, p9).
+  void extendTemporariesOfExpansion(VarDecl *Var,
+                                    ArrayRef<MaterializeTemporaryExpr *> Temps);
+
   StmtResult BuildCXXExpansionStmt(
       SourceLocation TemplateKWLoc, SourceLocation ForLoc,
       SourceLocation LParenLoc, Stmt *Init, Stmt *ExpansionVarStmt,
@@ -18158,7 +18172,8 @@ public:
       Expr *Range, Expr *Idx, VarDecl *ExpansionVar,
       ArrayRef<MaterializeTemporaryExpr *> LifetimeExtendTemps);
 
-  ExprResult BuildCXXIterableExpansionSelectExpr(VarDecl *DD, Expr *Impl);
+  ExprResult BuildCXXIterableExpansionSelectExpr(VarDecl *RangeVar,
+                                                 VarDecl *BeginVar, Expr *Impl);
 
   ExprResult BuildCXXDestructurableExpansionSelectExpr(DecompositionDecl *DD,
                                                        Expr *Idx,

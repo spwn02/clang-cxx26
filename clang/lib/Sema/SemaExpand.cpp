@@ -52,6 +52,20 @@ unsigned ExtractParmVarDeclDepth(Expr *E) {
   return 0;
 }
 
+/// The range of an expansion statement without the full-expression that it was
+/// parsed or transformed as. The initializer of the variable that holds the
+/// range is the full-expression: one inside of it would end the temporaries
+/// that live as long as the variable with the initializer.
+Expr *takeRangeOfFullExpr(Sema &S, Expr *Range) {
+  auto *Full = dyn_cast<ExprWithCleanups>(Range);
+  if (!Full)
+    return Range;
+  S.Cleanup.setExprNeedsCleanups(Full->cleanupsHaveSideEffects());
+  S.ExprCleanupObjects.append(Full->getObjects().begin(),
+                              Full->getObjects().end());
+  return Full->getSubExpr();
+}
+
 ExprResult makeIterableExpansionSizeExpr(Sema &S, VarDecl *RangeVar) {
   auto Ctx = Sema::ExpressionEvaluationContext::PotentiallyEvaluated;
   if (RangeVar->isConstexpr())
@@ -144,6 +158,7 @@ bool tryMakeCXXIterableExpansionSelectExpr(
   if (ExpansionVar->isConstexpr())
     Ctx = Sema::ExpressionEvaluationContext::ImmediateFunctionContext;
   EnterExpressionEvaluationContext ExprEvalCtx(S, Ctx);
+  llvm::SaveAndRestore<DeclContext *> StatementContext(S.CurContext);
 
   if (Range->getType()->isArrayType())
     return false;
@@ -190,21 +205,6 @@ bool tryMakeCXXIterableExpansionSelectExpr(
     QualType CopyQT = Range->getType();
     if (ExpansionVar->isConstexpr())
       CopyQT = CopyQT.withConst();
-    // 'void' can't be copy-constructed OR referenced (deducing 'auto&&'
-    // against it is its own hard error, "cannot form a reference to
-    // 'void'"), so it must use the plain by-value spelling regardless of the
-    // check below -- it was never going to succeed as a range either way,
-    // and this just preserves whatever diagnostic it was already going to
-    // produce elsewhere (e.g. an unresolved-overloaded-function recovery
-    // expression) instead of pre-empting it with a less specific one.
-    bool CanCopyConstruct = Range->getType()->isVoidType();
-    if (!CanCopyConstruct && !Range->isLValue()) {
-      InitializedEntity Entity = InitializedEntity::InitializeTemporary(CopyQT);
-      InitializationKind Kind = InitializationKind::CreateCopy(
-          Range->getBeginLoc(), Range->getBeginLoc());
-      InitializationSequence Seq(S, Entity, Kind, Range);
-      CanCopyConstruct = !Seq.Failed();
-    }
     // [stmt.expand]: the range variable is 'decltype(auto) range =
     // (expansion-initializer)', so an lvalue range always denotes the
     // original object by reference. For a constexpr expansion variable the
@@ -239,21 +239,21 @@ bool tryMakeCXXIterableExpansionSelectExpr(
     RangeVar->setImplicit();
     if (ExpansionVar->isConstexpr())
       RangeVar->setConstexpr(true);
-    // Lvalue references need no lifetime extension. The non-lvalue path
-    // remains by-value, so its source temporary is not the range variable.
-    if (!BindByReference && !BindByRvalueReference && !CanCopyConstruct &&
-        !LifetimeExtendTemps.empty()) {
-      InitializedEntity Entity =
-          InitializedEntity::InitializeVariable(RangeVar);
-      for (auto *MTE : LifetimeExtendTemps)
-        MTE->setExtendingDecl(RangeVar, Entity.allocateManglingNumber());
-    }
+    // [class.temporary]p9: the temporaries live as long as the reference that
+    // the range initializes. One that is a prvalue initializes an object.
+    if (QT->isReferenceType())
+      S.extendTemporariesOfExpansion(RangeVar, LifetimeExtendTemps);
 
-    S.AddInitializerToDecl(RangeVar, Range, false);
+    S.AddInitializerToDecl(RangeVar, takeRangeOfFullExpr(S, Range), false);
     if (RangeVar->isInvalidDecl()) {
       SelectResult = ExprError();
       return true;
     }
+
+    // The iterator is declared once, in what the statement is in, as the
+    // structured binding of a destructuring statement is.
+    if (!ExpansionVar->isConstexpr())
+      S.CurContext = S.CurContext->getParent();
 
     DeclarationNameInfo Name(II, Range->getBeginLoc());
     VarRef = S.BuildDeclRefExpr(RangeVar,
@@ -276,6 +276,25 @@ bool tryMakeCXXIterableExpansionSelectExpr(
 
   // Assume an error, unless we write something else.
   SelectResult = ExprError();
+
+  // [stmt.expand]p5: `auto begin = begin-expr;` is in front of the
+  // instantiations, and is evaluated once. (Nothing can tell how often the one
+  // of a constexpr expansion variable is.)
+  VarDecl *BeginVar = nullptr;
+  if (!ExpansionVar->isConstexpr()) {
+    QualType BeginTy = S.Context.getAutoDeductType();
+    BeginVar = VarDecl::Create(
+        S.Context, RangeVar->getDeclContext(), Range->getBeginLoc(),
+        Range->getBeginLoc(), &S.PP.getIdentifierTable().get("__begin"),
+        BeginTy, S.Context.getTrivialTypeSourceInfo(BeginTy), SC_Auto);
+    BeginVar->setImplicit();
+    S.AddInitializerToDecl(BeginVar, Begin, /*DirectInit=*/false);
+    if (BeginVar->isInvalidDecl())
+      return true;
+    S.CurContext = StatementContext.get();
+    Begin = S.BuildDeclRefExpr(BeginVar, BeginVar->getType(), VK_LValue,
+                               Range->getBeginLoc());
+  }
 
   OverloadedOperatorKind Op = OO_Plus;
   DeclarationName OpName(S.Context.DeclarationNames.getCXXOperatorName(Op));
@@ -310,7 +329,8 @@ bool tryMakeCXXIterableExpansionSelectExpr(
   if (Impl.isInvalid())
     return true;
 
-  SelectResult = S.BuildCXXIterableExpansionSelectExpr(RangeVar, Impl.get());
+  SelectResult =
+      S.BuildCXXIterableExpansionSelectExpr(RangeVar, BeginVar, Impl.get());
   return true;
 }
 
@@ -329,8 +349,8 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
   if (isa<ExpansionStmtDecl>(S.CurContext))
     S.CurContext = S.CurContext->getParent();
 
-  UnsignedOrNone Arity = S.GetDecompositionElementCount(Range->getType(),
-                                                        Range->getBeginLoc());
+  UnsignedOrNone Arity = S.GetDecompositionElementCount(
+      Range->getType(), Range->getBeginLoc(), /*KeepQualifiers=*/true);
   if (!Arity) {
     // The count query can fail silently for scalar and union types. Use the
     // structured binding diagnostic for these invalid expansion initializers.
@@ -344,17 +364,14 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
   // [stmt.expand]p5: the bindings are those of `auto &&[u0, ...] = range`,
   // whatever the expansion variable is declared as: the range is not copied,
   // and the bindings of an lvalue name its elements. A constexpr expansion
-  // variable that is not a reference reads the elements of a constant, which
-  // are the same in a copy; the reference would have to refer to an object that
-  // a constant expression can refer to.
+  // variable that is not a reference reads the elements, which a constant
+  // expression cannot do with those of a temporary that is not const: the
+  // binding of a prvalue is the object then.
   QualType QT = S.Context.getAutoDeductType();
-  if (!ExpansionVar->isConstexpr())
+  if (!ExpansionVar->isConstexpr() || Range->isGLValue() ||
+      ExpansionVar->getType()->isReferenceType())
     QT = S.BuildReferenceType(QT, /*SpelledAsLValue=*/false,
                               Range->getBeginLoc(), DeclarationName());
-  else if (ExpansionVar->getType()->isReferenceType())
-    QT = S.BuildReferenceType(
-        QT, !ExpansionVar->getType()->isRValueReferenceType(),
-        Range->getBeginLoc(), DeclarationName());
 
   SmallVector<BindingDecl *, 4> Bindings;
   for (size_t k = 0; k < *Arity; ++k) {
@@ -372,13 +389,10 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
   if (ExpansionVar->isConstexpr())
     DD->setConstexpr(true);
 
-  if (!LifetimeExtendTemps.empty()) {
-    InitializedEntity Entity = InitializedEntity::InitializeVariable(DD);
-    for (auto *MTE : LifetimeExtendTemps)
-      MTE->setExtendingDecl(DD, Entity.allocateManglingNumber());
-  }
-
-  S.AddInitializerToDecl(DD, Range, false);
+  S.extendTemporariesOfExpansion(DD, LifetimeExtendTemps);
+  S.AddInitializerToDecl(DD, takeRangeOfFullExpr(S, Range), false);
+  if (DD->isInvalidDecl())
+    return ExprError();
 
   return CXXDestructurableExpansionSelectExpr::Create(S.Context, DD,
                                                       TParamRef, ExpansionVar);
@@ -391,8 +405,15 @@ StmtResult Sema::ActOnCXXExpansionStmt(
     Stmt *ExpansionVarStmt, SourceLocation ColonLoc, Expr *Range,
     SourceLocation RParenLoc, BuildForRangeKind Kind,
     ArrayRef<MaterializeTemporaryExpr *> LifetimeExtendTemps) {
-  if (!Range || Kind == BFRK_Check)
+  VarDecl *ExpansionVar = ExtractVarDecl(ExpansionVarStmt);
+  if (!ExpansionVar)
     return StmtError();
+  // The body is parsed after an error too, and can name the variable, which has
+  // no type without an initializer.
+  if (!Range || Kind == BFRK_Check) {
+    ActOnInitializerError(ExpansionVar);
+    return StmtError();
+  }
 
   // Build a 'DeclRefExpr' designating the template parameter '__N'.
   ExprResult ER = BuildDeclRefExpr(NTTP, Context.getSizeType(), VK_PRValue,
@@ -401,14 +422,12 @@ StmtResult Sema::ActOnCXXExpansionStmt(
     return StmtError();
   Expr *TParamRef = ER.get();
 
-  VarDecl *ExpansionVar = ExtractVarDecl(ExpansionVarStmt);
-  if (!ExpansionVar)
-    return StmtError();
-
   ER = BuildCXXExpansionSelectExpr(Range, TParamRef, ExpansionVar,
                                    LifetimeExtendTemps);
-  if (ER.isInvalid())
+  if (ER.isInvalid()) {
+    ActOnInitializerError(ExpansionVar);
     return StmtError();
+  }
   Expr *Select = ER.get();
 
   assert(!ExpansionVar->getInit());
@@ -419,6 +438,13 @@ StmtResult Sema::ActOnCXXExpansionStmt(
   return BuildCXXExpansionStmt(TemplateKWLoc, ForLoc, LParenLoc, Init,
                                ExpansionVarStmt, ColonLoc, RParenLoc,
                                TParamRef);
+}
+
+void Sema::extendTemporariesOfExpansion(
+    VarDecl *Var, ArrayRef<MaterializeTemporaryExpr *> Temps) {
+  InitializedEntity Entity = InitializedEntity::InitializeVariable(Var);
+  for (MaterializeTemporaryExpr *MTE : Temps)
+    MTE->setExtendingDecl(Var, Entity.allocateManglingNumber());
 }
 
 StmtResult Sema::BuildCXXExpansionStmt(SourceLocation TemplateKWLoc,
@@ -619,10 +645,12 @@ Sema::BuildCXXIndeterminateExpansionSelectExpr(
                                                      LifetimeExtendTemps);
 }
 
-ExprResult
-Sema::BuildCXXIterableExpansionSelectExpr(VarDecl *RangeVar, Expr *Impl) {
+ExprResult Sema::BuildCXXIterableExpansionSelectExpr(VarDecl *RangeVar,
+                                                     VarDecl *BeginVar,
+                                                     Expr *Impl) {
   if (Impl->isValueDependent())
-    return CXXIterableExpansionSelectExpr::Create(Context, RangeVar, Impl);
+    return CXXIterableExpansionSelectExpr::Create(Context, RangeVar, BeginVar,
+                                                  Impl);
 
   return Impl;
 }
@@ -641,28 +669,24 @@ Sema::BuildCXXDestructurableExpansionSelectExpr(DecompositionDecl *DD,
   unsigned I = ER.Val.getInt().getZExtValue();
   assert(I < DD->bindings().size());
 
-  SourceLocation Loc = Idx->getBeginLoc();
-  MarkAnyDeclReferenced(Loc, DD, true);
   BindingDecl *BD = DD->bindings()[I];
-  VarDecl *HoldingVar = BD->getHoldingVar();
-  // The variable that holds the element of a tuple-like constant is not
-  // constexpr: the constant expression that initializes it is evaluated again.
-  if (HoldingVar && DD->isConstexpr())
-    return HoldingVar->getInit();
-  if (HoldingVar)
+  SourceLocation Loc = BD->getLocation();
+  MarkAnyDeclReferenced(Loc, DD, true);
+  if (VarDecl *HoldingVar = BD->getHoldingVar())
     MarkAnyDeclReferenced(Loc, HoldingVar, true);
 
-  // [stmt.expand]p5: the element is `u` if the range is an lvalue, and
-  // `static_cast<decltype(u) &&>(u)` otherwise.
-  Expr *Element = BD->getBinding();
-  if (!DD->getType()->isRValueReferenceType() || !Element->isLValue() ||
-      BD->getType()->isLValueReferenceType())
+  // [stmt.expand]p5: the element is `u`, the name of the binding, if the range
+  // is an lvalue, and `static_cast<decltype(u) &&>(u)` otherwise. The type of a
+  // variable that is declared with decltype(auto) tells what is written.
+  ExprResult Element = BuildDeclarationNameExpr(
+      CXXScopeSpec(), DeclarationNameInfo(BD->getDeclName(), Loc), BD);
+  if (Element.isInvalid() || DD->getType()->isLValueReferenceType())
     return Element;
-  if (Element->refersToBitField())
-    return DefaultLvalueConversion(Element);
-  return ImplicitCastExpr::Create(Context, Element->getType(), CK_NoOp, Element,
-                                  /*BasePath=*/nullptr, VK_XValue,
-                                  FPOptionsOverride());
+  QualType T = BuildReferenceType(BD->getType(), /*SpelledAsLValue=*/false, Loc,
+                                  DeclarationName());
+  return BuildCXXNamedCast(
+      Loc, tok::kw_static_cast, Context.getTrivialTypeSourceInfo(T, Loc),
+      Element.get(), SourceRange(Loc, Loc), SourceRange(Loc, Loc));
 }
 
 ExprResult

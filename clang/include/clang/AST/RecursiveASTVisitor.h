@@ -3307,6 +3307,8 @@ DEF_TRAVERSE_STMT(CXXExpansionInitListExpr, {})
 DEF_TRAVERSE_STMT(CXXIndeterminateExpansionSelectExpr, {})
 DEF_TRAVERSE_STMT(CXXIterableExpansionSelectExpr, {
   TRY_TO(TraverseDecl(S->getRangeVar()));
+  if (VarDecl *Begin = S->getBeginVar())
+    TRY_TO(TraverseDecl(Begin));
 })
 DEF_TRAVERSE_STMT(CXXDestructurableExpansionSelectExpr, {
   TRY_TO(TraverseDecl(S->getDecompositionDecl()));

@@ -767,6 +767,7 @@ void ASTStmtReader::VisitCXXIterableExpansionSelectExpr(
 
   E->ImplExpr = Record.readExpr();
   E->RangeVar = readDeclAs<VarDecl>();
+  E->BeginVar = readDeclAs<VarDecl>();
 }
 
 void ASTStmtReader::VisitCXXDestructurableExpansionSelectExpr(

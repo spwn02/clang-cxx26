@@ -181,9 +181,10 @@ static void BuildParentMap(MapTy& M, Stmt* S,
   case Stmt::CXXIterableExpansionStmtClass:
   case Stmt::CXXInitListExpansionStmtClass: {
     // What the control flow graph has of an expansion statement is its
-    // init-statement, the declaration of the range or of its decomposition
-    // that the instantiations refer to, and the instantiations of the body,
-    // one for each element of the range. None of them is a child of the
+    // init-statement, the declaration of the range (and of the iterator to the
+    // begin of it) or of its decomposition that the instantiations refer to,
+    // and the instantiations of the body, one for each element of the range.
+    // None of them is a child of the
     // statement, whose children are the dependent pattern of the body.
     auto *Expansion = cast<CXXExpansionStmt>(S);
     auto Add = [&](Stmt *Child) {
@@ -202,8 +203,11 @@ static void BuildParentMap(MapTy& M, Stmt* S,
             dyn_cast_or_null<CXXDestructurableExpansionSelectExpr>(Select))
       Add(Destructurable->getDecompositionDecl()->getInit());
     else if (const auto *Iterable =
-                 dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select))
+                 dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select)) {
       Add(Iterable->getRangeVar()->getInit());
+      if (VarDecl *Begin = Iterable->getBeginVar())
+        Add(Begin->getInit());
+    }
     for (unsigned I = 0, N = Expansion->getNumInstantiations(); I != N; ++I)
       Add(Expansion->getInstantiation(I));
     break;

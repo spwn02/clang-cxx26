@@ -1106,6 +1106,12 @@ public:
   /// those of what the statement is in, and not of the context of the
   /// statement, which is dependent.
   StmtResult TransformExpansionInitStatement(Stmt *Init);
+
+  /// Transform the variable \p Var that holds the range of an expansion
+  /// statement (or the iterator to the begin of it), or the structured binding
+  /// of the range, which is declared in what the statement is in too. Returns
+  /// whether that failed.
+  bool TransformExpansionRange(VarDecl *Var);
   ExprResult TransformCXXNamedCastExpr(CXXNamedCastExpr *E);
 
   TemplateParameterList *TransformTemplateParameterList(
@@ -10840,9 +10846,27 @@ TreeTransform<Derived>::TransformExpansionInitStatement(Stmt *Init) {
 }
 
 template <typename Derived>
-StmtResult
-TreeTransform<Derived>::TransformCXXIndeterminateExpansionStmt(
-                                             CXXIndeterminateExpansionStmt *S) {
+bool TreeTransform<Derived>::TransformExpansionRange(VarDecl *Var) {
+  llvm::SaveAndRestore<DeclContext *> EnclosingContext(SemaRef.CurContext);
+  if (isa<ExpansionStmtDecl>(SemaRef.CurContext))
+    SemaRef.CurContext = SemaRef.CurContext->getParent();
+
+  // The temporaries live as long as the reference that the range initializes.
+  // The variable is an object if the range of a statement that iterates is a
+  // prvalue.
+  EnterExpressionEvaluationContext RangeContext(
+      getSema(), getSema().currentEvaluationContext().Context,
+      Sema::ReuseLambdaContextDecl);
+  getSema().currentEvaluationContext().InitializesExpansionRange =
+      isa<DecompositionDecl>(Var) || Var->getType()->isReferenceType();
+
+  Decl *New = getDerived().TransformDefinition(Var->getBeginLoc(), Var);
+  return !New || New->isInvalidDecl();
+}
+
+template <typename Derived>
+StmtResult TreeTransform<Derived>::TransformCXXIndeterminateExpansionStmt(
+    CXXIndeterminateExpansionStmt *S) {
   // Transform optional init-statement.
   Stmt *Init = S->getInit();
   if (Init) {
@@ -10908,7 +10932,7 @@ TreeTransform<Derived>::TransformCXXIterableExpansionStmt(
       Ctx = Sema::ExpressionEvaluationContext::ImmediateFunctionContext;
     EnterExpressionEvaluationContext ExprEvalCtx(getSema(), Ctx);
 
-    // Transform the range variable.
+    // Transform the range variable, and the one that holds the iterator.
     // This must be done only once per expansion-statement, so we do it here
     // rather than in the select-expression.
     {
@@ -10916,17 +10940,12 @@ TreeTransform<Derived>::TransformCXXIterableExpansionStmt(
       while (const auto *WithCleanups = dyn_cast<ExprWithCleanups>(Init))
         Init = WithCleanups->getSubExpr();
 
-      // (Declared in what the statement is in, see
-      // TransformExpansionInitStatement.)
-      llvm::SaveAndRestore<DeclContext *> EnclosingContext(SemaRef.CurContext);
-      if (isa<ExpansionStmtDecl>(SemaRef.CurContext))
-        SemaRef.CurContext = SemaRef.CurContext->getParent();
-      if (auto *Select = cast<CXXIterableExpansionSelectExpr>(Init)) {
-        auto *New = getDerived().TransformDefinition(Select->getBeginLoc(),
-                                                     Select->getRangeVar());
-        if (!New || New->isInvalidDecl())
-          return StmtError();
-      }
+      auto *Select = cast<CXXIterableExpansionSelectExpr>(Init);
+      if (TransformExpansionRange(Select->getRangeVar()))
+        return StmtError();
+      if (VarDecl *Begin = Select->getBeginVar();
+          Begin && TransformExpansionRange(Begin))
+        return StmtError();
     }
 
     SR = getDerived().TransformStmt(S->getExpansionVarStmt(),
@@ -10940,6 +10959,8 @@ TreeTransform<Derived>::TransformCXXIterableExpansionStmt(
     ExprResult Size = getDerived().TransformExpr(cast<Expr>(S->getSizeExpr()));
     if (TParamRef.isInvalid() || Size.isInvalid())
       return StmtError();
+    // The iterators can have destructors.
+    Size = SemaRef.MaybeCreateExprWithCleanups(Size);
 
     SR = SemaRef.BuildCXXIterableExpansionStmt(S->getTemplateKWLoc(),
                                                S->getForLoc(),
@@ -10985,17 +11006,9 @@ TreeTransform<Derived>::TransformCXXDestructurableExpansionStmt(
     while (const auto *WithCleanups = dyn_cast<ExprWithCleanups>(Init))
       Init = WithCleanups->getSubExpr();
 
-    // (Declared in what the statement is in, see
-    // TransformExpansionInitStatement.)
-    llvm::SaveAndRestore<DeclContext *> EnclosingContext(SemaRef.CurContext);
-    if (isa<ExpansionStmtDecl>(SemaRef.CurContext))
-      SemaRef.CurContext = SemaRef.CurContext->getParent();
-    if (auto *Select = cast<CXXDestructurableExpansionSelectExpr>(Init)) {
-      auto *New = getDerived().TransformDefinition(
-          Select->getBeginLoc(), Select->getDecompositionDecl());
-      if (!New || New->isInvalidDecl())
-        return StmtError();
-    }
+    if (TransformExpansionRange(cast<CXXDestructurableExpansionSelectExpr>(Init)
+                                    ->getDecompositionDecl()))
+      return StmtError();
   }
 
   // Transform expansion variable declaration (e.g., could have dependent type).
@@ -11101,6 +11114,9 @@ TreeTransform<Derived>::TransformCXXIndeterminateExpansionSelectExpr(
 
     Range = getDerived().TransformExpr(E->getRangeExpr());
   }
+  // The temporaries of the range (see Sema::InstantiateVariableInitializer).
+  auto LifetimeExtendTemps =
+      std::move(SemaRef.currentEvaluationContext().ForRangeLifetimeExtendTemps);
   Range = SemaRef.MaybeCreateExprWithCleanups(Range);
 
   VarDecl *ExpansionVar = cast<VarDecl>(getDerived().TransformDecl(
@@ -11109,13 +11125,6 @@ TreeTransform<Derived>::TransformCXXIndeterminateExpansionSelectExpr(
   ExprResult Idx = getDerived().TransformExpr(E->getIdxExpr());
   if (Range.isInvalid() || Idx.isInvalid())
     return ExprError();
-
-  SmallVector<MaterializeTemporaryExpr *> LifetimeExtendTemps;
-  for (auto *MTE : E->getLifetimeExtendTemps())
-    if (ExprResult ER = getDerived().TransformExpr(MTE); ER.isInvalid())
-      return ExprError();
-    else if (auto *New = dyn_cast<MaterializeTemporaryExpr>(ER.get()))
-      LifetimeExtendTemps.push_back(New);
 
   return SemaRef.BuildCXXExpansionSelectExpr(Range.get(), Idx.get(),
                                              ExpansionVar,
@@ -11130,12 +11139,19 @@ TreeTransform<Derived>::TransformCXXIterableExpansionSelectExpr(
   if (!New || New->isInvalidDecl())
     return ExprError();
 
+  Decl *NewBegin = nullptr;
+  if (VarDecl *Begin = E->getBeginVar()) {
+    NewBegin = getDerived().TransformDecl(E->getBeginLoc(), Begin);
+    if (!NewBegin || NewBegin->isInvalidDecl())
+      return ExprError();
+  }
+
   ExprResult Impl = getDerived().TransformExpr(E->getImplExpr());
   if (Impl.isInvalid())
     return ExprError();
 
-  return SemaRef.BuildCXXIterableExpansionSelectExpr(cast<VarDecl>(New),
-                                                     Impl.get());
+  return SemaRef.BuildCXXIterableExpansionSelectExpr(
+      cast<VarDecl>(New), cast_or_null<VarDecl>(NewBegin), Impl.get());
 }
 
 template <typename Derived>

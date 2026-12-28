@@ -202,6 +202,9 @@ private:
                    dyn_cast_or_null<CXXIterableExpansionSelectExpr>(Select)) {
       if (!TraverseDecl(Iterable->getRangeVar()))
         return false;
+      if (VarDecl *Begin = Iterable->getBeginVar();
+          Begin && !TraverseDecl(Begin))
+        return false;
     }
 
     for (unsigned I = 0, N = S->getNumInstantiations(); I != N; ++I)
