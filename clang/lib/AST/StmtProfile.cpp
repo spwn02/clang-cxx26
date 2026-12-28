@@ -349,6 +349,11 @@ namespace {
     llvm::DenseMap<const void *, unsigned> TypeHashes;
 
   public:
+    /// The predicate that is profiled, as it is written (structural profile).
+    SourceRange Written;
+
+    SourceRange getWrittenRange() const override { return Written; }
+
     StmtProfilerWithPointers(llvm::FoldingSetNodeID &ID,
                              const ASTContext &Context, bool Canonical,
                              bool ProfileLambdaExpr, bool Structural = false)
@@ -639,6 +644,7 @@ namespace {
           auto [Known, IsNew] = TypeHashes.try_emplace(T.getAsOpaquePtr(), 0);
           if (IsNew) {
             ODRHash TypeHash;
+            TypeHash.setWrittenRange(getWrittenRange());
             TypeHash.AddQualType(T);
             Known->second = TypeHash.CalculateHash();
           }
@@ -4284,6 +4290,7 @@ bool clang::hasSameContractPredicate(const ASTContext &Context, const Expr *X,
                                       /*ProfileLambdaExpr=*/false,
                                       /*Structural=*/true);
     Profiler.Textual = true;
+    Profiler.Written = E->getSourceRange();
     Profiler.Visit(E);
   }
   return IDX == IDY;

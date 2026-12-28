@@ -1093,6 +1093,27 @@ void ODRHash::AddDecl(const Decl *D) {
     return;
   }
 
+  // The predicate of a contract is the same with another name for a parameter
+  // of the template that has the contract ([dcl.contract.func]p7): what the
+  // code that is hashed does not declare itself is told by its position.
+  if (WrittenRange.isValid() && D->isTemplateParameter() &&
+      !D->getASTContext().getSourceManager().isPointWithin(
+          D->getLocation(), WrittenRange.getBegin(), WrittenRange.getEnd())) {
+    auto AddPosition = [&](unsigned Depth, unsigned Index) {
+      ID.AddInteger(Depth);
+      ID.AddInteger(Index);
+    };
+    ID.AddInteger(D->getKind());
+    if (const auto *Type = dyn_cast<TemplateTypeParmDecl>(D))
+      AddPosition(Type->getDepth(), Type->getIndex());
+    else if (const auto *Value = dyn_cast<NonTypeTemplateParmDecl>(D))
+      AddPosition(Value->getDepth(), Value->getIndex());
+    else
+      AddPosition(cast<TemplateTemplateParmDecl>(D)->getDepth(),
+                  cast<TemplateTemplateParmDecl>(D)->getIndex());
+    return;
+  }
+
   if (auto *FD = dyn_cast<FunctionDecl>(D))
     AddDeclarationNameInfo(FD->getNameInfo());
   else
