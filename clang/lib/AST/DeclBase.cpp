@@ -434,7 +434,8 @@ bool Decl::isInLocalScopeForInstantiation() const {
   if (!LDC->isDependentContext())
     return false;
   while (true) {
-    if (LDC->isFunctionOrMethod())
+    // (An expansion statement is a statement of a function.)
+    if (LDC->isFunctionOrMethod() || isa<ExpansionStmtDecl>(LDC))
       return true;
     if (!isa<TagDecl>(LDC))
       return false;
