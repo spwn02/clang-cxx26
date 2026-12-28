@@ -4455,9 +4455,15 @@ QualType TemplateInstantiator::TransformFunctionProtoType(TypeLocBuilder &TLB,
   // In that case, TemplateInstantiator::TransformLambdaExpr will
   // have already pushed a scope for this prototype, so don't create
   // a second one.
+  //
+  // Any other function type in the lambda needs one of its own: it can be
+  // transformed twice, as the modified and as the equivalent type of an
+  // attributed type.
   LocalInstantiationScope *Current = getSema().CurrentInstantiationScope;
   std::optional<LocalInstantiationScope> Scope;
-  if (!Current || !Current->isLambdaOrBlock())
+  const ParmVarDecl *FirstParam = TL.getNumParams() ? TL.getParam(0) : nullptr;
+  if (!Current || !Current->isLambdaOrBlock() ||
+      (FirstParam && !isLambdaCallOperator(FirstParam->getDeclContext())))
     Scope.emplace(SemaRef, /*CombineWithOuterScope=*/true);
 
   return inherited::TransformFunctionProtoType(
