@@ -5970,15 +5970,17 @@ void Sema::addInstantiatedLocalVarsToScope(FunctionDecl *Function,
     VarDecl *VD = cast<VarDecl>(decl);
     IdentifierInfo *II = VD->getIdentifier();
 
+    // (Another block can have a variable of the same name: the instantiation
+    // is the one that is declared at the same place.)
     auto it = llvm::find_if(Function->decls(), [&](Decl *inst) {
       VarDecl *InstVD = dyn_cast<VarDecl>(inst);
       return InstVD && InstVD->isLocalVarDecl() &&
-             InstVD->getIdentifier() == II;
+             InstVD->getIdentifier() == II &&
+             InstVD->getLocation() == VD->getLocation();
     });
 
     if (it == Function->decls().end())
       continue;
-
 
     Scope.InstantiatedLocal(VD, *it);
     LSI->addCapture(cast<VarDecl>(*it), /*isBlock=*/false, /*isByref=*/false,
