@@ -24534,42 +24534,103 @@ public:
     // will be evaluated and folded to a value.
   }
 
-  /// The bodies of the member functions of a class that the expression
-  /// declares (a local class of a do-expression) are part of what it
-  /// evaluates, though they are not in its tree: their parse had no use of the
-  /// default argument or of the default member initializer to mark what they
-  /// name, and nothing else will. The variables and the parameters that such a
-  /// body declares are marked used by the body they are in (see
-  /// VisitDeclRefExpr).
+  /// What the member functions of a class that the expression declares (a local
+  /// class of a do-expression) evaluate is part of what the expression
+  /// evaluates, though it is not in its tree: the bodies, the initializers of
+  /// the constructors, the default arguments of the parameters, the classes
+  /// that they declare in turn. Their parse had no use of the default argument
+  /// or of the default member initializer to mark what they name, and nothing
+  /// else will. The variables and the parameters that such a member declares
+  /// are marked used by the member they are in (see VisitDeclRefExpr).
+  void visitLocalClassMembers(const CXXRecordDecl *RD) {
+    if (!RD || !RD->isCompleteDefinition() || RD->isDependentContext())
+      return;
+    for (Decl *Member : RD->decls()) {
+      if (auto *Nested = dyn_cast<CXXRecordDecl>(Member)) {
+        // (Not the name of the class that is injected into it.)
+        if (!Nested->isInjectedClassName())
+          visitLocalClassMembers(Nested);
+        continue;
+      }
+      auto *Method = dyn_cast<CXXMethodDecl>(Member);
+      if (!Method || !Method->isThisDeclarationADefinition())
+        continue;
+      ++MethodBodyDepth;
+      for (const ParmVarDecl *Param : Method->parameters())
+        if (Param->hasDefaultArg() && !Param->hasUnparsedDefaultArg() &&
+            !Param->hasUninstantiatedDefaultArg())
+          visitStmt(const_cast<Expr *>(Param->getDefaultArg()));
+      if (auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
+        for (const CXXCtorInitializer *Init : Constructor->inits())
+          if (Init->getInit())
+            visitStmt(Init->getInit());
+      if (Method->getBody())
+        visitStmt(Method->getBody());
+      --MethodBodyDepth;
+    }
+  }
+
+  /// An expansion statement is not in the children of its declaration: what it
+  /// declares (the range, or the decomposition that the expansions name) and
+  /// the statements that it expands to are what is evaluated.
+  void visitExpansionStmt(const ExpansionStmtDecl *Decl) {
+    CXXExpansionStmt *Expansion = Decl->getStmt();
+    if (!Expansion)
+      return;
+    visitStmt(Expansion->getInit());
+    for (unsigned I = 0, N = Expansion->getNumInstantiations(); I != N; ++I)
+      visitStmt(Expansion->getInstantiation(I));
+  }
+
   void VisitDeclStmt(DeclStmt *Node) {
     Inherited::VisitDeclStmt(Node);
     for (Decl *D : Node->decls()) {
-      const auto *RD = dyn_cast<CXXRecordDecl>(D);
-      if (!RD || !RD->isCompleteDefinition() || RD->isDependentContext())
-        continue;
-      for (Decl *Member : RD->decls()) {
-        auto *Method = dyn_cast<CXXMethodDecl>(Member);
-        if (!Method || !Method->isThisDeclarationADefinition() ||
-            !Method->getBody())
-          continue;
-        ++MethodBodyDepth;
-        visitStmt(Method->getBody());
-        --MethodBodyDepth;
-      }
+      visitLocalClassMembers(dyn_cast<CXXRecordDecl>(D));
+      if (const auto *Expansion = dyn_cast<ExpansionStmtDecl>(D))
+        visitExpansionStmt(Expansion);
     }
+  }
+
+  /// Whether what is declared in \p DC belongs to a do-expression body: the
+  /// context is the function of the body, or the declaration of an expansion
+  /// statement in it.
+  static bool isDeclaredByBody(const DeclContext *DC) {
+    while (DC && isa<ExpansionStmtDecl>(DC))
+      DC = DC->getParent();
+    return isDoExprBodyContext(DC);
   }
 
   void VisitDeclRefExpr(DeclRefExpr *E) {
     // A variable that a member function of a local class declares is not
     // captured by anything: the function is its scope, which the use that is
     // marked is not (a capture would be of a variable of another function).
-    if (MethodBodyDepth != 0)
+    if (MethodBodyDepth != 0) {
       if (VarDecl *VD = dyn_cast<VarDecl>(E->getDecl()))
         if (VD->hasLocalStorage() && VD->isLocalVarDeclOrParm() &&
-            !isDoExprBodyContext(VD->getDeclContext())) {
+            !isDeclaredByBody(VD->getDeclContext())) {
           VD->markUsed(S.Context);
           return;
         }
+      // The variable that a structured binding names is the one that the
+      // binding declaration declares, or the one that holds the reference of a
+      // tuple-like one: the expression of the binding names it, and nothing
+      // else marks it.
+      if (BindingDecl *BD = dyn_cast<BindingDecl>(E->getDecl()))
+        if (!isDeclaredByBody(BD->getDeclContext())) {
+          BD->setReferenced();
+          visitBinding(BD);
+          return;
+        }
+    }
+
+    // A structured binding that the body declares is no more than a name for
+    // what the expression of the binding names (the declaration, or the
+    // variable that holds the reference): at the parse of a body that is the
+    // default argument, or the default member initializer, nothing evaluated
+    // the use of those, the declaration of a loop variable included.
+    if (BindingDecl *BD = dyn_cast<BindingDecl>(E->getDecl()))
+      if (isDeclaredByBody(BD->getDeclContext()))
+        visitBinding(BD);
 
     // If we were asked not to visit local variables, don't. A variable
     // declared in a do-expression body is an exception: the caller skips
@@ -24577,19 +24638,33 @@ public:
     // a do-expression body is part of the expression being visited, so
     // nothing else will ever mark its declarations used and CodeGen asserts
     // when it reaches one that was not. The variables of a match expression
-    // are the same: the expression declares them.
+    // are the same: the expression declares them. A structured binding is a
+    // local as the variable that it names is (a default argument that is
+    // instantiated declares into the function that it is the default argument
+    // of, and the instantiation has marked what it names: the context here is
+    // the one of the caller, which is not where the binding is declared).
     if (SkipLocalVariables) {
-      if (VarDecl *VD = dyn_cast<VarDecl>(E->getDecl()))
-        if (VD->hasLocalStorage() &&
-            !isDoExprBodyContext(VD->getDeclContext()) &&
-            !DeclaredByVisitedExpr.contains(VD))
-          return;
+      ValueDecl *Named = E->getDecl();
+      if (isa<VarDecl, BindingDecl>(Named))
+        if (VarDecl *VD = Named->getPotentiallyDecomposedVarDecl())
+          if (VD->hasLocalStorage() &&
+              !isDeclaredByBody(VD->getDeclContext()) &&
+              !DeclaredByVisitedExpr.contains(VD))
+            return;
     }
 
     // FIXME: This can trigger the instantiation of the initializer of a
     // variable, which can cause the expression to become value-dependent
     // or error-dependent. Do we need to propagate the new dependence bits?
     S.MarkDeclRefReferenced(E);
+  }
+
+  void visitBinding(BindingDecl *BD) {
+    if (Expr *Binding = BD->getBinding())
+      Visit(Binding);
+    if (VarDecl *Holding = BD->getHoldingVar())
+      if (Expr *Init = Holding->getInit())
+        Visit(Init);
   }
 
   void VisitMemberExpr(MemberExpr *E) {

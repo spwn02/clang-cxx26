@@ -1124,11 +1124,23 @@ void CXXNameMangler::mangleNameWithAbiTags(GlobalDecl GD,
   const DeclContext *DC = Context.getEffectiveDeclContext(ND);
   bool IsLambda = isLambda(ND);
 
+  // The function that holds the body of a do-expression, or of a match
+  // expression, that is not in a function (see FunctionDecl::isDoExprBody) is
+  // not a declaration of an entity that is extern: when it is made in a
+  // function (the body of a match in a default argument is, when the default
+  // argument is instantiated) it is a local entity of that function, and what
+  // the body declares is named by the function: the name has the function in
+  // it, and two functions that have a local class of the same name have two.
+  bool IsDoExprBody = false;
+  if (const auto *FD = dyn_cast<FunctionDecl>(ND))
+    IsDoExprBody = FD->isDoExprBody();
+
   // If this is an extern variable declared locally, the relevant DeclContext
   // is that of the containing namespace, or the translation unit.
   // FIXME: This is a hack; extern variables declared locally should have
   // a proper semantic declaration context!
-  if (isLocalContainerContext(DC) && ND->hasLinkage() && !IsLambda)
+  if (isLocalContainerContext(DC) && ND->hasLinkage() && !IsLambda &&
+      !IsDoExprBody)
     while (!DC->isNamespace() && !DC->isTranslationUnit())
       DC = Context.getEffectiveParentContext(DC);
   else if (GetLocalClassDecl(ND) &&

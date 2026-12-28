@@ -639,6 +639,16 @@ bool Sema::isInjectedIntoSpecialization(
   if (!Spec || !Pattern)
     return false;
 
+  // The function of the body of a variable template that is a member of the
+  // class template (buildHiddenBodyContext) is in no lookup, and it is not
+  // injected: it is made when the variable template is specialized, in the
+  // class that the specialization is a member of, and what its body declares
+  // names the parameters of the class as much as those of the variable
+  // template. The arguments of the class are the outer levels.
+  if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(Pattern))
+    if (FTD->getTemplatedDecl()->isDoExprBody())
+      return false;
+
   // A member instantiated from the class template pattern keeps a link back to
   // it; an injected one never had a counterpart in the pattern.
   if (Pattern->getInstantiatedFromMemberTemplate())

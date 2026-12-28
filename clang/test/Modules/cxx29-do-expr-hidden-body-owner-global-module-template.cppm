@@ -38,12 +38,12 @@ import b;
 int use() { return fa() + fb() + vt<int> + vt<short *> + hx; }
 
 // A-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIlEvvEN1L1fEv(
-// A-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtP{{[0-9A-F]+}}IcEvvEN1L1fEv(
+// A-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIPcEIcEvvEN1L1fEv(
 // A-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2hxvEN1L1fEv(
 // A-DAG: define linkonce_odr {{.*}} @_ZZN1WIlE14__do_expr_bodyB2smEvEN1L1fEv(
 // B-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIlEvvEN1L1fEv(
-// B-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtP{{[0-9A-F]+}}IcEvvEN1L1fEv(
+// B-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIPcEIcEvvEN1L1fEv(
 // B-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2hxvEN1L1fEv(
 // B-DAG: define linkonce_odr {{.*}} @_ZZN1WIsE14__do_expr_bodyB2smEvEN1L1fEv(
 // U-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIiEvvEN1L1fEv(
-// U-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtP{{[0-9A-F]+}}IsEvvEN1L1fEv(
+// U-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIPsEIsEvvEN1L1fEv(

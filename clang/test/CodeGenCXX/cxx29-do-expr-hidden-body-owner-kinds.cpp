@@ -81,12 +81,15 @@ int use() { return lead + touch_ns() + touch_tmpl() + touch_cls() + touch_misc()
 
 // A variable template: the arguments are in the name, and so are the arguments
 // of a partial specialization (`vt<int *>` and `vt<int &>` have both `int`, and
-// neither is `vt<int>`); a specialization that is written is told by its own.
+// neither is `vt<int>`): the name of the instance of the partial specialization
+// is the one that the ABI gives it, so is the name of a specialization that is
+// written, and the name of what the body declares has it.
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIiEvvEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIlEvvEN1L1fEv(
-// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtP{{[0-9A-F]+}}IiEvvEN1L1fEv(
-// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtP{{[0-9A-F]+}}IcEvvEN1L1fEv(
-// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB{{[0-9]+}}vtX{{[0-9A-F]+}}vEN1L1fEv(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIPiEIiEvvEN1L1fEv(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIPcEIcEvvEN1L1fEv(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB12vtP_Z2vtIRiEIiEvvEN1L1fEv(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB11vtX_Z2vtIcEvEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB3vtaIiEvvEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB3vtaIlEvvEN1L1fEv(
 

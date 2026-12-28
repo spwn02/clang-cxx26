@@ -18,6 +18,8 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/GlobalDecl.h"
+#include "clang/AST/Mangle.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
@@ -32,7 +34,6 @@
 #include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
-#include "llvm/Support/xxhash.h"
 
 using namespace clang;
 
@@ -392,9 +393,11 @@ static const NamedDecl *getHiddenBodyOwner(Sema &S) {
 /// the partial specialization (`T` of `vt<T *>`), and `vt<int>` and `vt<int *>`
 /// have both `int`; and one that is written (`template <> int vt<char>`) is not
 /// a specialization of a function template. What tells these from the others is
-/// a hash of the arguments that the declaration has (those of the partial
-/// specialization, or of the specialization), which does not depend on what
-/// else the translation unit has.
+/// the name that the mangler gives the specialization, which has the arguments
+/// that it has (not what they are printed as: two types that are local to two
+/// functions can be spelled the same, and the printed name of a closure type
+/// has the path of the file that the header was found by). It does not depend
+/// on what else the translation unit has.
 static std::string getHiddenBodyOwnerTag(ASTContext &Context,
                                          const NamedDecl *Owner) {
   if (const auto *Decomposition = dyn_cast<DecompositionDecl>(Owner)) {
@@ -409,29 +412,31 @@ static std::string getHiddenBodyOwnerTag(ASTContext &Context,
   }
   if (const auto *Spec = dyn_cast<VarTemplateSpecializationDecl>(Owner)) {
     if (!isa<VarTemplatePartialSpecializationDecl>(Spec)) {
-      const TemplateArgumentList *Args = nullptr;
       char Kind = 0;
-      if (Spec->isExplicitSpecialization()) {
-        Args = &Spec->getTemplateArgs();
+      if (Spec->isExplicitSpecialization())
         Kind = 'X';
-      } else if (const auto *Partial =
-                     Spec->getSpecializedTemplateOrPartial()
-                         .dyn_cast<VarTemplatePartialSpecializationDecl *>()) {
-        Args = &Partial->getTemplateArgs();
+      else if (isa<VarTemplatePartialSpecializationDecl *>(
+                   Spec->getSpecializedTemplateOrPartial()))
         Kind = 'P';
-      }
-      if (Args) {
-        std::string Printed;
-        llvm::raw_string_ostream OS(Printed);
-        PrintingPolicy Policy(Context.getLangOpts());
-        for (const TemplateArgument &Arg : Args->asArray()) {
-          Context.getCanonicalTemplateArgument(Arg).print(Policy, OS,
-                                                          /*IncludeType=*/true);
-          OS << ',';
-        }
-        return (Owner->getName() + Twine(Kind) +
-                llvm::utohexstr(llvm::xxh3_64bits(Printed)))
-            .str();
+      if (Kind) {
+        // The specialization is what the ABI says it is: the name that the
+        // mangler gives it, which has the arguments in it as the mangler writes
+        // them (a type that is local to a function and a closure type are told
+        // from the others by the function and by the number, and not by the
+        // way that they are spelled, or by the file that has them).
+        // (The Itanium mangler whichever the target: the name is one of the
+        // same program on every target. A specialization that the mangler
+        // cannot mangle is diagnosed where it is emitted, not here.)
+        DiagnosticsEngine &Diags = Context.getDiagnostics();
+        bool WereSuppressed = Diags.getSuppressAllDiagnostics();
+        Diags.setSuppressAllDiagnostics(true);
+        std::unique_ptr<ItaniumMangleContext> Mangler(
+            ItaniumMangleContext::create(Context, Diags));
+        SmallString<128> Mangled;
+        llvm::raw_svector_ostream OS(Mangled);
+        Mangler->mangleName(GlobalDecl(Spec), OS);
+        Diags.setSuppressAllDiagnostics(WereSuppressed);
+        return (Owner->getName() + Twine(Kind) + Mangled).str();
       }
     }
   }
@@ -555,6 +560,26 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
     else if (const auto *VT = Pattern.dyn_cast<VarTemplateDecl *>())
       Params = VT->getTemplateParameters();
   }
+  // A body that is in the default argument of a function template, which is
+  // parsed before the function is made (in the namespace that it is in, a
+  // context that is not a dependent one), is in a dependent context all the
+  // same: what it declares depends on the template parameters, and is made
+  // again for each specialization. The function is the pattern of a function
+  // template that has no parameters of its own, which is all it takes to tell
+  // it from a function of the program; the specializations that need the
+  // arguments find them in the function that the default argument is
+  // instantiated in. (Only there: a default argument is not evaluated where it
+  // is written. A match in the argument of an alias template, in a
+  // noexcept-specifier or in any other expression that is evaluated when the
+  // template is declared, when nothing in it depends on the parameters, is
+  // selected there, which it cannot be when it is left to the instantiation.)
+  if (!Params && !S.inTemplateInstantiation() && S.getCurScope() &&
+      !S.CurContext->isDependentContext() &&
+      S.getTemplateDepth(S.getCurScope()) != 0 &&
+      isa_and_nonnull<ParmVarDecl>(
+          S.currentEvaluationContext().ManglingContextDecl))
+    Params = TemplateParameterList::Create(Context, Loc, Loc, {}, Loc,
+                                           /*RequiresClause=*/nullptr);
   if (Params) {
     // (The pattern of a specialization is made for it, and nothing else has
     // it: the function template is only what the members of the local class

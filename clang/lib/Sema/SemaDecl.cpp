@@ -15203,6 +15203,23 @@ StmtResult Sema::ActOnCXXForRangeIdentifier(Scope *S, SourceLocation IdentLoc,
                                                       : IdentLoc);
 }
 
+/// Whether \p S has a match expression that was not expanded where it is
+/// written (see Sema::ActOnMatchSelectExpr): it has no cases that can be
+/// evaluated until a transformation makes them.
+static bool hasMatchLeftForInstantiation(const Stmt *S) {
+  if (!S)
+    return false;
+  if (const auto *Select = dyn_cast<MatchSelectExpr>(S))
+    if (Select->getCaseInstantiations().empty() && !Select->getCases().empty())
+      return true;
+  if (const auto *Test = dyn_cast<MatchTestExpr>(S))
+    if (Test->getInstantiations().empty())
+      return true;
+  return llvm::any_of(S->children(), [](const Stmt *Child) {
+    return hasMatchLeftForInstantiation(Child);
+  });
+}
+
 void Sema::CheckCompleteVariableDeclaration(VarDecl *var) {
   if (var->isInvalidDecl()) return;
 
@@ -15369,9 +15386,22 @@ void Sema::CheckCompleteVariableDeclaration(VarDecl *var) {
     Diag(var->getLocation(), diag::err_constexpr_var_requires_const_init)
         << var;
 
+  // The initializer of a partial specialization is the one of a template, as
+  // the initializer of the primary template is (that one is not checked: see
+  // VarDecl::checkForConstantInitialization). A match in it that is left for
+  // the instantiation (see isMatchLeftForInstantiation: a pattern that depends
+  // on the parameters, or the alternatives of an or-pattern that declares
+  // variables) has no cases that can be evaluated until the specialization
+  // makes them, and that is not a failure of the initializer to be a constant
+  // expression.
+  bool MatchIsLeftForInstantiation =
+      Init && isa<VarTemplatePartialSpecializationDecl>(var) &&
+      hasMatchLeftForInstantiation(Init);
+
   // Check whether the initializer is sufficiently constant.
   if ((getLangOpts().CPlusPlus || (getLangOpts().C23 && var->isConstexpr())) &&
       !type->isDependentType() && Init && !Init->isValueDependent() &&
+      !MatchIsLeftForInstantiation &&
       (GlobalStorage || var->isConstexpr() ||
        var->mightBeUsableInConstantExpressions(Context))) {
     // If this variable might have a constant initializer or might be usable in

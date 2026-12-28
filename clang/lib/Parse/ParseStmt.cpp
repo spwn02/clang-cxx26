@@ -3503,8 +3503,24 @@ ExprResult Parser::ParseDoExpression() {
   // A label is declared in the scope of the function it is in: where there is
   // none (namespace scope, a default member initializer, a default argument),
   // the body has one of its own, as the function context it has.
+  //
+  // The function that a class is in (a local class) is not the function of a
+  // body that is in the class (a default member initializer, a default argument
+  // of one of its members): a class that the body declares is a local class of
+  // the body, as it is where the class that has the body is not a local one,
+  // and is not a nested class of the class that has the body (the scopes that
+  // tell the two apart stop at a function scope).
+  bool InFunction = false;
+  for (const Scope *S = getCurScope(); S; S = S->getParent()) {
+    if (S->isFunctionScope()) {
+      InFunction = true;
+      break;
+    }
+    if (S->isClassScope())
+      break;
+  }
   unsigned DoExprScopeFlags = Scope::DeclScope;
-  if (!getCurScope()->getFnParent())
+  if (!InFunction)
     DoExprScopeFlags |= Scope::FnScope;
   ParseScope DoExprScope(this, DoExprScopeFlags);
 
