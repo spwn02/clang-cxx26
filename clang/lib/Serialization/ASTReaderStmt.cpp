@@ -5401,7 +5401,10 @@ Done:
     auto Declared = std::stable_partition(
         PendingDeducedVarTypes.begin() + FirstPendingVarType,
         PendingDeducedVarTypes.end(), [](const PendingVarType &Pending) {
-          return !isDoExprBodyContext(Pending.first->getDeclContext());
+          const DeclContext *DC = Pending.first->getDeclContext();
+          while (isa<ExpansionStmtDecl>(DC))
+            DC = DC->getParent();
+          return !isDoExprBodyContext(DC);
         });
     // Taken out of the list before any type is read: reading one adds to the
     // list, and can read a statement that takes its own out of it.

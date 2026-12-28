@@ -16,13 +16,14 @@
 #define LLVM_CLANG_AST_ODRHASH_H
 
 #include "clang/AST/DeclarationName.h"
-#include "clang/AST/Type.h"
 #include "clang/AST/TemplateBase.h"
+#include "clang/AST/Type.h"
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/PointerUnion.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace clang {
@@ -59,6 +60,11 @@ class ODRHash {
   // deserialized can do (the body is read lazily from the call operator).
   bool HashLambdaBodies = false;
 
+  // Whether what is added is a part of a type or a template argument (with the
+  // bodies of lambda-expressions only): an expression in it is the one that
+  // the canonical type was made with, maybe that of another declaration.
+  bool InCanonicalType = false;
+
   // The code that is hashed, as it is written (see setWrittenRange).
   SourceRange WrittenRange;
 
@@ -73,6 +79,7 @@ public:
   /// calculated once the declaration is complete.
   void setHashLambdaBodies(bool Value = true) { HashLambdaBodies = Value; }
   bool hashesLambdaBodies() const { return HashLambdaBodies; }
+  bool isInCanonicalType() const { return InCanonicalType; }
 
   /// The source range of the code that is hashed (the first statement added
   /// sets it when the bodies of lambda-expressions are hashed). The attributes
@@ -124,10 +131,17 @@ public:
   /// of a statement are written in the code too (a loop that '#pragma unroll'
   /// or '#pragma clang loop' is in front of has one), unlike those of a
   /// declaration: \p IncludeImplicit has them in.
-  void AddAttributes(ArrayRef<const Attr *> Attrs,
-                     const SourceManager *SM = nullptr,
-                     bool IncludeImplicit = false);
   void AddAttributes(const Decl *D);
+
+  /// The same for the attributes \p Attrs, into \p ID. The expressions and the
+  /// types that are their arguments go to \p VisitStmt and \p VisitType: they
+  /// name parameters, whose names are not part of the code.
+  static void
+  ProfileAttributes(llvm::FoldingSetNodeID &ID, ArrayRef<const Attr *> Attrs,
+                    const SourceManager *SM, SourceRange WrittenRange,
+                    bool IncludeImplicit,
+                    llvm::function_ref<void(const Stmt *)> VisitStmt,
+                    llvm::function_ref<void(QualType)> VisitType);
 
   /// What the hash of a function leaves out and the code of a
   /// lambda-expression is told apart by (see setHashLambdaBodies): the
@@ -165,14 +179,29 @@ public:
 
   void AddStructuralValue(const APValue &);
 
+  /// The value of an object that is a template argument, without the pointers
+  /// that AddStructuralValue has for the members of a class or an array (for
+  /// the code of lambda-expressions, see setHashLambdaBodies).
+  void AddValueOfTemplateArgument(const APValue &);
+
   /// Hash the value of a reflection (`^^int`) by what it reflects, not by the
   /// pointers of this translation unit (which APValue::Profile uses).
   void AddReflectionValue(const APValue &);
+
+  /// Whether \p D is declared by the code that is hashed (what is declared
+  /// outside of it is an entity of the program, told by its scope).
+  bool isDeclaredByCode(const Decl *D) const;
 
   static bool isSubDeclToBeProcessed(const Decl *D, const DeclContext *Parent);
 
 private:
   void AddDeclarationNameInfoImpl(DeclarationNameInfo NameInfo);
+
+  // The parts of AddDecl that are used when the bodies of lambda-expressions
+  // are hashed: they tell more than an ODR check needs.
+  void AddEntity(const Decl *D);
+  void AddScope(const NamedDecl *D);
+  void AddUnnamedTag(const TagDecl *D);
 };
 
 }  // end namespace clang

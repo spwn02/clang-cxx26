@@ -20,8 +20,10 @@
 #include "clang/AST/DeclVisitor.h"
 #include "clang/AST/NestedNameSpecifier.h"
 #include "clang/AST/PrettyPrinter.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TypeVisitor.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/Module.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
@@ -136,6 +138,8 @@ void ODRHash::AddDeclarationNameInfoImpl(DeclarationNameInfo NameInfo) {
 }
 
 void ODRHash::AddNestedNameSpecifier(NestedNameSpecifier NNS) {
+  if (HashLambdaBodies)
+    NNS = NNS.getCanonical();
   auto Kind = NNS.getKind();
   ID.AddInteger(llvm::to_underlying(Kind));
   switch (Kind) {
@@ -178,6 +182,12 @@ void ODRHash::AddDependentTemplateName(const DependentTemplateStorage &Name) {
 }
 
 void ODRHash::AddTemplateName(TemplateName Name) {
+  // The template that is named, not how it is named (see AddQualType).
+  if (HashLambdaBodies)
+    while (std::optional<TemplateName> Underlying =
+               Name.desugar(/*IgnoreDeduced=*/true))
+      Name = *Underlying;
+
   auto Kind = Name.getKind();
   ID.AddInteger(Kind);
 
@@ -200,6 +210,11 @@ void ODRHash::AddTemplateName(TemplateName Name) {
     PackIndexingTemplateStorage *PI = Name.getAsPackIndexingTemplate();
     AddTemplateName(PI->getPattern());
     AddStmt(PI->getIndexExpr());
+    if (HashLambdaBodies) {
+      ID.AddInteger(PI->getExpansions().size());
+      for (TemplateName Expansion : PI->getExpansions())
+        AddTemplateName(Expansion);
+    }
     break;
   }
   // TODO: Support these cases.
@@ -215,6 +230,8 @@ void ODRHash::AddTemplateName(TemplateName Name) {
 }
 
 void ODRHash::AddTemplateArgument(TemplateArgument TA) {
+  llvm::SaveAndRestore<bool> InType(InCanonicalType,
+                                    HashLambdaBodies || InCanonicalType);
   const auto Kind = TA.getKind();
   ID.AddInteger(Kind);
 
@@ -225,20 +242,29 @@ void ODRHash::AddTemplateArgument(TemplateArgument TA) {
       AddQualType(TA.getAsType());
       break;
     case TemplateArgument::Declaration:
+      if (HashLambdaBodies)
+        AddQualType(TA.getParamTypeForDecl());
       AddDecl(TA.getAsDecl());
       break;
     case TemplateArgument::NullPtr:
+      if (HashLambdaBodies)
+        AddQualType(TA.getNullPtrType());
       ID.AddPointer(nullptr);
       break;
     case TemplateArgument::Integral: {
       // There are integrals (e.g.: _BitInt(128)) that cannot be represented as
       // any builtin integral type, so we use the hash of APSInt instead.
+      if (HashLambdaBodies)
+        AddQualType(TA.getIntegralType());
       TA.getAsIntegral().Profile(ID);
       break;
     }
     case TemplateArgument::StructuralValue:
       AddQualType(TA.getStructuralValueType());
-      AddStructuralValue(TA.getAsStructuralValue());
+      if (HashLambdaBodies)
+        AddValueOfTemplateArgument(TA.getAsStructuralValue());
+      else
+        AddStructuralValue(TA.getAsStructuralValue());
       break;
     case TemplateArgument::Template:
     case TemplateArgument::TemplateExpansion:
@@ -656,7 +682,8 @@ void ODRHash::AddCXXRecordDecl(const CXXRecordDecl *Record) {
   assert(Record && Record->hasDefinition() &&
          "Expected non-null record to be a definition.");
 
-  const DeclContext *DC = Record;
+  // (A class that the code declares is hashed wherever the code is.)
+  const DeclContext *DC = HashLambdaBodies ? nullptr : Record;
   while (DC) {
     if (isa<ClassTemplateSpecializationDecl>(DC)) {
       return;
@@ -680,7 +707,8 @@ void ODRHash::AddCXXRecordDecl(const CXXRecordDecl *Record) {
   for (Decl *SubDecl : Record->decls()) {
     if (isSubDeclToBeProcessed(SubDecl, Record)) {
       Decls.push_back(SubDecl);
-      if (auto *Function = dyn_cast<FunctionDecl>(SubDecl)) {
+      if (auto *Function = dyn_cast<FunctionDecl>(SubDecl);
+          Function && !HashLambdaBodies) {
         // Compute/Preload ODRHash into FunctionDecl.
         Function->getODRHash();
       }
@@ -702,8 +730,8 @@ void ODRHash::AddCXXRecordDecl(const CXXRecordDecl *Record) {
     for (const Decl *SubDecl : Record->decls()) {
       if (SubDecl->isImplicit() || SubDecl->getDeclContext() != Record)
         continue;
-      if (isa<CXXConversionDecl>(SubDecl) || isa<UsingDecl>(SubDecl) ||
-          isa<UsingEnumDecl>(SubDecl) ||
+      if (isa<CXXConversionDecl, UsingDecl, UsingEnumDecl,
+              UnresolvedUsingValueDecl, UnresolvedUsingTypenameDecl>(SubDecl) ||
           (isa<CXXRecordDecl>(SubDecl) &&
            cast<CXXRecordDecl>(SubDecl)->isThisDeclarationADefinition()) ||
           (isa<EnumDecl>(SubDecl) &&
@@ -787,7 +815,8 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   assert(Function && "Expecting non-null pointer.");
 
   // Skip functions that are specializations or in specialization context.
-  const DeclContext *DC = Function;
+  // (Not a function that the code declares, wherever the code is.)
+  const DeclContext *DC = HashLambdaBodies ? nullptr : Function;
   while (DC) {
     if (isa<ClassTemplateSpecializationDecl>(DC)) return;
     if (auto *F = dyn_cast<FunctionDecl>(DC)) {
@@ -837,10 +866,8 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   AddDecl(Function);
 
   {
-    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     llvm::SaveAndRestore<bool> AsWritten(HashDeducedTypeAsWritten,
-                                         HashLambdaBodies && Method &&
-                                             isLambdaCallOperator(Method));
+                                         HashLambdaBodies);
     AddQualType(Function->getReturnType());
   }
 
@@ -908,8 +935,11 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
   }
 }
 
-void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs,
-                            const SourceManager *SM, bool IncludeImplicit) {
+void ODRHash::ProfileAttributes(
+    llvm::FoldingSetNodeID &ID, ArrayRef<const Attr *> Attrs,
+    const SourceManager *SM, SourceRange WrittenRange, bool IncludeImplicit,
+    llvm::function_ref<void(const Stmt *)> VisitStmt,
+    llvm::function_ref<void(QualType)> VisitType) {
   // The implicit attributes are what the language or the build adds (a
   // calling convention, the CUDA target, a pragma), the same code can have
   // them in one translation unit and not in another.
@@ -930,14 +960,44 @@ void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs,
   if (Written.empty())
     return;
 
-  // The arguments are expressions, which the printer writes the same way in
-  // every translation unit: there is no pointer in what is hashed.
+  struct ArgumentFinder : RecursiveASTVisitor<ArgumentFinder> {
+    SmallVector<const Stmt *, 2> Stmts;
+    SmallVector<QualType, 2> Types;
+    bool TraverseStmt(Stmt *S, DataRecursionQueue * = nullptr) {
+      if (S)
+        Stmts.push_back(S);
+      return true;
+    }
+    bool TraverseTypeLoc(TypeLoc TL, bool = true) {
+      Types.push_back(TL.getType());
+      return true;
+    }
+  };
+
+  // Any other argument is told by the text of the attribute, which has no
+  // pointer in it.
   LangOptions LangOpts;
   LangOpts.CPlusPlus = true;
   LangOpts.CPlusPlus11 = true;
   PrintingPolicy Policy(LangOpts);
   for (const Attr *A : Written) {
     ID.AddInteger(A->getKind());
+    ArgumentFinder Arguments;
+    Arguments.TraverseAttr(const_cast<Attr *>(A));
+    ID.AddInteger(Arguments.Stmts.size());
+    ID.AddInteger(Arguments.Types.size());
+    for (const Stmt *Argument : Arguments.Stmts)
+      VisitStmt(Argument);
+    for (QualType Argument : Arguments.Types)
+      VisitType(Argument);
+    if (const auto *Hint = dyn_cast<LoopHintAttr>(A)) {
+      ID.AddInteger(Hint->getOption());
+      ID.AddInteger(Hint->getState());
+    } else if (const auto *Annotate = dyn_cast<AnnotateAttr>(A)) {
+      ID.AddString(Annotate->getAnnotation());
+    }
+    if (!Arguments.Stmts.empty() || !Arguments.Types.empty())
+      continue;
     SmallString<64> Text;
     llvm::raw_svector_ostream OS(Text);
     A->printPretty(OS, Policy);
@@ -946,12 +1006,15 @@ void ODRHash::AddAttributes(ArrayRef<const Attr *> Attrs,
 }
 
 void ODRHash::AddAttributes(const Decl *D) {
-  if (D->hasAttrs())
-    AddAttributes(ArrayRef<const Attr *>(D->getAttrs().begin(),
-                                          D->getAttrs().end()),
-                  &D->getASTContext().getSourceManager());
-  else
+  if (!D->hasAttrs()) {
     ID.AddInteger(0);
+    return;
+  }
+  ProfileAttributes(
+      ID, ArrayRef<const Attr *>(D->getAttrs().begin(), D->getAttrs().end()),
+      &D->getASTContext().getSourceManager(), WrittenRange,
+      /*IncludeImplicit=*/false, [&](const Stmt *S) { AddStmt(S); },
+      [&](QualType T) { AddQualType(T); });
 }
 
 /// The constexpr specifier of a function as it is written. The call operator
@@ -1109,8 +1172,160 @@ public:
 };
 } // namespace
 
+bool ODRHash::isDeclaredByCode(const Decl *D) const {
+  // 'int f();' in a block declares the function of the namespace.
+  if (const auto *VD = dyn_cast<ValueDecl>(D); VD && VD->isLocalExternDecl())
+    return false;
+  // A variable of the body of a do-expression in a type can be the one of
+  // another declaration that has the same type: it is not in the range.
+  if (isWithinDoExprBody(D->getDeclContext()))
+    return true;
+  return WrittenRange.isValid() && D->getLocation().isValid() &&
+         D->getASTContext().getSourceManager().isPointWithin(
+             D->getLocation(), WrittenRange.getBegin(), WrittenRange.getEnd());
+}
+
+/// The scope that \p D is a member of: 'A::X' is not 'B::X'. The code that is
+/// hashed is in a scope of its own (the function that it happens to be parsed
+/// in): a declaration in it has the classes that the code declares only.
+void ODRHash::AddScope(const NamedDecl *D) {
+  const DeclContext *DC = D->getDeclContext();
+  // (A function that a block declares is a member of the function that the
+  // block is in as long as that one is a template.)
+  if (const auto *VD = dyn_cast<ValueDecl>(D); VD && VD->isLocalExternDecl())
+    DC = DC->getEnclosingNamespaceContext();
+  while (isa<LinkageSpecDecl, ExportDecl, RequiresExprBodyDecl, CapturedDecl,
+             ExpansionStmtDecl>(DC))
+    DC = DC->getParent();
+  const bool ByCode = isDeclaredByCode(D);
+  const auto *Class = dyn_cast<TagDecl>(DC);
+  if (DC->isTranslationUnit() ||
+      (ByCode && !(Class && isDeclaredByCode(Class)))) {
+    ID.AddInteger(0);
+    if (ByCode)
+      return;
+  } else {
+    ID.AddInteger(1);
+    AddEntity(cast<Decl>(DC));
+    // Two blocks of a function can declare one name each.
+    if (DC->isFunctionOrMethod() && isa<TagDecl, VarDecl>(D))
+      ID.AddInteger(D->getASTContext().getManglingNumber(D));
+  }
+  // 'X' of a named module is not the 'X' of another one.
+  if (const Module *M = D->getOwningModuleForLinkage();
+      M && DC->isFileContext())
+    ID.AddString(M->getPrimaryModuleInterfaceName());
+}
+
+/// What a class or an enumeration without a name is told by.
+void ODRHash::AddUnnamedTag(const TagDecl *D) {
+  // The name that it has for linkage purposes ([dcl.typedef], [dcl.enum]).
+  if (const TypedefNameDecl *Typedef = D->getTypedefNameForAnonDecl()) {
+    AddDeclarationName(Typedef->getDeclName());
+    return;
+  }
+  if (const auto *Enum = dyn_cast<EnumDecl>(D)) {
+    if (!Enum->enumerators().empty())
+      AddDeclarationName((*Enum->enumerator_begin())->getDeclName());
+    return;
+  }
+  const auto *Record = dyn_cast<CXXRecordDecl>(D);
+  if (!Record || !Record->isLambda()) {
+    if (const FieldDecl *Field =
+            cast<RecordDecl>(D)->findFirstNamedDataMember())
+      AddDeclarationName(Field->getDeclName());
+    return;
+  }
+  // A closure type outside of the code is told by what it is the initializer
+  // of and by its number there, as it is in its mangled name.
+  if (isDeclaredByCode(D))
+    return;
+  const auto *Context =
+      dyn_cast_or_null<NamedDecl>(Record->getLambdaContextDecl());
+  if (Context)
+    AddEntity(Context);
+  if (Context || Record->getDeclContext()->isFunctionOrMethod())
+    ID.AddInteger(Record->getLambdaManglingNumber());
+}
+
+/// A declaration that the code names, by what every translation unit knows it
+/// by. The functions of a name are told by their parameters, a specialization
+/// by its arguments, and an object that is a template argument by its value.
+void ODRHash::AddEntity(const Decl *D) {
+  D = D->getCanonicalDecl();
+  ID.AddInteger(D->getKind());
+  const auto *ND = dyn_cast<NamedDecl>(D);
+  if (!ND)
+    return;
+
+  // Two declarations of a template can have other names for its parameters.
+  if (D->isTemplateParameter()) {
+    auto AddPosition = [&](const auto *Parm) {
+      ID.AddInteger(Parm->getDepth());
+      ID.AddInteger(Parm->getIndex());
+    };
+    if (const auto *Type = dyn_cast<TemplateTypeParmDecl>(D))
+      AddPosition(Type);
+    else if (const auto *Value = dyn_cast<NonTypeTemplateParmDecl>(D))
+      AddPosition(Value);
+    else
+      AddPosition(cast<TemplateTemplateParmDecl>(D));
+    return;
+  }
+
+  if (const auto *Object = dyn_cast<TemplateParamObjectDecl>(D)) {
+    AddQualType(Object->getType());
+    AddValueOfTemplateArgument(Object->getValue());
+    return;
+  }
+
+  // (What is named again in a type or in a declaration is hashed once.)
+  SpecializationMemoScope Scope(this);
+  AddScope(ND);
+  const auto *Function = dyn_cast<FunctionDecl>(D);
+  if (Function)
+    AddDeclarationNameInfo(Function->getNameInfo());
+  else
+    AddDeclarationName(ND->getDeclName());
+  if (const auto *Tag = dyn_cast<TagDecl>(D); Tag && !Tag->getIdentifier())
+    AddUnnamedTag(Tag);
+
+  ArrayRef<TemplateArgument> Args;
+  if (const auto *Class = dyn_cast<ClassTemplateSpecializationDecl>(D))
+    Args = Class->getTemplateArgs().asArray();
+  else if (const auto *Var = dyn_cast<VarTemplateSpecializationDecl>(D))
+    Args = Var->getTemplateArgs().asArray();
+  else if (Function && Function->getTemplateSpecializationArgs())
+    Args = Function->getTemplateSpecializationArgs()->asArray();
+
+  const FunctionProtoType *Proto = nullptr;
+  if (Function && !isDeclaredByCode(D))
+    Proto = Function->getType()->getAs<FunctionProtoType>();
+  if (Args.empty() && !Proto)
+    return;
+
+  auto [Pos, IsNew] = Scope.get().try_emplace(D, Scope.get().size());
+  ID.AddInteger(IsNew ? 0 : Pos->second + 1);
+  if (!IsNew)
+    return;
+  for (const TemplateArgument &Arg : Args)
+    AddTemplateArgument(Arg);
+  if (Proto) {
+    ID.AddInteger(Proto->getNumParams());
+    for (QualType Param : Proto->param_types())
+      AddQualType(Param);
+    AddBoolean(Proto->isVariadic());
+    ID.AddInteger(Proto->getMethodQuals().getAsOpaqueValue());
+    ID.AddInteger(Proto->getRefQualifier());
+  }
+}
+
 void ODRHash::AddDecl(const Decl *D) {
   assert(D && "Expecting non-null pointer.");
+  if (HashLambdaBodies) {
+    AddEntity(D);
+    return;
+  }
   D = D->getCanonicalDecl();
 
   const NamedDecl *ND = dyn_cast<NamedDecl>(D);
@@ -1321,6 +1536,74 @@ public:
     VisitType(T);
   }
 
+  // The hash of a type that the ODR check needs does not hold what the types
+  // below are made of. The code of a lambda-expression is told by it.
+  void VisitAtomicType(const AtomicType *T) {
+    if (Hash.hashesLambdaBodies())
+      AddQualType(T->getValueType());
+    VisitType(T);
+  }
+
+  void VisitBitIntType(const BitIntType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      Hash.AddBoolean(T->isUnsigned());
+      ID.AddInteger(T->getNumBits());
+    }
+    VisitType(T);
+  }
+
+  void VisitDependentBitIntType(const DependentBitIntType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      Hash.AddBoolean(T->isUnsigned());
+      AddStmt(T->getNumBitsExpr());
+    }
+    VisitType(T);
+  }
+
+  void VisitConstantMatrixType(const ConstantMatrixType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      AddQualType(T->getElementType());
+      ID.AddInteger(T->getNumRows());
+      ID.AddInteger(T->getNumColumns());
+    }
+    VisitType(T);
+  }
+
+  void VisitDependentSizedMatrixType(const DependentSizedMatrixType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      AddQualType(T->getElementType());
+      AddStmt(T->getRowExpr());
+      AddStmt(T->getColumnExpr());
+    }
+    VisitType(T);
+  }
+
+  void VisitDependentVectorType(const DependentVectorType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      AddQualType(T->getElementType());
+      AddStmt(T->getSizeExpr());
+      ID.AddInteger(llvm::to_underlying(T->getVectorKind()));
+    }
+    VisitType(T);
+  }
+
+  void VisitPackIndexingType(const PackIndexingType *T) {
+    if (Hash.hashesLambdaBodies()) {
+      AddQualType(T->getPattern());
+      AddStmt(T->getIndexExpr());
+      ID.AddInteger(T->getExpansions().size());
+      for (QualType Expansion : T->getExpansions())
+        AddQualType(Expansion);
+    }
+    VisitType(T);
+  }
+
+  void VisitReflectionSpliceType(const ReflectionSpliceType *T) {
+    if (Hash.hashesLambdaBodies())
+      Hash.AddNestedNameSpecifier(NestedNameSpecifier(T->getSplice()));
+    VisitType(T);
+  }
+
   void VisitComplexType(const ComplexType *T) {
     AddQualType(T->getElementType());
     VisitType(T);
@@ -1393,6 +1676,11 @@ public:
     // of a type is the one of the types that the ODR check of a declaration
     // needs: it does not tell them).
     if (Hash.hashesLambdaBodies()) {
+      Hash.AddBoolean(T->isVariadic());
+      if (T->hasExtParameterInfos())
+        for (FunctionProtoType::ExtParameterInfo Info :
+             T->getExtParameterInfos())
+          ID.AddInteger(Info.getOpaqueValue());
       ID.AddInteger(T->getRefQualifier());
       // An exception specification that is not worked out yet is the one the
       // type has until it is (see AddFunctionSpecifiers).
@@ -1522,12 +1810,15 @@ public:
 
   void VisitTemplateSpecializationType(const TemplateSpecializationType *T) {
     // The arguments of a specialization that is made of the same type twice
-    // are the same type twice, and are hashed once (see ODRHash::AddDecl).
+    // are the same type twice, and are hashed once (see ODRHash::AddDecl; for
+    // any type where the bodies of lambda-expressions are hashed, see AddType).
     SpecializationMemoScope Scope(&Hash);
-    auto [Pos, IsNew] = Scope.get().try_emplace(T, Scope.get().size());
-    ID.AddInteger(IsNew ? 0 : Pos->second + 1);
-    if (!IsNew)
-      return;
+    if (!Hash.hashesLambdaBodies()) {
+      auto [Pos, IsNew] = Scope.get().try_emplace(T, Scope.get().size());
+      ID.AddInteger(IsNew ? 0 : Pos->second + 1);
+      if (!IsNew)
+        return;
+    }
     ID.AddInteger(T->template_arguments().size());
     for (const auto &TA : T->template_arguments()) {
       Hash.AddTemplateArgument(TA);
@@ -1573,6 +1864,8 @@ public:
   }
 
   void VisitUnaryTransformType(const UnaryTransformType *T) {
+    if (Hash.hashesLambdaBodies())
+      ID.AddInteger(T->getUTTKind());
     AddQualType(T->getUnderlyingType());
     AddQualType(T->getBaseType());
     VisitType(T);
@@ -1596,8 +1889,31 @@ public:
 };
 } // namespace
 
+/// Whether \p T is told by what is written where HashDeducedTypeAsWritten is
+/// set: it is a canonical type in a template, and one with the type that it
+/// stands for where nothing is dependent.
+static bool isPlaceholderOrDecltype(const Type *T) {
+  return T->getContainedDeducedType() || isa<DecltypeType>(T);
+}
+
 void ODRHash::AddType(const Type *T) {
   assert(T && "Expecting non-null pointer.");
+  if (!HashLambdaBodies) {
+    ODRTypeVisitor(ID, *this).Visit(T);
+    return;
+  }
+
+  // A type that is part of another one twice is hashed once: each level of
+  // 'T(T, T)' would double the time otherwise.
+  llvm::SaveAndRestore<bool> InType(InCanonicalType, true);
+  SpecializationMemoScope Scope(this);
+  if (T->isCanonicalUnqualified() && !isa<BuiltinType>(T) &&
+      !(HashDeducedTypeAsWritten && isPlaceholderOrDecltype(T))) {
+    auto [Pos, IsNew] = Scope.get().try_emplace(T, Scope.get().size());
+    ID.AddInteger(IsNew ? 0 : Pos->second + 1);
+    if (!IsNew)
+      return;
+  }
   ODRTypeVisitor(ID, *this).Visit(T);
 }
 
@@ -1605,6 +1921,12 @@ void ODRHash::AddQualType(QualType T) {
   AddBoolean(T.isNull());
   if (T.isNull())
     return;
+  // The code is told by what its types are, not by how they are spelled: 'X'
+  // can be a typedef of 'int' or the class 'A::X'. (Except for a placeholder,
+  // see HashDeducedTypeAsWritten.)
+  if (HashLambdaBodies &&
+      !(HashDeducedTypeAsWritten && isPlaceholderOrDecltype(T.getTypePtr())))
+    T = T.getCanonicalType();
   SplitQualType split = T.split();
   ID.AddInteger(split.Quals.getAsOpaqueValue());
   AddType(split.Ty);
@@ -1616,6 +1938,8 @@ void ODRHash::AddBoolean(bool Value) {
 
 void ODRHash::AddReflectionValue(const APValue &Value) {
   APValue V = Value;
+  if (HashLambdaBodies)
+    ID.AddInteger(V.getReflectionDepth());
   while (V.getReflectionDepth() > 0)
     V = V.Lower();
   ID.AddInteger(static_cast<int>(V.getReflectionKind()));
@@ -1635,11 +1959,91 @@ void ODRHash::AddReflectionValue(const APValue &Value) {
   case ReflectionKind::Namespace:
     AddDecl(V.getReflectedNamespace());
     break;
+  case ReflectionKind::Object:
+    if (HashLambdaBodies)
+      AddValueOfTemplateArgument(V.getReflectedObject());
+    break;
+  case ReflectionKind::Value:
+    if (HashLambdaBodies)
+      AddValueOfTemplateArgument(V.getReflectedValue());
+    break;
+  case ReflectionKind::BaseSpecifier:
+    if (HashLambdaBodies)
+      AddQualType(V.getReflectedBaseSpecifier()->getType());
+    break;
   default:
     // Nothing else that identifies the entity in every translation unit: the
     // kind alone (a weaker hash, never a different one).
     break;
   }
+}
+
+void ODRHash::AddValueOfTemplateArgument(const APValue &Value) {
+  switch (Value.getKind()) {
+  case APValue::LValue: {
+    const APValue::LValueBase &Base = Value.getLValueBase();
+    if (!Base || Base.is<const ValueDecl *>())
+      break;
+    ID.AddInteger(Value.getKind());
+    if (const auto *E = Base.dyn_cast<const Expr *>())
+      AddStmt(E);
+    else if (Base.is<TypeInfoLValue>())
+      AddType(Base.get<TypeInfoLValue>().getType());
+    ID.AddInteger(Value.getLValueOffset().getQuantity());
+    AddBoolean(Value.isLValueOnePastTheEnd());
+    return;
+  }
+  case APValue::MemberPointer:
+    if (Value.getMemberPointerDecl())
+      break;
+    ID.AddInteger(Value.getKind());
+    return;
+  case APValue::Struct:
+    ID.AddInteger(Value.getKind());
+    ID.AddInteger(Value.getStructNumBases());
+    ID.AddInteger(Value.getStructNumFields());
+    for (unsigned I = 0, N = Value.getStructNumBases(); I != N; ++I)
+      AddValueOfTemplateArgument(Value.getStructBase(I));
+    for (unsigned I = 0, N = Value.getStructNumFields(); I != N; ++I)
+      AddValueOfTemplateArgument(Value.getStructField(I));
+    return;
+  case APValue::Union:
+    ID.AddInteger(Value.getKind());
+    AddBoolean(Value.getUnionField());
+    if (const FieldDecl *Field = Value.getUnionField()) {
+      ID.AddInteger(Field->getFieldIndex());
+      AddValueOfTemplateArgument(Value.getUnionValue());
+    }
+    return;
+  case APValue::Array: {
+    ID.AddInteger(Value.getKind());
+    ID.AddInteger(Value.getArraySize());
+    if (Value.getArraySize() == 0)
+      return;
+    // '{1}' and '{1, 0}' are one value: which of the last elements are the
+    // filler is how it was made.
+    unsigned N = Value.getArrayInitializedElts();
+    const APValue &Last = Value.hasArrayFiller()
+                              ? Value.getArrayFiller()
+                              : Value.getArrayInitializedElt(N - 1);
+    llvm::FoldingSetNodeID LastID;
+    Last.Profile(LastID);
+    for (; N; --N) {
+      llvm::FoldingSetNodeID ElementID;
+      Value.getArrayInitializedElt(N - 1).Profile(ElementID);
+      if (ElementID != LastID)
+        break;
+    }
+    ID.AddInteger(N);
+    for (unsigned I = 0; I != N; ++I)
+      AddValueOfTemplateArgument(Value.getArrayInitializedElt(I));
+    AddValueOfTemplateArgument(Last);
+    return;
+  }
+  default:
+    break;
+  }
+  AddStructuralValue(Value);
 }
 
 void ODRHash::AddStructuralValue(const APValue &Value) {
