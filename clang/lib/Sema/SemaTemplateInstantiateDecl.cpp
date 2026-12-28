@@ -8102,6 +8102,13 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
     // D is a local of some kind. Look into the map of local
     // declarations to their instantiations.
     if (CurrentInstantiationScope) {
+      // After an error, the name can be one that nothing instantiated: a lambda
+      // that could not capture a variable still names it, and the call operator
+      // of a generic one is instantiated for its call.
+      if (isa<VarDecl, BindingDecl>(D) && hasUncompilableErrorOccurred() &&
+          !CurrentInstantiationScope->getInstantiationOfIfExists(D))
+        return nullptr;
+
       if (auto Found = CurrentInstantiationScope->findInstantiationOf(D)) {
         if (Decl *FD = Found->dyn_cast<Decl *>()) {
           if (auto *BD = dyn_cast<BindingDecl>(FD);
