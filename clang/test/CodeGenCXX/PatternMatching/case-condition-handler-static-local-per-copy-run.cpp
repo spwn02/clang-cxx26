@@ -11,13 +11,11 @@
 // one variable (the copies that have another type are another, one for each).
 // The values are computed by hand.
 //
-// KNOWN DEVIATION: the static variable of a lambda that the handler names
-// (`auto l = [] { static int n; ... }`) is one for each copy of the handler,
-// not one for the handler: the closure type of the lambda-expression is a type
-// of each copy, and so is its call operator, and the variable is a member of
-// it. The standard has one closure type for the lambda-expression, and the
-// calls would count 1 2 3. The test pins the 1 1 2 of the compiler for that
-// case until the copies share the closure type.
+// The static variable of a lambda that the handler names
+// (`auto l = [] { static int n; ... }`) is one too: the closure type of the
+// lambda-expression is one type for the copies, and so is its call operator,
+// which the variable is a member of (see
+// case-condition-handler-closure-type-shared-run.cpp).
 
 #include <stdio.h>
 
@@ -33,9 +31,7 @@ static int failed = 0;
 
 struct P { int a, b; };
 
-// KNOWN DEVIATION (see above): a lambda that is named has a closure type for
-// each copy, and so a variable for each: the calls count 1 1 2; the standard
-// has 1 2 3.
+// The calls count 1 2 3, whichever alternative they have.
 __attribute__((noinline)) int named_lambda(P p) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [] {
@@ -92,8 +88,8 @@ __attribute__((noinline)) int do_initializer(P p) {
 
 int main() {
   EXPECT("named 0,1", named_lambda({0, 1}), 1);
-  EXPECT("named 1,0", named_lambda({1, 0}), 1);
-  EXPECT("named 0,1 again", named_lambda({0, 1}), 2);
+  EXPECT("named 1,0", named_lambda({1, 0}), 2);
+  EXPECT("named 0,1 again", named_lambda({0, 1}), 3);
 
   EXPECT("pattern 0,5", from_pattern({0, 5}), 6);
   EXPECT("pattern 5,0", from_pattern({5, 0}), 7);

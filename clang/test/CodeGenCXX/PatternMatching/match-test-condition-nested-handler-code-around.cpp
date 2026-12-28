@@ -3,7 +3,8 @@
 // The conditions in the handler of an expanded one stay in the handler through
 // the code around them: a statement expression, a do expression, a lambda.
 // Each outer alternative has its own copy of the inner handler, and each inner
-// alternative its own call.
+// alternative its own call (a lambda is one lambda for all the copies: it has
+// one call operator, with a call for each inner alternative).
 struct P { int a, b; };
 int sink(int);
 int statement_expression(P p, P q) {
@@ -49,5 +50,4 @@ int lambda_init(P p, P q) {
 // CHECK-LABEL: define {{.*}}@_Z11lambda_init1PS_
 // CHECK-LABEL: define {{.*}}@"_ZZ11lambda_init1PS_ENK{{.*}}clEv"
 // CHECK-COUNT-2: call {{.*}}@_Z4sinki
-// CHECK-LABEL: define {{.*}}@"_ZZ11lambda_init1PS_ENK{{.*}}clEv"
-// CHECK-COUNT-2: call {{.*}}@_Z4sinki
+// CHECK-NOT: define {{.*}}@"_ZZ11lambda_init1PS_ENK{{.*}}clEv"

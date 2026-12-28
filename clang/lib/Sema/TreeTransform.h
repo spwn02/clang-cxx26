@@ -229,8 +229,12 @@ protected:
         : Transform(Transform),
           Diagnostics(Transform.SemaRef, Sema::CaseCodeDiagnosticsScope::Copy) {
       ++Transform.CaseCopyDepth;
+      ++Transform.SemaRef.CaseCodeDiags.HandlerCopies;
     }
-    ~CaseCopyScope() { --Transform.CaseCopyDepth; }
+    ~CaseCopyScope() {
+      --Transform.SemaRef.CaseCodeDiags.HandlerCopies;
+      --Transform.CaseCopyDepth;
+    }
     CaseCopyScope(const CaseCopyScope &) = delete;
     CaseCopyScope &operator=(const CaseCopyScope &) = delete;
   };

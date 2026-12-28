@@ -2504,7 +2504,13 @@ ExprResult Sema::BuildLambdaExpr(SourceLocation StartLoc,
 
     // Warn about unused explicit captures.
     bool IsCaptureUsed = true;
-    if (!CurContext->isDependentContext() && !IsImplicit && !From.isODRUsed()) {
+    // (The lambda that is in the scope of a name that an alternative of an
+    // or-pattern declares with a placeholder is dependent although its function
+    // is not: its body was not checked for the uses of the captures, the copy
+    // of it for each candidate is, and is diagnosed.)
+    if (!CurContext->isDependentContext() &&
+        !LSI->Lambda->isDependentContext() && !IsImplicit &&
+        !From.isODRUsed()) {
       // Initialized captures that are non-ODR used may not be eliminated.
       // FIXME: Where did the IsGenericLambda here come from?
       bool NonODRUsedInitCapture =
@@ -2516,7 +2522,6 @@ ExprResult Sema::BuildLambdaExpr(SourceLocation StartLoc,
         IsCaptureUsed =
             !DiagnoseUnusedLambdaCapture(CaptureRange, FixItRange, From);
       }
-
     }
 
     if (CaptureRange.isValid()) {

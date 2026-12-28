@@ -427,15 +427,18 @@ static std::string getHiddenBodyOwnerTag(ASTContext &Context,
         // (The Itanium mangler whichever the target: the name is one of the
         // same program on every target. A specialization that the mangler
         // cannot mangle is diagnosed where it is emitted, not here.)
-        DiagnosticsEngine &Diags = Context.getDiagnostics();
-        bool WereSuppressed = Diags.getSuppressAllDiagnostics();
-        Diags.setSuppressAllDiagnostics(true);
+        // The mangler has an engine of its own that tells nothing: the engine
+        // of the compilation is left as it is (an error that it is told of
+        // meanwhile, in a template that is instantiated, is not lost).
+        DiagnosticOptions MangleDiagOptions;
+        DiagnosticsEngine MangleDiags(
+            Context.getDiagnostics().getDiagnosticIDs(), MangleDiagOptions,
+            new IgnoringDiagConsumer());
         std::unique_ptr<ItaniumMangleContext> Mangler(
-            ItaniumMangleContext::create(Context, Diags));
+            ItaniumMangleContext::create(Context, MangleDiags));
         SmallString<128> Mangled;
         llvm::raw_svector_ostream OS(Mangled);
         Mangler->mangleName(GlobalDecl(Spec), OS);
-        Diags.setSuppressAllDiagnostics(WereSuppressed);
         return (Owner->getName() + Twine(Kind) + Mangled).str();
       }
     }
@@ -1135,6 +1138,9 @@ StmtResult Sema::BuildDoReturnStmt(SourceLocation DoReturnLoc, Expr *Operand) {
   // conversions on scalar operands; for class operands, the operand stays an
   // lvalue and the deduced type is its non-reference type.
   QualType ResultType;
+  // (The type that the parsed code of a handler deduced from a lambda is that
+  // of the copy being made.)
+  Entry.DeducedType = getTypeInCopyOfCaseCode(Entry.DeducedType);
   if (Entry.TypeIsExplicit && Entry.ExplicitType->getContainedAutoType()) {
     sema::TemplateDeductionInfo Info(Operand->getExprLoc());
     TemplateDeductionResult Res =

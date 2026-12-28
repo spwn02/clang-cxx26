@@ -20883,9 +20883,16 @@ EnumConstantDecl *Sema::CheckEnumConstant(EnumDecl *Enum,
   if (Val)
     Val = DefaultLvalueConversion(Val).get();
 
+  // An enumeration of a function that is not a template, whose underlying type
+  // is not known until the code is expanded (`enum E : decltype(a)` for a name
+  // that an alternative of an or-pattern declares with a placeholder), has no
+  // type for its enumerators yet either.
+  bool DependentEnum =
+      Enum->isDependentType() ||
+      (Enum->isFixed() && Enum->getIntegerType()->isDependentType());
+
   if (Val) {
-    if (Enum->isDependentType() || Val->isTypeDependent() ||
-        Val->containsErrors())
+    if (DependentEnum || Val->isTypeDependent() || Val->containsErrors())
       EltTy = Context.DependentTy;
     else {
       // FIXME: We don't allow folding in C++11 mode for an enum with a fixed
@@ -20960,7 +20967,7 @@ EnumConstantDecl *Sema::CheckEnumConstant(EnumDecl *Enum,
   }
 
   if (!Val) {
-    if (Enum->isDependentType())
+    if (DependentEnum)
       EltTy = Context.DependentTy;
     else if (!LastEnumConst) {
       // C++0x [dcl.enum]p5:
@@ -21405,7 +21412,10 @@ void Sema::ActOnEnumBody(SourceLocation EnumLoc, SourceRange BraceRange,
   ProcessDeclAttributeList(S, Enum, Attrs);
   ProcessAPINotes(Enum);
 
-  if (Enum->isDependentType()) {
+  // (An enumeration whose underlying type is not known yet, in a function that
+  // is not a template, is as one of a template is: see CheckEnumConstant.)
+  if (Enum->isDependentType() ||
+      (Enum->isFixed() && Enum->getIntegerType()->isDependentType())) {
     for (unsigned i = 0, e = Elements.size(); i != e; ++i) {
       EnumConstantDecl *ECD =
         cast_or_null<EnumConstantDecl>(Elements[i]);

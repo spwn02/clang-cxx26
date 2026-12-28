@@ -241,16 +241,16 @@ int chains(P &p, P &q, bool b) {
   return 0;
 }
 
-// A lambda in the handler is transformed with it: one lambda for each outer
-// candidate, and one handler for each candidate of its own statement.
+// A lambda in the handler is transformed with it, and is one lambda whatever the
+// number of the candidates of the outer statement ([expr.prim.lambda]: a
+// lambda-expression has one closure type, and the handler is one statement):
+// one call operator, with one handler for each candidate of its own statement.
 // CHECK-LABEL: define{{.*}} i32 @_Z9in_lambdaR1PS0_(
 // CHECK-NOT: call{{.*}} @_Z4sinki
 // CHECK-LABEL: define{{.*}} i32 @{{.*}}in_lambda{{.*}}clEv{{.*}}(
 // CHECK-COUNT-2: call{{.*}} i32 @_Z4sinki(i32 {{.*}} 117)
 // CHECK-NOT: call{{.*}} @_Z4sinki
-// CHECK-LABEL: define{{.*}} i32 @{{.*}}in_lambda{{.*}}clEv{{.*}}(
-// CHECK-COUNT-2: call{{.*}} i32 @_Z4sinki(i32 {{.*}} 117)
-// CHECK-NOT: call{{.*}} @_Z4sinki
+// CHECK-NOT: define{{.*}} i32 @{{.*}}in_lambda{{.*}}clEv{{.*}}(
 int in_lambda(P &p, P &q) {
   if (case [0, int v] or [int v, 0] = p) {
     auto f = [&] {

@@ -1014,6 +1014,28 @@ public:
     /// The number of contexts of code synthesis there were when the outermost
     /// of the copies that are being made began (see isCopyingCaseCode).
     size_t CopyContexts = 0;
+    /// The number of copies of the handler of a case condition (or of what
+    /// follows it) that are being made, as opposed to the substitutions of the
+    /// body of an expansion statement.
+    unsigned HandlerCopies = 0;
+
+    /// The entities that the copies of the code declare for one declaration of
+    /// it, and that are one entity (the code is one statement, however many
+    /// copies are made): the variable with static storage duration, the local
+    /// class and the closure type that an expansion statement or a lambda in it
+    /// declares. The declaration is told by what it is in (the function), where
+    /// it was written, its name and, for what an expansion statement declares,
+    /// the index of the iteration. The copies make another entity when what the
+    /// declaration depends on is not the same for them (the types of the names
+    /// that it uses, which depend on the candidate): that is the key.
+    struct SharedEntity {
+      llvm::SmallVector<QualType, 2> Key;
+      NamedDecl *Entity;
+    };
+    using SharedEntityId =
+        std::tuple<const void *, unsigned, const void *, unsigned>;
+    llvm::DenseMap<SharedEntityId, llvm::SmallVector<SharedEntity, 2>>
+        SharedEntities;
   };
   CaseCodeDiagnostics CaseCodeDiags;
 
@@ -1022,6 +1044,14 @@ public:
   /// copy causes (the class of a library, a function whose return type is
   /// deduced) is not one: the code of the template is what it was written.
   bool isCopyingCaseCode() const;
+
+  /// The type that the copy of the code of a case condition has in the place of
+  /// \p T, which the code that was parsed deduced (the return type of a
+  /// function, of a match, of a do expression): the closure type of a
+  /// lambda-expression of the handler is the one of its copies, and the type
+  /// that the parsed code deduced from the lambda-expression is the type that
+  /// the copies deduce.
+  QualType getTypeInCopyOfCaseCode(QualType T);
 
   /// Records a diagnostic of the code that a case condition copies (see
   /// CaseCodeDiagnostics), and tells whether it is the one of a copy that was
@@ -1106,8 +1136,10 @@ public:
         --D.Copying;
         [[fallthrough]];
       case Record:
-        if (--D.Recording == 0)
+        if (--D.Recording == 0) {
           D.Emitted.clear();
+          D.SharedEntities.clear();
+        }
         break;
       }
     }

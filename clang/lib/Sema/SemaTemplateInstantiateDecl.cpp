@@ -2303,8 +2303,11 @@ Decl *TemplateDeclInstantiator::VisitAccessSpecDecl(AccessSpecDecl *D) {
 Decl *TemplateDeclInstantiator::VisitFieldDecl(FieldDecl *D) {
   bool Invalid = false;
   TypeSourceInfo *TSI = D->getTypeSourceInfo();
+  // (The type of a member of a local class that a copy of a handler declares
+  // again may name what the copy declares again: the closure type of a
+  // lambda-expression, `decltype(l)`. SubstType tells.)
   if (TSI->getType()->isInstantiationDependentType() ||
-      TSI->getType()->isVariablyModifiedType()) {
+      TSI->getType()->isVariablyModifiedType() || SemaRef.isCopyingCaseCode()) {
     TSI = SemaRef.SubstType(TSI, TemplateArgs, D->getLocation(),
                             D->getDeclName());
     if (!TSI) {
@@ -6765,7 +6768,10 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
 
     checkReferenceToTULocalFromOtherTU(Function, PointOfInstantiation);
 
-    PerformDependentDiagnostics(PatternDecl, TemplateArgs);
+    // (A member of a local class that a copy of a handler declares again has
+    // no pattern that depends on anything.)
+    if (PatternDecl->isDependentContext())
+      PerformDependentDiagnostics(PatternDecl, TemplateArgs);
 
     if (auto *Listener = getASTMutationListener())
       Listener->FunctionDefinitionInstantiated(Function);
@@ -7943,6 +7949,45 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   // arguments we're currently substituting.
   bool ParentDependsOnArgs = isDependentContextAtLevel(
       ParentDC, TemplateArgs.getNumRetainedOuterLevels());
+  // The body of an expansion statement is substituted for each of its elements
+  // where it is written, and what depends on the element is what the statement
+  // declares. A function that is not in a template, but is built as if it was
+  // (a lambda that copies the name that an alternative of an or-pattern
+  // declares with a placeholder, `auto v`) does not depend on it: its locals
+  // that are declared before the statement are the locals themselves.
+  if (ParentDependsOnArgs && !TemplateArgs.getNumRetainedOuterLevels() &&
+      TemplateArgs.getNumSubstitutedLevels() == 1 &&
+      isa_and_nonnull<ExpansionStmtDecl>(
+          TemplateArgs.getAssociatedDecl(0).first) &&
+      ParentDC->isFunctionOrMethod() &&
+      cast<Decl>(ParentDC)->getTemplateDepth() == 0)
+    ParentDependsOnArgs = false;
+  // An enumerator of a local enumeration that the transformation declared again
+  // for the copy of a handler is the enumerator of that enumeration that has
+  // the name.
+  if (auto *Enumerator = dyn_cast<EnumConstantDecl>(D);
+      Enumerator && !ParentDependsOnArgs && CurrentInstantiationScope &&
+      isCopyingCaseCode() && ParentDC->getParent()->isFunctionOrMethod())
+    if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(
+            cast<Decl>(ParentDC)))
+      if (auto *NewEnum = dyn_cast_or_null<EnumDecl>(Found->dyn_cast<Decl *>());
+          NewEnum && NewEnum != ParentDC)
+        for (EnumConstantDecl *Candidate : NewEnum->enumerators())
+          if (Candidate->getDeclName() == Enumerator->getDeclName())
+            return Candidate;
+  // A member of a local class that the transformation declared again for the
+  // copy of a handler (see TemplateInstantiator::TransformDefinition) is
+  // looked for in the class of the copy, as the member of a local class of a
+  // template is.
+  if (!ParentDependsOnArgs && CurrentInstantiationScope &&
+      isCopyingCaseCode() && !isa<TagDecl>(D) && isa<CXXRecordDecl>(ParentDC) &&
+      ParentDC->getParent()->isFunctionOrMethod() &&
+      !cast<CXXRecordDecl>(ParentDC)->isLambda())
+    if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(
+            cast<Decl>(ParentDC)))
+      if (Decl *Rebuilt = Found->dyn_cast<Decl *>();
+          Rebuilt && Rebuilt != cast<Decl>(ParentDC))
+        ParentDependsOnArgs = true;
   // FIXME: Parameters of pointer to functions (y below) that are themselves
   // parameters (p below) can have their ParentDC set to the translation-unit
   // - thus we can not consistently check if the ParentDC of such a parameter
@@ -7964,12 +8009,35 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
   // the handler of a case condition, copied for each candidate) is the type
   // of the copy: what names the original closure type (the template argument
   // of a specialization that the lambda was passed to) names the new one.
-  if (auto *Closure = dyn_cast<CXXRecordDecl>(D);
-      Closure && Closure->isLambda() && !ParentDependsOnArgs &&
-      CurrentInstantiationScope)
+  // So is a local class or enumeration that the transformation declared again
+  // for the copy because it names what the copy gives another type, and so are
+  // the members of such a class.
+  if (auto *Tag = dyn_cast<TagDecl>(D);
+      Tag && !ParentDependsOnArgs && CurrentInstantiationScope &&
+      ((isa<CXXRecordDecl>(Tag) && cast<CXXRecordDecl>(Tag)->isLambda()) ||
+       (isCopyingCaseCode() && Tag->getDeclContext()->isFunctionOrMethod())))
     if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
       if (auto *Rebuilt = Found->dyn_cast<Decl *>())
         return cast<NamedDecl>(Rebuilt);
+  // A variable that the copy of a handler declares again, named by code that is
+  // not transformed by the copy's own transformation (a local class that the
+  // copy declares again names it in the type of a member, `decltype(a)`): the
+  // variable of the copy.
+  if (!ParentDependsOnArgs && CaseCodeDiags.Copying &&
+      CurrentInstantiationScope && isa<VarDecl, BindingDecl>(D) &&
+      !isa<ParmVarDecl>(D) && !cast<ValueDecl>(D)->isParameterPack() &&
+      ParentDC->isFunctionOrMethod() && ParentDC->Encloses(CurContext)) {
+    bool InLocalClass = false;
+    for (const DeclContext *DC = CurContext; DC && DC != ParentDC;
+         DC = DC->getParent())
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(DC);
+          Class && !Class->isLambda())
+        InLocalClass = true;
+    if (InLocalClass)
+      if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
+        if (Decl *Rebuilt = Found->dyn_cast<Decl *>())
+          return cast<NamedDecl>(Rebuilt);
+  }
   // The result name of a postcondition of a function that is not a template, as
   // a generic lambda in the predicate names it (the lambda captures it): the
   // generic lambda is instantiated when it is called, in the predicate, and the
@@ -8257,6 +8325,11 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
           return nullptr;
 
         ParentDC = Spec->getDefinitionOrSelf();
+        // The members that a local class declares for itself when the code
+        // uses them are not declared for the class that the copy of a handler
+        // declares again until it uses them: the code of the copy does.
+        if (D->isImplicit() && isa<CXXMethodDecl>(D) && Spec->isLocalClass())
+          ForceDeclarationOfImplicitMembers(Spec->getDefinitionOrSelf());
       }
     }
 
@@ -8270,6 +8343,16 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       Name = NewNameInfo.getName();
       if (!Name)
         return nullptr;
+      // The names of the constructors and the destructor of a local class that
+      // the copy of a handler declares again are those of that class.
+      if (auto *Class = dyn_cast<CXXRecordDecl>(ParentDC);
+          Class && Class->isLocalClass() && ParentDC != D->getDeclContext()) {
+        CanQualType ClassType = Context.getCanonicalTagType(Class);
+        if (Name.getNameKind() == DeclarationName::CXXConstructorName)
+          Name = Context.DeclarationNames.getCXXConstructorName(ClassType);
+        else if (Name.getNameKind() == DeclarationName::CXXDestructorName)
+          Name = Context.DeclarationNames.getCXXDestructorName(ClassType);
+      }
       DeclContext::lookup_result Found = ParentDC->lookup(Name);
 
       Result = findInstantiationOf(Context, D, Found.begin(), Found.end());
@@ -8285,6 +8368,42 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       Result = findInstantiationOf(Context, D,
                                    ParentDC->decls_begin(),
                                    ParentDC->decls_end());
+    }
+
+    // A member that the compiler declared for the local class that the code
+    // parsed (the default constructor, when the code made an object of it) is
+    // the one of the class that the copy of a handler declares again that
+    // has the same kind: nothing links them.
+    if (!Result && D->isImplicit() && isa<CXXMethodDecl>(D) &&
+        isa<CXXRecordDecl>(ParentDC) &&
+        cast<CXXRecordDecl>(ParentDC)->isLocalClass()) {
+      auto *Method = cast<CXXMethodDecl>(D);
+      for (Decl *Member : ParentDC->decls()) {
+        auto *Other = dyn_cast<CXXMethodDecl>(Member);
+        if (!Other || !Other->isImplicit() ||
+            Other->getKind() != Method->getKind())
+          continue;
+        bool Same;
+        if (auto *Ctor = dyn_cast<CXXConstructorDecl>(Method)) {
+          auto *OtherCtor = cast<CXXConstructorDecl>(Other);
+          Same = Ctor->isDefaultConstructor() ==
+                     OtherCtor->isDefaultConstructor() &&
+                 Ctor->isCopyConstructor() == OtherCtor->isCopyConstructor() &&
+                 Ctor->isMoveConstructor() == OtherCtor->isMoveConstructor();
+        } else if (isa<CXXDestructorDecl>(Method)) {
+          Same = true;
+        } else {
+          Same = Method->getDeclName() == Other->getDeclName() &&
+                 Method->isCopyAssignmentOperator() ==
+                     Other->isCopyAssignmentOperator() &&
+                 Method->isMoveAssignmentOperator() ==
+                     Other->isMoveAssignmentOperator();
+        }
+        if (Same) {
+          Result = Other;
+          break;
+        }
+      }
     }
 
     if (!Result) {

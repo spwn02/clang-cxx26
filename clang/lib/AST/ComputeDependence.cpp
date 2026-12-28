@@ -79,18 +79,53 @@ ExprDependence clang::computeDependence(UnaryOperator *E,
   return Dep;
 }
 
+/// Whether the layout of \p T is not known: it is a class of a function that is
+/// not a template, with a member (or a base) whose type depends on a name that
+/// the pattern of a case condition declares with a placeholder, which is not
+/// given a type until the code is expanded for a candidate.
+static bool layoutDependsOnMemberTypes(QualType T, unsigned Depth = 0) {
+  while (const ArrayType *Array = T->getAsArrayTypeUnsafe())
+    T = Array->getElementType();
+  // An enumeration of such a function whose underlying type is one of those.
+  if (const auto *ED = T->getAsEnumDecl())
+    return ED->isFixed() && !ED->isDependentContext() &&
+           ED->getIntegerType()->isDependentType();
+  const CXXRecordDecl *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->isLocalClass() || !RD->isCompleteDefinition() ||
+      RD->isDependentContext() || Depth > 8)
+    return false;
+  auto IsUnknown = [&](QualType Member) {
+    return Member->isDependentType() ||
+           layoutDependsOnMemberTypes(Member, Depth + 1);
+  };
+  for (const CXXBaseSpecifier &Base : RD->bases())
+    if (IsUnknown(Base.getType()))
+      return true;
+  for (const FieldDecl *Field : RD->fields())
+    if (IsUnknown(Field->getType()))
+      return true;
+  return false;
+}
+
 ExprDependence clang::computeDependence(UnaryExprOrTypeTraitExpr *E) {
   // Never type-dependent (C++ [temp.dep.expr]p3).
   // Value-dependent if the argument is type-dependent.
-  if (E->isArgumentType())
-    return turnTypeToValueDependence(
+  if (E->isArgumentType()) {
+    ExprDependence Deps = turnTypeToValueDependence(
         toExprDependenceAsWritten(E->getArgumentType()->getDependence()));
+    // So is the size of a class whose layout is not known.
+    if (layoutDependsOnMemberTypes(E->getArgumentType()))
+      Deps |= ExprDependence::ValueInstantiation;
+    return Deps;
+  }
 
   auto ArgDeps = E->getArgumentExpr()->getDependence();
   auto Deps = ArgDeps & ~ExprDependence::TypeValue;
   // Value-dependent if the argument is type-dependent.
   if (ArgDeps & ExprDependence::Type)
     Deps |= ExprDependence::Value;
+  else if (layoutDependsOnMemberTypes(E->getArgumentExpr()->getType()))
+    Deps |= ExprDependence::ValueInstantiation;
   // Check to see if we are in the situation where alignof(decl) should be
   // dependent because decl's alignment is dependent.
   auto ExprKind = E->getKind();
@@ -558,6 +593,17 @@ static ExprDependence computeDeclDependence(ValueDecl *D,
   if (isa<NonTypeTemplateParmDecl>(D))
     return Deps | ExprDependence::ValueInstantiation;
 
+  //   - it names an enumerator of an enumeration of a function that is not a
+  //     template, whose underlying type is not known until the code is expanded
+  //     for a candidate (it names what the pattern of a case condition
+  //     declares with a placeholder): the type that the enumerator has when it
+  //     is used (an operand of an arithmetic operator) is not known.
+  if (const auto *ECD = dyn_cast<EnumConstantDecl>(D))
+    if (const auto *ED = dyn_cast<EnumDecl>(ECD->getDeclContext());
+        ED && ED->isFixed() && !ED->isDependentContext() &&
+        ED->getIntegerType()->isDependentType())
+      return Deps | ExprDependence::TypeValueInstantiation;
+
   //   - it names a potentially-constant variable that is initialized with an
   //     expression that is value-dependent
   if (const auto *Var = dyn_cast<VarDecl>(D)) {
@@ -726,6 +772,13 @@ ExprDependence clang::computeDependence(MemberExpr *E) {
       if (!E->getType()->isDependentType())
         D &= ~ExprDependence::Type;
     }
+
+    // A member of a class of a function that is not a template, whose type is
+    // not known until the code is expanded for a candidate (`decltype(a)` of a
+    // name that an alternative of an or-pattern declares with a placeholder):
+    // the type of the expression is not known either.
+    if (RD && !RD->isDependentContext() && E->getType()->isDependentType())
+      D |= ExprDependence::TypeValueInstantiation;
 
     // Bitfield with value-dependent width is type-dependent.
     if (FD && FD->isBitField() && FD->getBitWidth()->isValueDependent()) {

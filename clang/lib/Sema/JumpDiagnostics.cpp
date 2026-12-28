@@ -63,12 +63,18 @@ class JumpScopeChecker {
     /// Loc - Location to emit the diagnostic.
     SourceLocation Loc;
 
+    /// CopyGroup - For the scope of the copy of a handler that a case condition
+    /// made for one of its candidates, the number that the copies of the one
+    /// handler have; 0 for any other scope.
+    unsigned CopyGroup = 0;
+
     GotoScope(unsigned parentScope, unsigned InDiag, unsigned OutDiag,
               SourceLocation L)
       : ParentScope(parentScope), InDiag(InDiag), OutDiag(OutDiag), Loc(L) {}
   };
 
   SmallVector<GotoScope, 48> Scopes;
+  unsigned LastCopyGroup = 0;
   llvm::DenseMap<Stmt*, unsigned> LabelAndGotoScopes;
   SmallVector<Stmt*, 16> Jumps;
 
@@ -89,6 +95,7 @@ private:
 
   void VerifyJumps();
   void VerifyIndirectJumps();
+  bool InOtherCopyOfOneHandler(unsigned Jump, unsigned Target) const;
   void VerifyMustTailStmts();
   void NoteJumpIntoScopes(ArrayRef<unsigned> ToScopes);
   void DiagnoseIndirectOrAsmJump(Stmt *IG, unsigned IGScope, LabelDecl *Target,
@@ -392,11 +399,13 @@ void JumpScopeChecker::BuildPatternConditionHandlers(Expr *Condition,
   collectPatternConditionHandlers(Condition, Handlers);
   if (Handlers.empty())
     Handlers.push_back(FallbackHandler);
+  unsigned CopyGroup = Handlers.size() > 1 ? ++LastCopyGroup : 0;
   for (Stmt *Handler : Handlers) {
     unsigned HandlerScope = Scopes.size();
     Scopes.emplace_back(ParentScope,
                         diag::note_enters_pattern_condition_handler,
                         /*OutDiag=*/0, Handler->getBeginLoc());
+    Scopes.back().CopyGroup = CopyGroup;
     BuildScopeInformation(Handler, HandlerScope);
   }
 }
@@ -947,6 +956,28 @@ void JumpScopeChecker::VerifyJumps() {
   }
 }
 
+/// Whether scope \p Target is in a copy of a handler other than the copy that
+/// scope \p Jump is in, of the same handler.
+bool JumpScopeChecker::InOtherCopyOfOneHandler(unsigned Jump,
+                                               unsigned Target) const {
+  auto Copies = [&](unsigned Scope) {
+    SmallVector<std::pair<unsigned, unsigned>, 2> Result;
+    for (;; Scope = Scopes[Scope].ParentScope) {
+      if (Scopes[Scope].CopyGroup)
+        Result.emplace_back(Scopes[Scope].CopyGroup, Scope);
+      if (Scope == 0)
+        break;
+    }
+    return Result;
+  };
+  auto JumpCopies = Copies(Jump);
+  for (auto [Group, Scope] : Copies(Target))
+    for (auto [JumpGroup, JumpCopy] : JumpCopies)
+      if (JumpGroup == Group && JumpCopy != Scope)
+        return true;
+  return false;
+}
+
 /// VerifyIndirectJumps - Verify whether any possible indirect goto jump might
 /// cross a protection boundary.  Unlike direct jumps, indirect goto jumps
 /// count cleanups as protection boundaries: since there's no way to know where
@@ -1063,6 +1094,13 @@ void JumpScopeChecker::VerifyIndirectJumps() {
 
       // Only diagnose if we didn't find something.
       if (IsReachable) continue;
+
+      // The copies of a handler are one statement: a jump in one copy to a
+      // label whose address the code takes is a jump to the label of that copy
+      // (the address that a copy takes is its own label's), and not to the one
+      // of another copy, which no jump of the code that was written reaches.
+      if (InOtherCopyOfOneHandler(JumpScope, TargetScope))
+        continue;
 
       DiagnoseIndirectOrAsmJump(JumpStmt, JumpScope, TargetLabel, TargetScope);
     }
