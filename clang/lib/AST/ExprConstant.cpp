@@ -7961,10 +7961,21 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
       while (const auto *WithCleanups = dyn_cast<ExprWithCleanups>(Select))
         Select = WithCleanups->getSubExpr();
 
-      if (auto *IS = dyn_cast<CXXIterableExpansionSelectExpr>(Select)) {
-        EvaluateVarDecl(Info, IS->getRangeVar());
-      } else if (auto *DS = dyn_cast<CXXDestructurableExpansionSelectExpr>(Select)) {
-        EvaluateVarDecl(Info, DS->getDecompositionDecl());
+      // The range, or the structured binding with the variables that hold the
+      // elements of a tuple-like one, is declared in front of the
+      // instantiations, as a declaration statement declares it.
+      const VarDecl *Range = nullptr;
+      if (auto *IS = dyn_cast<CXXIterableExpansionSelectExpr>(Select))
+        Range = IS->getRangeVar();
+      else if (auto *DS = dyn_cast<CXXDestructurableExpansionSelectExpr>(Select))
+        Range = DS->getDecompositionDecl();
+      if (Range) {
+        FullExpressionRAII RangeScope(Info);
+        if (!EvaluateDecl(Info, Range, /*EvaluateConditionDecl=*/true) &&
+            !Info.noteFailure())
+          return ESR_Failed;
+        if (!RangeScope.destroy())
+          return ESR_Failed;
       }
     }
 
@@ -7986,6 +7997,9 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
         case ESR_Returned:
         case ESR_CaseNotFound:
         case ESR_DoReturn:
+          // What the statement declares is destroyed on the way out.
+          if (ESR != ESR_Failed && !Scope.destroy())
+            return ESR_Failed;
           return ESR;
         case ESR_Succeeded:
           // A break that targets this statement.
