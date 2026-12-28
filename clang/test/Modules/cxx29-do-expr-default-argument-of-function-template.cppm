@@ -7,9 +7,9 @@
 // specialization that the default argument is used in, in the module and in the
 // translation unit that imports it.
 
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZW1M1fIiEiiENK1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZW1M1fIlEiiENK1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZW1M1fIcEiiENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZW1M1fIiEiiE14__do_expr_bodyvENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZW1M1fIlEiiE14__do_expr_bodyvENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZW1M1fIcEiiE14__do_expr_bodyvENK1L1gEv(
 // CHECK-DAG: define linkonce_odr {{.*}} i32 @_ZW1M1mIsEii(
 // CHECK-DAG: define linkonce_odr {{.*}} i32 @_ZW1M1mIcEii(
 

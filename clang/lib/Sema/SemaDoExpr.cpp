@@ -641,6 +641,34 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
   return SyntheticFD;
 }
 
+/// Whether the current context is a function that a default argument is parsed
+/// or instantiated in: the variables that the body of a do-expression, or a
+/// match, declares in the default argument would be variables of that function,
+/// and it is the caller that evaluates the default argument. A lambda in it
+/// would have to capture them, and a constant evaluation looks for them in the
+/// frame of the function. It is parsed in the function that a lambda is in,
+/// when it is the default argument of a parameter of the lambda: the scope of
+/// the lambda is the current function scope, before the parameter list and
+/// before the call operator that is not the context yet. It is instantiated in
+/// the function that it is the default argument of. The lambda scope of a
+/// generic lambda that is instantiated has no parameter list to be before
+/// either (see RebuildLambdaScopeInfo), but its body is a function body: the
+/// call operator is the context. What is in the body of a do-expression of the
+/// default argument is in the function that holds that body.
+static bool isInDefaultArgument(Sema &S) {
+  if (const auto *Function = dyn_cast<FunctionDecl>(S.CurContext);
+      Function && Function->isDoExprBody())
+    return false;
+  auto *LSI = dyn_cast_or_null<sema::LambdaScopeInfo>(S.getCurFunction());
+  if (LSI && !LSI->AfterParameterList &&
+      !(LSI->CallOperator && LSI->CallOperator->Encloses(S.CurContext)))
+    return true;
+  auto *Param = dyn_cast_or_null<ParmVarDecl>(
+      S.currentEvaluationContext().ManglingContextDecl);
+  return Param && Param->hasUninstantiatedDefaultArg() &&
+         S.CurContext == Param->getDeclContext();
+}
+
 Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
                                                  SourceLocation MatchLoc)
     : S(S), SavedContext(S.CurContext) {
@@ -648,26 +676,8 @@ Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
   // of its own, hidden or not) already holds the variables. So does the body
   // of a requires-expression, a block or an expansion statement that is in one.
   //
-  // A default argument is another matter: the variables that it declares would
-  // be variables of the function that it is parsed or instantiated in, and it
-  // is the caller that evaluates the default argument. A lambda in it would
-  // have to capture them. It is parsed in the function that a lambda is in,
-  // when it is the default argument of a parameter of the lambda: the scope of
-  // the lambda is the current function scope, before the parameter list and
-  // before the call operator that is not the context yet. It is instantiated in
-  // the function that it is the default argument of. The lambda scope of a
-  // generic lambda that is instantiated has no parameter list to be before
-  // either (see RebuildLambdaScopeInfo), but its body is a function body: the
-  // call operator is the context.
-  auto *LSI = dyn_cast_or_null<sema::LambdaScopeInfo>(S.getCurFunction());
-  bool InDefaultArgument =
-      LSI && !LSI->AfterParameterList &&
-      !(LSI->CallOperator && LSI->CallOperator->Encloses(S.CurContext));
-  if (auto *Param = dyn_cast_or_null<ParmVarDecl>(
-          S.currentEvaluationContext().ManglingContextDecl))
-    InDefaultArgument |= Param->hasUninstantiatedDefaultArg() &&
-                         S.CurContext == Param->getDeclContext();
-  if (!InDefaultArgument &&
+  // A default argument is another matter (see isInDefaultArgument).
+  if (!isInDefaultArgument(S) &&
       (S.CurContext->isFunctionOrMethod() ||
        isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true))))
     return;
@@ -721,7 +731,7 @@ void Sema::ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,
   const DeclContext *BodyContext = CurContext;
   while (isa<ExpansionStmtDecl>(BodyContext))
     BodyContext = BodyContext->getParent();
-  if (!BodyContext->isFunctionOrMethod()) {
+  if (!BodyContext->isFunctionOrMethod() || isInDefaultArgument(*this)) {
     FunctionDecl *SyntheticFD = buildHiddenBodyContext(*this, DoLoc);
     Entry.SavedContext = CurContext;
     CurContext = SyntheticFD;

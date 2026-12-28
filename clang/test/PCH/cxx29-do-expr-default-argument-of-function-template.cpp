@@ -19,8 +19,8 @@ inline int fromHeader = f<char>() + m<char>();
 int use() { return fromHeader + f<int>() + f<long>() + m<short>(); }
 #endif
 
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZ1fIcEiiENK1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZ1fIiEiiENK1L1gEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZ1fIlEiiENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZ1fIcEiiE14__do_expr_bodyvENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZ1fIiEiiE14__do_expr_bodyvENK1L1gEv(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZZ1fIlEiiE14__do_expr_bodyvENK1L1gEv(
 // CHECK-DAG: define linkonce_odr {{.*}} i32 @_Z1mIcEii(
 // CHECK-DAG: define linkonce_odr {{.*}} i32 @_Z1mIsEii(
