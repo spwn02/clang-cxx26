@@ -21070,8 +21070,10 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
       break;
   }
 
-  if (HasInvalidCandidate)
+  if (HasInvalidCandidate) {
+    getSema().diagnoseUntoldFailureOfCopies(E->getMatchLoc());
     return ExprError();
+  }
 
   if (!HasViableCandidate || Instantiations.empty()) {
     // The pattern applies to no candidate: that is an error, as it is where the
@@ -21766,8 +21768,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
         break;
     }
-    if (ArmIsInvalid)
+    if (ArmIsInvalid) {
+      getSema().diagnoseUntoldFailureOfCopies(E->getMatchLoc());
       return ExprError();
+    }
     if (RecordApplicability)
       getSema().NoteMatchCaseInstantiation(
           E->getCases()[CaseIndex].Pattern, LHS.get()->getType(),

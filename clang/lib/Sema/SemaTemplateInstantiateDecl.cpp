@@ -7941,6 +7941,32 @@ static bool typeUsesTemplateParametersFromLevel(QualType T, unsigned Level) {
   return F.Found;
 }
 
+/// The member of a class as it was parsed that \p D was instantiated from,
+/// however many instantiations of classes are between them, or \p D.
+static const NamedDecl *getOriginalOfMember(const ASTContext &Context,
+                                            const NamedDecl *D) {
+  while (true) {
+    const NamedDecl *Pattern = nullptr;
+    if (auto *Function = dyn_cast<FunctionDecl>(D))
+      Pattern = Function->getInstantiatedFromMemberFunction();
+    else if (auto *Template = dyn_cast<RedeclarableTemplateDecl>(D))
+      Pattern = Template->getInstantiatedFromMemberTemplate();
+    else if (auto *Class = dyn_cast<CXXRecordDecl>(D))
+      Pattern = Class->getInstantiatedFromMemberClass();
+    else if (auto *Enum = dyn_cast<EnumDecl>(D))
+      Pattern = Enum->getInstantiatedFromMemberEnum();
+    else if (auto *Var = dyn_cast<VarDecl>(D); Var && Var->isStaticDataMember())
+      Pattern = Var->getInstantiatedFromStaticDataMember();
+    else if (auto *Field = dyn_cast<FieldDecl>(D);
+             Field && !Field->getDeclName())
+      Pattern = Context.getInstantiatedFromUnnamedFieldDecl(
+          const_cast<FieldDecl *>(Field));
+    if (!Pattern || Pattern == D)
+      return D;
+    D = Pattern;
+  }
+}
+
 NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
                           const MultiLevelTemplateArgumentList &TemplateArgs,
                           bool FindingInstantiatedContext) {
@@ -8381,6 +8407,26 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       Result = findInstantiationOf(Context, D,
                                    ParentDC->decls_begin(),
                                    ParentDC->decls_end());
+    }
+
+    // The copies of a handler can have one class for a declaration of it where
+    // the code that is instantiated is a copy too (the body of an expansion
+    // statement in the handler): the class was made from the declaration that
+    // another copy of the body has. The member is the one that was made from
+    // the same member of the class as it was parsed.
+    if (auto *Class = dyn_cast<CXXRecordDecl>(ParentDC);
+        !Result && Class && ParentDC != D->getDeclContext() &&
+        Class->getParentFunctionOrMethod()) {
+      const NamedDecl *Original = getOriginalOfMember(Context, D);
+      if (Original != D)
+        for (Decl *Member : ParentDC->decls()) {
+          auto *Named = dyn_cast<NamedDecl>(Member);
+          if (Named && Named->getKind() == D->getKind() &&
+              getOriginalOfMember(Context, Named) == Original) {
+            Result = Named;
+            break;
+          }
+        }
     }
 
     // A member that the compiler declared for the local class that the code

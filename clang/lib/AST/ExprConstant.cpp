@@ -4327,7 +4327,16 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
     if (Result)
       return CheckUninitReference(/*IsLocalVariable=*/true);
 
-    if (!isa<ParmVarDecl>(VD)) {
+    // A local class that the copies of the handler of a case condition share is
+    // the one that the first copy declares (or the code as it was parsed), and
+    // its default member initializers name the variables of that copy. They
+    // name one only for its constant value, and that is the one of its
+    // initializer, also where another copy is what is evaluated.
+    bool IsConstantOfOtherCopy =
+        !isa<ParmVarDecl>(VD) && !VD->isInitCapture() && Frame->Callee &&
+        skipExpansionStmts(VD->getDeclContext()) == Frame->Callee &&
+        VD->isUsableInConstantExpressions(Info.Ctx);
+    if (!isa<ParmVarDecl>(VD) && !IsConstantOfOtherCopy) {
       // Assume variables referenced within a lambda's call operator that were
       // not declared within the call operator are captures and during checking
       // of a potential constant expression, assume they are unknown constant

@@ -1698,6 +1698,17 @@ LangAS Sema::getDefaultCXXMethodAddrSpace() const {
   return LangAS::Default;
 }
 
+void Sema::diagnoseUntoldFailureOfCopies(SourceLocation Loc) {
+  if (isSFINAEContext() || Diags.hasErrorOccurred() ||
+      Diags.getSuppressAllDiagnostics())
+    return;
+  assert(false && "the copies of the code of a case condition failed and no "
+                  "error was told");
+  Diag(Loc, diag::err_macro_located_error)
+      << "the code of this case condition or match cannot be compiled for one "
+         "of its candidates";
+}
+
 bool Sema::isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
                                         StringRef Message) {
   if (!CaseCodeDiags.Recording)

@@ -1022,18 +1022,22 @@ public:
     /// The entities that the copies of the code declare for one declaration of
     /// it, and that are one entity (the code is one statement, however many
     /// copies are made): the variable with static storage duration, the local
-    /// class and the closure type that an expansion statement or a lambda in it
-    /// declares. The declaration is told by what it is in (the function), where
-    /// it was written, its name and, for what an expansion statement declares,
-    /// the index of the iteration. The copies make another entity when what the
-    /// declaration depends on is not the same for them (the types of the names
-    /// that it uses, which depend on the candidate): that is the key.
+    /// class, union and enumeration, and the closure type that the code
+    /// declares. A declaration is told by what it is in (the function that the
+    /// copy is in: the specialization, for a function that is an
+    /// instantiation), where it was written and its name, and the entity of it
+    /// by the path of iterations (the index of the iteration of each expansion
+    /// statement, and of the element of a pack, that the copy is substituted
+    /// for, outermost first) and the types that the entity depends on, which
+    /// are not the same for each copy when they depend on the candidate (the
+    /// type of a name that an alternative declares with a placeholder): that is
+    /// the key.
     struct SharedEntity {
+      llvm::SmallVector<unsigned, 2> Path;
       llvm::SmallVector<QualType, 2> Key;
       NamedDecl *Entity;
     };
-    using SharedEntityId =
-        std::tuple<const void *, unsigned, const void *, unsigned>;
+    using SharedEntityId = std::tuple<const void *, unsigned, const void *>;
     llvm::DenseMap<SharedEntityId, llvm::SmallVector<SharedEntity, 2>>
         SharedEntities;
   };
@@ -1060,6 +1064,19 @@ public:
   /// arguments.
   bool isRepeatedCaseCodeDiagnostic(SourceLocation Loc, unsigned DiagID,
                                     StringRef Message);
+
+  /// The copies of the code of a case condition or of a match that were made
+  /// for its candidates failed, and the statement that has them is dropped:
+  /// what is wrong with a copy is told (the copies of the code that is wrong in
+  /// each are told once, and what the copy of one candidate gets wrong is
+  /// told by that copy), and a compilation that is not told of it would go on
+  /// without the statement. That the failure of a copy has no diagnostic is a
+  /// defect of the compiler: in a build with assertions it stops, and in
+  /// another the reader is told that the statement is not compiled. Nothing is
+  /// said when an error was told (in this copy, or before it, where the same
+  /// message was told once for all of them), and where a failure is part of
+  /// the work (the substitution of a template argument that is not an error).
+  void diagnoseUntoldFailureOfCopies(SourceLocation Loc);
 
   /// Records the diagnostics that are emitted while it is alive, and for a
   /// \c Copy, does not emit again what was emitted since the outermost scope
@@ -17141,19 +17158,21 @@ public:
   bool assignExpansionLocalManglingNumber(NamedDecl *D);
 
   /// \p Var is a variable with static storage duration that a copy of the
-  /// handler of a case condition declares, and the other copies declare
-  /// variables for the same declaration (the copies that give it another type
-  /// declare another variable; those with an initializer of their own, the
-  /// same type). A mangled name is the name of one entity, and the variables of
-  /// the copies of a declaration had the one of the declaration: the ones with
-  /// the same type are one entity ([stmt.dcl]: the handler is one statement;
-  /// the code generator makes them one variable, with one guard, which the copy
-  /// that is reached first initializes), and the ones of another type another
-  /// entity, with a name that every translation unit that has the function
-  /// gives it, as it does the variables that a function declares in more than
-  /// one of its blocks. Gives \p Var the number that makes it so (the number
-  /// of the copies that it is the same variable as, or a new one).
-  void numberStaticLocalOfCaseCopy(VarDecl *Var);
+  /// handler of a case condition declares, and \p Earlier is the variable that
+  /// an earlier copy declared for the same declaration, if there is one (see
+  /// CaseCodeDiagnostics::SharedEntities). A mangled name is the name of one
+  /// entity, and the variables of the copies of a declaration had the one of
+  /// the declaration: those that are one entity ([stmt.dcl]: the handler is one
+  /// statement; the code generator makes them one variable, with one guard,
+  /// which the copy that is reached first initializes) have the number of
+  /// \p Earlier, and a variable that is another entity than the other variables
+  /// that have its name and place (\p Earlier is null, and \p NeedsNumber
+  /// tells that the copies declared others, or that the declaration that the
+  /// copy is of is a variable of the same function, which has the number that
+  /// the copy was given) has a number of its own, as the variables that a
+  /// function declares in more than one of its blocks do.
+  void numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
+                                   bool NeedsNumber);
 
   class ExpansionStmtSynthesisRAII {
     Sema &S;

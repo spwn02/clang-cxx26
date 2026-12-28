@@ -537,8 +537,16 @@ DynTypedNodeList ParentMapContext::getParents(const DynTypedNode &Node) {
   // such as an inheriting constructor of a class template specialization) is
   // not part of the lexical declarations that the traversal above visits, but
   // its parent is still the declaration context it lives in.
+  //
+  // The same holds for a class or enumeration of a function that the function's
+  // body no longer has: the code that declared it was a copy of the handler of
+  // a case condition, which each candidate's copy replaces (a class template
+  // specialization that the parsed code made names it, and is a declaration of
+  // the translation unit).
   if (const auto *D = Node.get<Decl>())
-    if (!isa<TranslationUnitDecl>(D) && D->isImplicit())
+    if (!isa<TranslationUnitDecl>(D) &&
+        (D->isImplicit() ||
+         (isa<TagDecl>(D) && D->getLexicalDeclContext()->isFunctionOrMethod())))
       if (const auto *Parent = dyn_cast_or_null<Decl>(
               Decl::castFromDeclContext(D->getLexicalDeclContext())))
         return DynTypedNodeList(DynTypedNode::create(*Parent));

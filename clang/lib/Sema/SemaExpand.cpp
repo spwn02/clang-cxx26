@@ -841,34 +841,14 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   return true;
 }
 
-void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var) {
+void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
+                                       bool NeedsNumber) {
   // The Microsoft mangler numbers the variables of a function by itself.
   if (!getLangOpts().CPlusPlus ||
       Context.getTargetInfo().getCXXABI().isMicrosoft())
     return;
   const auto *Function = dyn_cast<FunctionDecl>(Var->getDeclContext());
   if (!Function)
-    return;
-
-  // The other variables that the copies of the declaration made (the copies
-  // are told apart by what the declaration is: where it was written, the name
-  // and the function that it is in).
-  bool HasCopies = false;
-  VarDecl *SameVariable = nullptr;
-  for (Decl *D : Function->decls()) {
-    auto *Other = dyn_cast<VarDecl>(D);
-    if (!Other || Other == Var || !Other->isStaticLocal() ||
-        Other->getIdentifier() != Var->getIdentifier() ||
-        Other->getLocation() != Var->getLocation())
-      continue;
-    HasCopies = true;
-    if (Context.hasSameType(Other->getType(), Var->getType())) {
-      SameVariable = Other;
-      break;
-    }
-  }
-  // The only copy so far keeps the number of the declaration.
-  if (!HasCopies)
     return;
 
   // A number that no other variable of the function with this name has: the
@@ -889,19 +869,27 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var) {
     return std::max(2u, Offset + Numbering.getManglingNumber(D, 0) + (MCtx ? 0 : 1));
   };
 
-  if (SameVariable) {
-    unsigned Number = Context.getManglingNumber(SameVariable);
+  if (Earlier) {
+    unsigned Number = Context.getManglingNumber(Earlier);
     // The variable that was the first of its kind has the number of its
-    // pattern, which the number that tells the same variables apart has to
-    // be.
+    // pattern (or of the iteration that declared it, which a function that is
+    // not inline does not number), which the number that tells the same
+    // variables apart has to be.
     if (Number < 2) {
-      Number = NewNumber(SameVariable);
-      Context.setManglingNumber(SameVariable, Number);
+      Number = NewNumber(Earlier);
+      Context.setManglingNumber(Earlier, Number);
     }
     Context.setManglingNumber(Var, Number);
+    Context.setStaticLocalNumber(Var, Context.getStaticLocalNumber(Earlier));
     return;
   }
-  Context.setManglingNumber(Var, NewNumber(Var));
+  // The first of the variables of its kind keeps the number of its
+  // declaration, unless that is not enough to tell it from the others with the
+  // name and place: the copies declared other variables, or the declaration
+  // that it is a copy of is a variable of the same function (the code as it
+  // was parsed), which has the number that the copy was given.
+  if (NeedsNumber)
+    Context.setManglingNumber(Var, NewNumber(Var));
 }
 
 ExprResult Sema::ActOnCXXExpansionInitList(SourceLocation LBraceLoc,
