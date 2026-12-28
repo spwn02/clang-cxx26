@@ -7372,7 +7372,11 @@ void Sema::InstantiateVariableDefinition(SourceLocation PointOfInstantiation,
   // Enter the scope of this instantiation. We don't use
   // PushDeclContext because we don't have a scope.
   ContextRAII PreviousContext(*this, Var->getDeclContext());
-  LocalInstantiationScope Local(*this);
+  // (The initializer of a static data member of a local class, which is an
+  // error, names the variables of the function as the rest of the class does.)
+  LocalInstantiationScope Local(
+      *this,
+      /*CombineWithOuterScope=*/Var->getParentFunctionOrMethod() != nullptr);
 
   LocalEagerInstantiationScope LocalInstantiations(*this,
                                                    /*AtEndOfTU=*/AtEndOfTU);
