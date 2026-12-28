@@ -5349,6 +5349,20 @@ bool Sema::SubstDefaultArgument(
   FunctionDecl *FD = cast<FunctionDecl>(Param->getDeclContext());
   Expr *PatternExpr = Param->getUninstantiatedDefaultArg();
 
+  // What is wrong with a default argument that could not be built was told
+  // where it is written. (What it names is not to be looked for once more: a
+  // name of a local variable of the enclosing function, for one, would be
+  // captured by a lambda that is not being built.)
+  if (isa<RecoveryExpr>(PatternExpr)) {
+    ExprResult Error =
+        CreateRecoveryExpr(PatternExpr->getBeginLoc(), PatternExpr->getEndLoc(),
+                           {}, Param->getType().getNonReferenceType());
+    if (!Error.isUsable())
+      return true;
+    Param->setDefaultArg(Error.get());
+    return false;
+  }
+
   RecursiveInstGuard AlreadyInstantiating(
       *this, Param, RecursiveInstGuard::Kind::DefaultArgument);
   if (AlreadyInstantiating) {
