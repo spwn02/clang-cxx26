@@ -7976,7 +7976,8 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
       const VarDecl *Range = nullptr;
       if (auto *IS = dyn_cast<CXXIterableExpansionSelectExpr>(Select))
         Range = IS->getRangeVar();
-      else if (auto *DS = dyn_cast<CXXDestructurableExpansionSelectExpr>(Select))
+      else if (auto *DS =
+                   dyn_cast<CXXDestructurableExpansionSelectExpr>(Select))
         Range = DS->getDecompositionDecl();
       if (Range) {
         FullExpressionRAII RangeScope(Info);

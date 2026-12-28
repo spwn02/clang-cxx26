@@ -11809,7 +11809,7 @@ TreeTransform<Derived>::TransformOMPCanonicalLoop(OMPCanonicalLoop *L) {
 /// `[&](auto) { ... }` of a function template did not capture `n`, and the
 /// specialization of the lambda for an argument reported "reference to local
 /// variable 'n' declared in enclosing function".
-static void finishOMPClauseFullExpressions(Sema &S, OMPClause *Clause) {
+static inline void finishOMPClauseFullExpressions(Sema &S, OMPClause *Clause) {
   if (!S.CurContext->isDependentContext())
     return;
   LambdaScopeInfo *LSI = S.getCurLambda(/*IgnoreNonLambdaCapturingScope=*/true);

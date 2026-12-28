@@ -1574,8 +1574,9 @@ void Sema::PrintInstantiationStack(InstantiationContextDiagFuncRef DiagFunc) {
                                << Active->InstantiationRange);
       break;
     case CodeSynthesisContext::ExpansionStmtInstantiation:
-      Diags.Report(Active->PointOfInstantiation,
-                   diag::note_expansion_stmt_instantiation_here);
+      DiagFunc(Active->PointOfInstantiation,
+               PDiag(diag::note_expansion_stmt_instantiation_here));
+      break;
     case CodeSynthesisContext::PatternMatchingExpansion:
       break;
     }
