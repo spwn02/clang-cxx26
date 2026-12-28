@@ -631,6 +631,13 @@ public:
     return D;
   }
 
+  /// The declaration that the result name \p Name is declared again as, or null
+  /// if none is known: the constraints of a lambda-expression are not
+  /// transformed with it, and name the result name that was parsed.
+  ResultNameDecl *getTransformedResultName(ResultNameDecl *Name) {
+    return dyn_cast_or_null<ResultNameDecl>(TransformedLocalDecls.lookup(Name));
+  }
+
   /// Transform the specified condition.
   ///
   /// By default, this transforms the variable and expression and rebuilds
@@ -979,11 +986,25 @@ public:
         // The result name of a lambda that is in this one is not substituted
         // yet: only the one of the function that holds the lambda is.
         if (auto *Old = dyn_cast<ResultNameDecl>(DRE->getDecl());
-            Old && !Lambda->Encloses(Old->getDeclContext()))
-          if (auto *New = dyn_cast_or_null<ResultNameDecl>(
-                  Self.getDerived().TransformDecl(DRE->getLocation(), Old)))
+            Old && !Lambda->Encloses(Old->getDeclContext())) {
+          if (auto *New = Self.getDerived().getTransformedResultName(Old))
             Found |= New->hasInventedPlaceholderType();
+          else
+            Found |= isInFunctionWithUndeducedType();
+        }
         return !Found;
+      }
+      // What tells it for a result name that is not known here: one that is not
+      // declared again, or the one that the constraint of a lambda names (see
+      // getTransformedResultName).
+      bool isInFunctionWithUndeducedType() const {
+        for (const DeclContext *DC = Self.getSema().CurContext; DC;
+             DC = DC->getParent())
+          if (const auto *FD = dyn_cast<FunctionDecl>(DC);
+              FD && !isLambdaCallOperator(FD) &&
+              FD->getReturnType()->isUndeducedType())
+            return true;
+        return false;
       }
     } Search(*this, E->getCallOperator());
 

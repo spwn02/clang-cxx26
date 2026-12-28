@@ -2263,6 +2263,13 @@ namespace {
       return inherited::ComputeLambdaDependency(LSI);
     }
 
+    ResultNameDecl *getTransformedResultName(ResultNameDecl *Name) {
+      if (LocalInstantiationScope *Scope = SemaRef.CurrentInstantiationScope)
+        if (auto *Found = Scope->getInstantiationOfIfExists(Name))
+          return dyn_cast_if_present<ResultNameDecl>(Found->dyn_cast<Decl *>());
+      return inherited::getTransformedResultName(Name);
+    }
+
     ExprResult TransformLambdaConstraint(Expr *AC) {
       if (AC && EvaluateLambdaConstraint)
         return TransformExpr(const_cast<Expr *>(AC));
