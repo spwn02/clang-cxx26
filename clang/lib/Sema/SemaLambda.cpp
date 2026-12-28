@@ -3047,6 +3047,22 @@ static FunctionDecl *getFunctionAround(FunctionDecl *FD) {
   return dyn_cast<FunctionDecl>(DC);
 }
 
+/// The innermost of \p FD and the functions around it that \p Pattern is the
+/// pattern of. It is \p FD but for a lambda-expression in a default argument of
+/// another one: it is parsed before the call operator of that one is made, in
+/// the function around it, and it is instantiated in the call operator.
+static FunctionDecl *getFunctionInstantiatedFrom(FunctionDecl *FD,
+                                                 const FunctionDecl *Pattern) {
+  if (!Pattern)
+    return FD;
+  for (FunctionDecl *F = FD; F; F = getFunctionAround(F))
+    if (isLambdaCallOperator(F) == isLambdaCallOperator(Pattern) &&
+        (!isLambdaCallOperator(F) ||
+         F->getLocation() == Pattern->getLocation()))
+      return F;
+  return FD;
+}
+
 /// A constraint of a lambda in the body of an expansion statement names what
 /// the body declares as it was parsed: map those declarations to the ones that
 /// were made for the element that the lambda was made for. They are in the
@@ -3195,7 +3211,7 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
     InstantiationAndPatterns.emplace_back(FDPattern, FD);
 
     FDPattern = getFunctionAround(FDPattern);
-    FD = getFunctionAround(FD);
+    FD = getFunctionInstantiatedFrom(getFunctionAround(FD), FDPattern);
   }
 
   // Add instantiated parameters and local vars to scopes, starting from the
