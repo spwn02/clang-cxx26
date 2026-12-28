@@ -2018,13 +2018,14 @@ int c = lnk_use_rt!($def[[target]] $use[[tar$usep^get]]);
                                        Def.start.line + 1,
                                        Def.start.character + 1)
                              .str()));
-  // At the use, K4 comes first (the brief does not rule on a member with its
-  // own rename_through record): the group rename edits both tokens, and
-  // lib::target is not renamed.
+  // At the use, the group rename would edit a token that its record ties to
+  // lib::target's name, without renaming lib::target: it refuses there.
   auto FromUse = rename({Code.point("usep"), "renamed", AST, Path});
-  ASSERT_TRUE(bool(FromUse)) << llvm::toString(FromUse.takeError());
-  EXPECT_THAT(FromUse->LocalChanges,
-              ElementsAre(Code.range("def"), Code.range("use")));
+  ASSERT_FALSE(FromUse);
+  EXPECT_EQ(llvm::toString(FromUse.takeError()),
+            macroRefusal(Path, Code.range("use"),
+                         "the token refers to 'lib::target', which is not "
+                         "renamed"));
 }
 
 TEST(RenameTest, MacroLinkLocatedErrorRefusesUnlinkedToken) {
@@ -2273,6 +2274,148 @@ lib::[[box]]<int> b;
   Expected.push_back(Code.range("u"));
   EXPECT_THAT(FromDecl->LocalChanges, UnorderedElementsAreArray(Expected));
   EXPECT_THAT(FromUse->LocalChanges, UnorderedElementsAreArray(Expected));
+}
+
+TEST(RenameTest, MacroLinkNonNameTokens) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Only a name is renamed. At a linked token that is no identifier or
+  // keyword (a number, a punctuator), rename refuses as it does at the same
+  // token of an unlinked invocation, and edits nothing. The same macro on
+  // names renames.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+__macro nolink(token_sequence ts) { return @@{ 0 }; }
+int a = lnk!($num[[1]] 1);
+int b = nolink!($numc[[1]] 1);
+int c = lnk!($pun[[(]] ));
+int d = nolink!($punc[[(]] ));
+int e = lnk!([[x$xp^x]] [[xx]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  auto ErrorOf = [](llvm::Expected<RenameResult> R) {
+    return R ? std::string("(renamed)") : llvm::toString(R.takeError());
+  };
+  for (auto [Linked, Unlinked] :
+       {std::pair{"num", "numc"}, std::pair{"pun", "punc"}}) {
+    SCOPED_TRACE(Linked);
+    std::string PlainError =
+        ErrorOf(rename({Code.range(Unlinked).start, "title", AST, Path}));
+    EXPECT_EQ(PlainError,
+              "Cannot rename symbol: there is no symbol at the given location");
+    EXPECT_EQ(ErrorOf(rename({Code.range(Linked).start, "title", AST, Path})),
+              PlainError);
+  }
+  auto Names = rename({Code.point("xp"), "title", AST, Path});
+  ASSERT_TRUE(bool(Names)) << llvm::toString(Names.takeError());
+  EXPECT_THAT(Names->LocalChanges, ElementsAreArray(Code.ranges()));
+}
+
+TEST(RenameTest, MacroLinkAnchorRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The definition is spliced as lib::target (an anchor) and has no reference
+  // record: a group rename would edit a reference to lib::target without
+  // renaming it, so it refuses there. Renaming lib::target takes the group
+  // along. A reference record without rename_through decides the token
+  // instead (K3 beats an anchor): that group is renamed.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+__macro anchor_lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ ((void)lib::\(ts[0]), 0) }; }
+__macro anchor_lnk_ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); (void)mx::__link(ts[1], ts[0]); return @@{ ((void)lib::\(ts[0]), 0) }; }
+int c = anchor_lnk!($def[[target]] $use[[tar$usep^get]]);
+int d = anchor_lnk_ref!($rdef[[target]] $ruse[[tar$rusep^get]]);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  auto FromUse = rename({Code.point("usep"), "title", AST, Path});
+  ASSERT_FALSE(FromUse);
+  EXPECT_EQ(llvm::toString(FromUse.takeError()),
+            macroRefusal(Path, Code.range("def"),
+                         "the token refers to 'lib::target', which is not "
+                         "renamed"));
+  auto FromDecl = rename({Code.point("tdeclp"), "renamed", AST, Path});
+  ASSERT_TRUE(bool(FromDecl)) << llvm::toString(FromDecl.takeError());
+  EXPECT_THAT(
+      FromDecl->LocalChanges,
+      ElementsAre(Code.range("tdecl"), Code.range("def"), Code.range("use")));
+  auto Recorded = rename({Code.point("rusep"), "title", AST, Path});
+  ASSERT_TRUE(bool(Recorded)) << llvm::toString(Recorded.takeError());
+  EXPECT_THAT(Recorded->LocalChanges,
+              ElementsAre(Code.range("rdef"), Code.range("ruse")));
+}
+
+TEST(RenameTest, MacroLinkJoinSpellingDiffers) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The variable's rename edits the definition, whose group has a use
+  // spelled differently: the join refuses at it.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+vars!($d[[z$dp^z]] $y[[y$yp^y]]);
+int o = z$cp^z;
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  for (llvm::StringRef Point : {"cp", "dp", "yp"}) {
+    SCOPED_TRACE(Point);
+    auto Result = rename({Code.point(Point), "renamed", AST, Path});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(llvm::toString(Result.takeError()),
+              macroRefusal(Path, Code.range("y"),
+                           "the linked tokens are spelled differently"));
+  }
+}
+
+TEST(RenameTest, MacroLinkJoinDisagreeRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // lib::target's rename edits the token its records rename through, which
+  // is a member of a group whose links disagree: the join refuses at it.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+__macro dep_link_rt(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  const bool two = std::meta::is_constant_expression(n) && std::meta::extract<int>(std::meta::constant_of(n)) == 2;
+  (void)mx::__refers_to(ts[0], @@lib::target, true);
+  (void)mx::__link(ts[2], two ? ts[1] : ts[0]);
+  if (two)
+    (void)mx::__error(ts[0], "two refused");
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return dep_link_rt!(N, $r[[target]] b c); }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>(); // error-ok
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  auto Result = rename({Code.point("tdeclp"), "renamed", AST, Path});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(
+      llvm::toString(Result.takeError()),
+      macroRefusal(Path, Code.range("r"), "the links at the token disagree"));
+}
+
+TEST(RenameTest, MacroLinkLinkedDeclarationTarget) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A rename at a member of a group whose definition names a declaration is
+  // the declaration's, and its target is the member at the cursor.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+vars!($d[[z$dp^z]] $u[[z$up^z]]);
+int o = zz;
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  for (auto [Point, Member] : {std::pair{"dp", "d"}, std::pair{"up", "u"}}) {
+    SCOPED_TRACE(Point);
+    auto Result =
+        rename({Code.point(Point), "renamed", AST, testPath(TU.Filename)});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_EQ(Result->Target, Code.range(Member));
+    EXPECT_EQ(Result->Placeholder, "zz");
+  }
 }
 
 TEST(RenameTest, PatternMatching) {

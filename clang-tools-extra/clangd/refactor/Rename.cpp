@@ -730,11 +730,12 @@ std::optional<SourceLocation> mainFileRenameLocation(const SourceManager &SM,
   return Loc;
 }
 
-// The offsets of the main file's tokens that name a declaration, or a
-// reference, of any decl.
-llvm::DenseSet<unsigned> referencedTokenOffsets(ParsedAST &AST) {
+// The main file's tokens that name a declaration, or a reference, of any
+// decl, by offset, each with the decl it names (the first one found).
+llvm::DenseMap<unsigned, const NamedDecl *>
+referencedTokenDecls(ParsedAST &AST) {
   const SourceManager &SM = AST.getSourceManager();
-  llvm::DenseSet<unsigned> Result;
+  llvm::DenseMap<unsigned, const NamedDecl *> Result;
   for (Decl *TopLevelDecl : AST.getLocalTopLevelDecls())
     findExplicitReferences(
         TopLevelDecl,
@@ -743,7 +744,7 @@ llvm::DenseSet<unsigned> referencedTokenOffsets(ParsedAST &AST) {
             return;
           if (std::optional<SourceLocation> Loc =
                   mainFileRenameLocation(SM, Ref.NameLoc))
-            Result.insert(SM.getFileOffset(*Loc));
+            Result.try_emplace(SM.getFileOffset(*Loc), Ref.Targets.front());
         },
         AST.getHeuristicResolver());
   return Result;
@@ -855,14 +856,19 @@ public:
             AST.getQuoteTokenTable().lookup(Loc, SM);
         R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
       return true;
+    return referenced(Offset) != nullptr;
+  }
+
+  // The decl the AST declares or references at the token, or null.
+  const NamedDecl *referenced(unsigned Offset) {
     if (!Referenced)
-      Referenced = referencedTokenOffsets(AST);
-    return Referenced->contains(Offset);
+      Referenced = referencedTokenDecls(AST);
+    return Referenced->lookup(Offset);
   }
 
 private:
   ParsedAST &AST;
-  std::optional<llvm::DenseSet<unsigned>> Referenced;
+  std::optional<llvm::DenseMap<unsigned, const NamedDecl *>> Referenced;
 };
 
 // The rename rule for identifiers in macro invocations of the main file: a
@@ -1371,12 +1377,13 @@ static bool mayBeValidIdentifier(llvm::StringRef Ident, bool AllowColon) {
 /// names no C++ declaration: edits every member, main file only.
 ///
 /// The group is a DSL-local name (K4), which no index knows. Every member
-/// must be spelled as the one at Loc. The new name only has to look like an
-/// identifier: the DSL decides what a name may be, so a C++ keyword is
-/// accepted. In the innermost invocation containing the group, a token
-/// spelled like the group that nothing proves refuses the rename, as for an
-/// entity rename (the group's members prove themselves); a token outside it
-/// is no concern of the group.
+/// must be spelled as the one at Loc, and none may refer to a C++
+/// declaration, which the group's rename leaves alone. The new name only has
+/// to look like an identifier: the DSL decides what a name may be, so a C++
+/// keyword is accepted. In the innermost invocation containing the group, a
+/// token spelled like the group that nothing proves refuses the rename, as
+/// for an entity rename (the group's members prove themselves); a token
+/// outside it is no concern of the group.
 static llvm::Expected<RenameResult>
 renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
                      llvm::ArrayRef<MacroRecordTable::Extent> Group,
@@ -1396,6 +1403,30 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
     if (Code.slice(M.Begin, M.End) != OldName)
       return macroRenameError(MainFilePath, extentOccurrence(SM, M),
                               "the linked tokens are spelled differently");
+  // A member that refers to a C++ declaration, which the group's rename does
+  // not rename: one whose reference record (K3) renames its entity through
+  // the token, or, with no record, one the AST declares or references. A
+  // record without rename_through decides the token instead (K3 beats the
+  // AST), and disagreeing records refuse below.
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  MacroTokenProof AnySymbol(AST);
+  for (const MacroRecordTable::Extent &M : Group) {
+    MacroRecordTable::ReferenceLookup Recorded =
+        Records.referenceAt(SM.getComposedLoc(Main, M.Begin), SM);
+    const NamedDecl *Referenced = nullptr;
+    if (Recorded.Ref) {
+      if (Recorded.Ref->RenameThrough)
+        Referenced = Recorded.Ref->Entity;
+    } else if (!Recorded.Disagree) {
+      Referenced = AnySymbol.referenced(M.Begin);
+    }
+    if (Referenced)
+      return macroRenameError(
+          MainFilePath, extentOccurrence(SM, M),
+          llvm::formatv("the token refers to '{0}', which is not renamed",
+                        printQualifiedName(*Referenced))
+              .str());
+  }
   if (NewName == OldName)
     return makeError(ReasonToReject::SameName);
   if (!mayBeValidIdentifier(NewName, /*AllowColon=*/false))
@@ -1421,13 +1452,11 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
   auto Outside = [&](unsigned Offset) {
     return Offset < Invocation->first || Offset >= Invocation->second;
   };
-  MacroTokenProof AnySymbol(AST);
   auto Proven = [&](unsigned Offset) {
     return Outside(Offset) || AnySymbol(Offset);
   };
   std::vector<MacroRecordTable::Unproven> Unproven =
-      AST.getMacroRecordTable().unprovenOccurrences(OldName, Spelled, SM,
-                                                    Proven);
+      Records.unprovenOccurrences(OldName, Spelled, SM, Proven);
   // Disagreeing records refuse before Proven is asked.
   llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
     return Outside(U.Offset) || AnySymbol.inactive(U.Offset);
@@ -2056,9 +2085,17 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
   llvm::DenseSet<const NamedDecl *> DeclsUnderCursor;
   const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
   // A macro's link records (K4) come first: the token is a definition or a
-  // use of a DSL-local name.
+  // use of a DSL-local name. A linked token that is no name (a number, a
+  // punctuator) is left to the paths below, which refuse it as they refuse
+  // it unlinked.
   std::optional<MacroRecordTable::Extent> LinkMember =
       MacroRecords.linkMember(*Loc, AST.getTokens());
+  if (LinkMember) {
+    const syntax::Token *Tok = recordedToken(AST, *LinkMember);
+    if (!Tok || (!tok::isAnyIdentifier(Tok->kind()) &&
+                 !tok::getKeywordSpelling(Tok->kind())))
+      LinkMember.reset();
+  }
   // A macro's reference record at the token (K3) says what the token means;
   // this also covers a token that is no identifier, such as `for`.
   MacroRecordTable::ReferenceLookup Recorded =
