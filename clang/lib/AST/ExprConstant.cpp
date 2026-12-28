@@ -27228,7 +27228,10 @@ static bool EvaluateAsRValue(const Expr *E, Expr::EvalResult &Result,
   if (FastEvaluateAsRValue(E, Result.Val, Ctx, IsConst))
     return IsConst;
 
-  return EvaluateAsRValue(Info, E, Result.Val);
+  // The temporaries of E that the full-expression around it destroys: a
+  // destructor that is not run here is a side effect that the value lacks (the
+  // condition in `L{}.value() ? 1 : 2` is not to be replaced by its value).
+  return EvaluateAsRValue(Info, E, Result.Val) && Info.discardCleanups();
 }
 
 static bool EvaluateAsInt(const Expr *E, Expr::EvalResult &ExprResult,
