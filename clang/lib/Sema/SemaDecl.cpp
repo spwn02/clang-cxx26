@@ -7683,7 +7683,7 @@ static bool shouldConsiderLinkage(const VarDecl *VD) {
   if (isa<RequiresExprBodyDecl>(DC))
     return false;
   if (isa<ExpansionStmtDecl>(DC))
-    return false;
+    return VD->hasExternalStorage();
   llvm_unreachable("Unexpected context");
 }
 
@@ -7694,10 +7694,11 @@ static bool shouldConsiderLinkage(const FunctionDecl *FD) {
     return true;
   if (DC->isRecord())
     return false;
-  // The heading of an expansion statement (a function declared there is an
-  // error that is diagnosed later).
+  // The body of an expansion statement is a block of the function that holds
+  // it. (A function declared in the heading is an error that is diagnosed
+  // later.)
   if (isa<ExpansionStmtDecl>(DC))
-    return false;
+    return true;
   llvm_unreachable("Unexpected context");
 }
 
@@ -7720,7 +7721,12 @@ static bool hasParsedAttr(Scope *S, const Declarator &PD,
 }
 
 bool Sema::adjustContextForLocalExternDecl(DeclContext *&DC) {
-  if (!DC->isFunctionOrMethod())
+  // The code of an expansion statement is in the function that holds it, and
+  // is a template (a dependent context) until it is instantiated.
+  const DeclContext *Function = DC;
+  while (isa<ExpansionStmtDecl>(Function))
+    Function = Function->getParent();
+  if (!Function->isFunctionOrMethod())
     return false;
 
   // If this is a local extern function or variable declared within a function
