@@ -551,6 +551,83 @@ Response HandleFunctionTemplateDecl(Sema &SemaRef,
   return Response::ChangeDecl(FTD->getLexicalDeclContext());
 }
 
+/// The class that a local class or a closure type was instantiated from.
+const CXXRecordDecl *getPatternOfLocalClass(const CXXRecordDecl *Rec) {
+  if (!Rec->isLambda())
+    return Rec->getInstantiatedFromMemberClass();
+  const CXXMethodDecl *Call = Rec->getLambdaCallOperator();
+  if (!Call)
+    return nullptr;
+  const FunctionDecl *Pattern = Call->getInstantiatedFromMemberFunction();
+  if (const FunctionTemplateDecl *FTD = Call->getDescribedFunctionTemplate()) {
+    const FunctionTemplateDecl *From = FTD->getInstantiatedFromMemberTemplate();
+    Pattern = From ? From->getTemplatedDecl() : nullptr;
+  }
+  return Pattern ? cast<CXXMethodDecl>(Pattern)->getParent() : nullptr;
+}
+
+/// The expansion statements that a class is declared in, innermost first.
+SmallVector<const ExpansionStmtDecl *, 2>
+getEnclosingExpansionStmts(const CXXRecordDecl *Rec) {
+  SmallVector<const ExpansionStmtDecl *, 2> Stmts;
+  for (const DeclContext *DC = Rec->getDeclContext();
+       const auto *Stmt = dyn_cast<ExpansionStmtDecl>(DC); DC = DC->getParent())
+    Stmts.push_back(Stmt);
+  return Stmts;
+}
+
+/// An expansion statement is a level of template parameters for what its body
+/// declares, and the declarations that are made for an element are put into the
+/// context that the statement is in: add the level that the context does not
+/// tell of. Returns whether there is nothing more to add.
+bool HandleExpandedStmts(Sema &SemaRef, const CXXRecordDecl *Rec,
+                         MultiLevelTemplateArgumentList &Result,
+                         bool ForConstraintInstantiation) {
+  if (!Rec->getDeclContext()->isFunctionOrMethod() &&
+      !isa<ExpansionStmtDecl>(Rec->getDeclContext()))
+    return false;
+  const CXXRecordDecl *Pattern = getPatternOfLocalClass(Rec);
+  // A constraint is not instantiated with the lambda or the class that it is
+  // written in: its levels are those of the code as it was parsed.
+  if (ForConstraintInstantiation)
+    while (const CXXRecordDecl *From =
+               Pattern ? getPatternOfLocalClass(Pattern) : nullptr)
+      Pattern = From;
+  if (!Pattern)
+    return false;
+  auto Expanded = getEnclosingExpansionStmts(Rec);
+  auto Written = getEnclosingExpansionStmts(Pattern);
+  if (Written.size() <= Expanded.size())
+    return false;
+
+  if (SemaRef.ExpansionStmtIndexPlaceholder.isNull()) {
+    ASTContext &Context = SemaRef.Context;
+    SemaRef.ExpansionStmtIndexPlaceholder =
+        TemplateArgument(Context,
+                         llvm::APSInt(llvm::APInt::getZero(
+                             Context.getTypeSize(Context.getSizeType()))),
+                         Context.getSizeType());
+  }
+  for (size_t I = Expanded.size(); I != Written.size(); ++I)
+    Result.addOuterTemplateArguments(const_cast<CXXRecordDecl *>(Rec),
+                                     SemaRef.ExpansionStmtIndexPlaceholder,
+                                     /*Final=*/false);
+  if (ForConstraintInstantiation)
+    return false;
+
+  // What is instantiated is the code that was made for the element: the levels
+  // around the statement were substituted before the statement was expanded, or
+  // are retained (a statement in a template whose range does not depend on the
+  // template is expanded where it is written).
+  size_t Same = 0;
+  while (Same != Expanded.size() && Expanded[Expanded.size() - 1 - Same] ==
+                                        Written[Written.size() - 1 - Same])
+    ++Same;
+  Result.addOuterRetainedLevels(
+      Written[Written.size() - 1 - Same]->getTemplateParm()->getDepth());
+  return true;
+}
+
 Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
                           MultiLevelTemplateArgumentList &Result,
                           ASTContext &Context,
@@ -580,6 +657,9 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
       Rec->getNonTransparentDeclContext()->isFileContext()) {
     return Response::ChangeDecl(Rec->getLexicalDeclContext());
   }
+
+  if (HandleExpandedStmts(SemaRef, Rec, Result, ForConstraintInstantiation))
+    return Response::Done();
 
   // This is to make sure we pick up the VarTemplateSpecializationDecl or the
   // TypeAliasTemplateDecl that this lambda is defined inside of.

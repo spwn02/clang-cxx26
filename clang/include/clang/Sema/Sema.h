@@ -18131,6 +18131,12 @@ public:
     MatchArmPackScope &operator=(const MatchArmPackScope &) = delete;
   };
   /// @}
+
+  /// The argument that stands for the index of the element in the level of the
+  /// template arguments that an expansion statement is, where only the level
+  /// matters: the code that is instantiated names the declarations that the
+  /// expansion made for the element, never the index.
+  TemplateArgument ExpansionStmtIndexPlaceholder;
 };
 
 DeductionFailureInfo

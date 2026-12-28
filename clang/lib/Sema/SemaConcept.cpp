@@ -459,6 +459,16 @@ public:
   }
 
   void VisitConstraint(const NormalizedConstraintWithParamMapping &Constraint) {
+    // The constraint of a lambda in an expansion statement can name what the
+    // body declares, which is something else for each element: the result is
+    // the one of the lambda that was made for the element.
+    for (unsigned Depth = TemplateArgs.getNumRetainedOuterLevels(),
+                  Levels = TemplateArgs.getNumLevels();
+         Depth != Levels; ++Depth)
+      if (TemplateArgs.hasTemplateArgument(Depth, 0) &&
+          &TemplateArgs(Depth, 0) == &SemaRef.ExpansionStmtIndexPlaceholder)
+        ID.AddPointer(TemplateArgs.getAssociatedDecl(Depth).first);
+
     if (!Constraint.hasParameterMapping()) {
       for (const auto &List : TemplateArgs)
         for (const TemplateArgument &Arg : List.Args)

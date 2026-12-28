@@ -2997,6 +2997,94 @@ static void addStaleResultNamesToScope(
   }
 }
 
+/// The class that a member function is a member of or, if that is a member of
+/// another class, the outermost one: the one that is declared in a function, if
+/// any is.
+static const CXXRecordDecl *
+getOutermostClassInFunction(const FunctionDecl *FD) {
+  const auto *Class = dyn_cast<CXXRecordDecl>(FD->getDeclContext());
+  while (Class && isa<CXXRecordDecl>(Class->getDeclContext()))
+    Class = cast<CXXRecordDecl>(Class->getDeclContext());
+  return Class;
+}
+
+/// The function that the code of a function is in, whose local declarations it
+/// can name: that of a lambda or of a member function of a local class.
+static FunctionDecl *getFunctionAround(FunctionDecl *FD) {
+  DeclContext *DC = ignoreExpansionStmts(getLambdaAwareParentOfDeclContext(FD));
+  if (isa<CXXRecordDecl>(DC))
+    if (const CXXRecordDecl *Class = getOutermostClassInFunction(FD))
+      DC = ignoreExpansionStmts(
+          const_cast<DeclContext *>(Class->getDeclContext()));
+  return dyn_cast<FunctionDecl>(DC);
+}
+
+/// A constraint of a lambda in the body of an expansion statement names what
+/// the body declares as it was parsed: map those declarations to the ones that
+/// were made for the element that the lambda was made for. They are in the
+/// function that the statement is in, before the closure type of the lambda,
+/// and those of the elements before come before them.
+static void addLocalsOfExpansionStmtsToScope(Sema &SemaRef,
+                                             const CXXRecordDecl *Class,
+                                             const CXXRecordDecl *Pattern,
+                                             LocalInstantiationScope &Scope) {
+  using Key = std::pair<SourceLocation, unsigned>;
+  auto KeyOf = [](const Decl *D) {
+    return Key(D->getLocation(), D->getKind());
+  };
+  auto IsWanted = [](const Decl *D) {
+    return isa<VarDecl, TypedefNameDecl, TagDecl>(D) && !isa<ParmVarDecl>(D);
+  };
+  llvm::SmallMapVector<Key, std::pair<const Decl *, Decl *>, 8> Locals;
+  const Decl *Until = Pattern;
+  for (const DeclContext *DC = Pattern->getDeclContext();
+       const auto *Stmt = dyn_cast<ExpansionStmtDecl>(DC);
+       DC = DC->getParent()) {
+    for (const Decl *D : Stmt->decls()) {
+      if (D == Until)
+        break;
+      if (IsWanted(D))
+        Locals[KeyOf(D)] = {D, nullptr};
+    }
+    Until = Stmt;
+  }
+  if (Locals.empty())
+    return;
+
+  for (Decl *D : Class->getDeclContext()->decls()) {
+    if (D == Class)
+      break;
+    if (IsWanted(D))
+      if (auto It = Locals.find(KeyOf(D)); It != Locals.end())
+        It->second.second = D;
+  }
+
+  auto *LSI = cast<LambdaScopeInfo>(SemaRef.getCurFunction());
+  auto Add = [&](const Decl *From, Decl *To) {
+    if (!Scope.getInstantiationOfIfExists(From))
+      Scope.InstantiatedLocal(From, To);
+  };
+  for (auto &[Where, Local] : Locals) {
+    auto [From, To] = Local;
+    if (!To || From == To)
+      continue;
+    Add(From, To);
+    if (const auto *Bindings = dyn_cast<DecompositionDecl>(From)) {
+      auto Old = Bindings->bindings();
+      auto New = cast<DecompositionDecl>(To)->bindings();
+      if (Old.size() == New.size())
+        for (auto [OldBinding, NewBinding] : llvm::zip(Old, New))
+          Add(OldBinding, NewBinding);
+      continue;
+    }
+    if (auto *Var = dyn_cast<VarDecl>(To); Var && Var->getIdentifier())
+      LSI->addCapture(Var, /*isBlock=*/false, /*isByref=*/false,
+                      /*isNested=*/false, Var->getLocation(), SourceLocation(),
+                      Var->getType(), /*AcrossContract*/ false,
+                      SourceLocation(), /*Invalid=*/false);
+  }
+}
+
 Sema::LambdaScopeForCallOperatorInstantiationRAII::
     LambdaScopeForCallOperatorInstantiationRAII(
         Sema &SemaRef, FunctionDecl *FD, MultiLevelTemplateArgumentList MLTAL,
@@ -3022,11 +3110,8 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
   while (FDPattern && FD) {
     InstantiationAndPatterns.emplace_back(FDPattern, FD);
 
-    FDPattern =
-        dyn_cast<FunctionDecl>(
-            ignoreExpansionStmts(getLambdaAwareParentOfDeclContext(FDPattern)));
-    FD = dyn_cast<FunctionDecl>(
-            ignoreExpansionStmts(getLambdaAwareParentOfDeclContext(FD)));
+    FDPattern = getFunctionAround(FDPattern);
+    FD = getFunctionAround(FD);
   }
 
   // Add instantiated parameters and local vars to scopes, starting from the
@@ -3040,6 +3125,9 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
   //
 
   for (auto [FDPattern, FD] : llvm::reverse(InstantiationAndPatterns)) {
+    if (const CXXRecordDecl *Class = getOutermostClassInFunction(FD))
+      if (const CXXRecordDecl *Pattern = getOutermostClassInFunction(FDPattern))
+        addLocalsOfExpansionStmtsToScope(SemaRef, Class, Pattern, Scope);
     SemaRef.addInstantiatedParametersToScope(FD, FDPattern, Scope, MLTAL);
     SemaRef.addInstantiatedLocalVarsToScope(FD, FDPattern, Scope);
 
