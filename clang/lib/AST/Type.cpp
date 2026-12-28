@@ -5701,6 +5701,9 @@ void AutoType::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context,
 void AutoType::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context) {
   Profile(ID, Context, getDeducedType(), getKeyword(), isDependentType(),
           getTypeConstraintConcept(), getTypeConstraintArguments());
+  // The placeholder of a pack ('[...c = w]') is not that of a variable whose
+  // initializer is dependent: only the first contains an unexpanded pack.
+  ID.AddBoolean(containsUnexpandedParameterPack());
 }
 
 FunctionEffect::Kind FunctionEffect::oppositeKind() const {

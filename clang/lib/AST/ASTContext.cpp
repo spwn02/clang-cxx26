@@ -6848,6 +6848,13 @@ QualType ASTContext::getAutoTypeInternal(
   AutoType::Profile(ID, *this, DeducedType, Keyword,
                     IsDependent || IsDeducedDependent, TypeConstraintConcept,
                     TypeConstraintArgs);
+  // See AutoType::Profile: what the type will contain is a part of what it is.
+  ID.AddBoolean(IsPack ||
+                (!DeducedType.isNull() &&
+                 DeducedType->containsUnexpandedParameterPack()) ||
+                llvm::any_of(TypeConstraintArgs, [](const TemplateArgument &A) {
+                  return A.containsUnexpandedParameterPack();
+                }));
   if (auto const AT_iter = AutoTypes.find(ID); AT_iter != AutoTypes.end())
     return QualType(AT_iter->getSecond(), 0);
 
