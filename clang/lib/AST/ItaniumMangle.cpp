@@ -658,6 +658,18 @@ NamespaceDecl *ItaniumMangleContextImpl::getStdNamespace() {
   return StdNamespace;
 }
 
+/// The closure type of the lambda that \p D is an init-capture of, or null when
+/// it is none.
+static const CXXRecordDecl *getClosureOfInitCapture(const Decl *D) {
+  const auto *VD = dyn_cast<VarDecl>(D);
+  if (!VD || !VD->isInitCapture())
+    return nullptr;
+  const auto *CallOperator = dyn_cast<CXXMethodDecl>(VD->getDeclContext());
+  if (!CallOperator || !CallOperator->getParent()->isLambda())
+    return nullptr;
+  return CallOperator->getParent();
+}
+
 /// Retrieve the declaration context that should be used when mangling the given
 /// declaration.
 const DeclContext *
@@ -681,6 +693,14 @@ ItaniumMangleContextImpl::getEffectiveDeclContext(const Decl *D) {
             dyn_cast_or_null<ParmVarDecl>(BD->getBlockManglingContextDecl()))
       return ContextParam->getDeclContext();
   }
+
+  // An init-capture is named in the types of the parameters, in the return type
+  // and in the constraints of the call operator, which are a part of the
+  // encoding of the call operator: it is named relative to the place that the
+  // lambda is in, and not to the call operator, whose encoding would have
+  // itself in it.
+  if (const CXXRecordDecl *Closure = getClosureOfInitCapture(D))
+    return getEffectiveDeclContext(Closure);
 
   // On ARM and AArch64, the va_list tag is always mangled as if in the std
   // namespace. We do not represent va_list as actually being in the std
@@ -2455,6 +2475,8 @@ const NamedDecl *CXXNameMangler::getClosurePrefix(const Decl *ND) {
   } else if (auto *RD = dyn_cast<CXXRecordDecl>(ND)) {
     if (RD->isLambda())
       Context = dyn_cast_or_null<NamedDecl>(RD->getLambdaContextDecl());
+  } else if (const CXXRecordDecl *Closure = getClosureOfInitCapture(ND)) {
+    Context = dyn_cast_or_null<NamedDecl>(Closure->getLambdaContextDecl());
   }
   if (!Context)
     return nullptr;
