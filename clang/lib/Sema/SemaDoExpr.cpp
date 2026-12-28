@@ -469,6 +469,16 @@ static std::string getHiddenBodyUnitTag(const ASTContext &Context) {
   return Tag;
 }
 
+/// The context that holds what a statement in \p DC declares: an expansion
+/// statement and the body of a requires-expression are a part of the context
+/// that they are in (the hidden function of a body as well, which
+/// Sema::getFunctionLevelDeclContext does not stop at).
+static const DeclContext *getContextOfBlock(const DeclContext *DC) {
+  while (isa<ExpansionStmtDecl, RequiresExprBodyDecl, EnumDecl>(DC))
+    DC = DC->getParent();
+  return DC;
+}
+
 /// The implicit function that holds the block-scope declarations of a body
 /// that is parsed where the current context cannot: the DeclContext of a
 /// do-expression, or of a match expression, at namespace scope, in a default
@@ -700,8 +710,7 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
 /// default argument is in the function that holds that body.
 bool Sema::isInDefaultArgumentOfFunction() {
   Sema &S = *this;
-  if (const auto *Function = dyn_cast<FunctionDecl>(S.CurContext);
-      Function && Function->isDoExprBody())
+  if (isDoExprBodyContext(getContextOfBlock(S.CurContext)))
     return false;
   auto *LSI = dyn_cast_or_null<sema::LambdaScopeInfo>(S.getCurFunction());
   if (LSI && !LSI->AfterParameterList &&
@@ -735,8 +744,7 @@ Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
   //
   // A default argument is another matter (see isInDefaultArgumentOfFunction).
   if (!S.isInDefaultArgumentOfFunction() &&
-      (S.CurContext->isFunctionOrMethod() ||
-       isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true))))
+      getContextOfBlock(S.CurContext)->isFunctionOrMethod())
     return;
   S.CurContext = buildHiddenBodyContext(S, MatchLoc);
 }

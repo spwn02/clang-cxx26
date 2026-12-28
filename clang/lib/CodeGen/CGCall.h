@@ -455,6 +455,9 @@ inline FnInfoOpts &operator&=(FnInfoOpts &A, FnInfoOpts B) {
 
 struct DisableDebugLocationUpdates {
   CodeGenFunction &CGF;
+  /// Whether the updates were enabled: an argument whose locations are
+  /// disabled can have a call with another such argument in it.
+  bool WasEnabled;
   DisableDebugLocationUpdates(CodeGenFunction &CGF);
   ~DisableDebugLocationUpdates();
   DisableDebugLocationUpdates(const DisableDebugLocationUpdates &) = delete;

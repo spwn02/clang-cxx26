@@ -22902,9 +22902,9 @@ bool Sema::tryCaptureVariable(
   // CurContext no longer matches and this would be reported as a reference to
   // a local variable of an enclosing function. A lambda in the body is another
   // matter: there is a function scope between the use and the declaration,
-  // and it captures the variable as it does one of a function.
-  if (isDoExprBodyContext(VarDC) &&
-      (VarDC->Equals(CurContext) || !VarDC->Encloses(CurContext)))
+  // and it captures the variable as it does one of a function. (An expansion
+  // statement in the body is not: the context is the one without it.)
+  if (isDoExprBodyContext(VarDC) && (VarDC->Equals(DC) || !VarDC->Encloses(DC)))
     return true;
 
   // tryCaptureVariable is called every time a DeclRef is formed,

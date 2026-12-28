@@ -732,6 +732,16 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
   // capture fields still have the expansion variable's undeduced type.
   DeclContext *DC = CurContext->getParent();
 
+  // The body of a do-expression in a default argument, or in a default member
+  // initializer, is made again where that is used, for the immediate
+  // invocations in it, and the declaration of the statement is not: those of
+  // the expansions are evaluated here, as those of the initializer of a
+  // variable of the body are.
+  std::optional<EnterExpressionEvaluationContext> Expansions;
+  if (isCheckingDefaultArgumentOrInitializer())
+    Expansions.emplace(*this, ExpressionEvaluationContext::PotentiallyEvaluated,
+                       ReuseLambdaContextDecl);
+
   // Expand the body for each instantiation. The instantiations are copies of
   // the code that is written once: what is wrong with it is wrong in each of
   // them, and the reader is told once for the same message at the same place
@@ -930,9 +940,15 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   if (!(VD && VD->isStaticLocal()) && !TD)
     return false;
 
+  // The variables that the body of a do-expression declares are numbered in the
+  // body as they are made, as its classes are (the number of the body is in the
+  // name, see getNumberingOfDoExprBody): the function of the body is not an
+  // instantiation of the one that has the pattern's variables.
+  MangleNumberingContext *Body = getNumberingOfDoExprBody(DC);
   bool InExpansionStmt =
       ExpansionStmtSynthesisContext && DC == ExpansionStmtSynthesisContext;
-  if (!InExpansionStmt && !isDeclaredAgainInFunction(*this, DC, D))
+  if (!InExpansionStmt && !(VD && Body) &&
+      !isDeclaredAgainInFunction(*this, DC, D))
     return false;
 
   // Another declaration of a class that is declared already is that class.
@@ -947,7 +963,6 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   // same mangled name. Instead, number each expansion as it's synthesized
   // (which happens in source order), in the context of the enclosing function.
   auto [MCtx, ManglingContextDecl] = getCurrentMangleNumberContext(DC);
-  MangleNumberingContext *Body = TD ? getNumberingOfDoExprBody(DC) : nullptr;
   if (Body)
     MCtx = Body;
   if (!MCtx)
@@ -964,7 +979,7 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
     Offset = getGreatestNumberOfPatterns(Context, FD, D);
   // (The function of the body of a do-expression is no instantiation of the one
   // that the body was parsed in: the pattern of the class tells that one.)
-  if (Body && !Offset) {
+  if (TD && Body && !Offset) {
     const DeclContext *Function =
         getParsedPatternOfLocalTag(TD)->getDeclContext();
     while (isa<ExpansionStmtDecl, CapturedDecl>(Function))
@@ -997,6 +1012,8 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier) {
   // after those that its pattern's variables were given).
   auto NewNumber = [&](VarDecl *D) {
     auto [MCtx, ManglingContextDecl] = getCurrentMangleNumberContext(Function);
+    if (MangleNumberingContext *Body = getNumberingOfDoExprBody(Function))
+      MCtx = Body;
     unsigned Offset = getGreatestNumberOfPatterns(Context, Function, D);
     // A function whose variables need no stable number (not an inline one)
     // has the numbers tell the copies' variables apart for the code generator,

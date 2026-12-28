@@ -11211,7 +11211,7 @@ StmtResult TreeTransform<Derived>::TransformContractStmt(ContractStmt *S) {
   // body of a do-expression, or of a match expression, that is not in a
   // function (a variable template, a default argument).
   assert((getSema().getFunctionLevelDeclContext(true)->isFunctionOrMethod() ||
-          isDoExprBodyContext(getSema().CurContext)) &&
+          isWithinDoExprBody(getSema().CurContext)) &&
          "a contract statement is in a function or in the body of a hidden "
          "function");
 

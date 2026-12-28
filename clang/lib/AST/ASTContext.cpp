@@ -13606,8 +13606,18 @@ static GVALinkage basicGVALinkageForVariable(const ASTContext &Context,
 
   if (VD->isStaticLocal()) {
     const DeclContext *LexicalContext = VD->getParentFunctionOrMethod();
-    while (LexicalContext && !isa<FunctionDecl>(LexicalContext))
+    // (The function that holds the body of a do-expression is not one of the
+    // program: the variable of a body that is in a function, in the default
+    // argument of one, is a variable of that function, as its visibility says.)
+    const DeclContext *DoExprBody = nullptr;
+    while (LexicalContext && (!isa<FunctionDecl>(LexicalContext) ||
+                              isDoExprBodyContext(LexicalContext))) {
+      if (!DoExprBody && isDoExprBodyContext(LexicalContext))
+        DoExprBody = LexicalContext;
       LexicalContext = LexicalContext->getLexicalParent();
+    }
+    if (!LexicalContext)
+      LexicalContext = DoExprBody;
 
     // ObjC Blocks can create local variables that don't have a FunctionDecl
     // LexicalContext.

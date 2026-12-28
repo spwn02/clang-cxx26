@@ -3509,6 +3509,15 @@ ExprResult Parser::ParseDoExpression() {
   assert(Tok.is(tok::kw_do) && "Not a do-expression!");
   SourceLocation DoLoc = ConsumeToken(); // eat 'do'
 
+  // The parameter of an expansion statement in the body (see
+  // Sema::ActOnExpansionStmtDeclaration) is one level further in than the
+  // 'auto' of the parameters before the one whose default argument, or whose
+  // type, the do-expression is in, as the parameters of a generic lambda are.
+  TemplateParameterDepthRAII AbbreviatedTemplateDepth(TemplateParameterDepth);
+  if (unsigned Depth = getDepthInsideAbbreviatedTemplate();
+      Depth > TemplateParameterDepth)
+    AbbreviatedTemplateDepth.addDepth(Depth - TemplateParameterDepth);
+
   if (Tok.is(tok::code_completion)) {
     cutOffParsing();
     Actions.CodeCompletion().CodeCompleteDoExprIntroducer(

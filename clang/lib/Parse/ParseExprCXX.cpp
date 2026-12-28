@@ -1435,12 +1435,7 @@ static void DiagnoseStaticSpecifierRestrictions(Parser &P,
   }
 }
 
-/// The depth of the template parameters of a template that is declared in the
-/// declarator of a function, as far as the 'auto' of the parameters that were
-/// parsed tells: those of `auto f(auto x) -> decltype(...)`, or of
-/// `[](auto x, decltype(...) y) {}`, are the template parameters of a level,
-/// which no template-head has opened.
-static unsigned getDepthInsideAbbreviatedTemplate(const Sema &Actions) {
+unsigned Parser::getDepthInsideAbbreviatedTemplate() const {
   unsigned Depth = 0;
   for (const InventedTemplateParameterInfo &Info :
        Actions.getInventedParameterInfos())
@@ -1481,7 +1476,7 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   // level further in than those of the function, or the 'auto' of both would be
   // one template parameter.
   TemplateParameterDepthRAII AbbreviatedTemplateDepth(TemplateParameterDepth);
-  if (unsigned Depth = getDepthInsideAbbreviatedTemplate(Actions);
+  if (unsigned Depth = getDepthInsideAbbreviatedTemplate();
       Depth > TemplateParameterDepth)
     AbbreviatedTemplateDepth.addDepth(Depth - TemplateParameterDepth);
   TemplateParameterDepthRAII CurTemplateDepthTracker(TemplateParameterDepth);
@@ -2421,6 +2416,16 @@ Parser::ParseCXXCondition(StmtResult *InitStmt, SourceLocation Loc,
   if (CopyInitialization)
     ConsumeToken();
 
+  // In the body of a do-expression in a default argument, or in a default
+  // member initializer, the initializer is evaluated as the one of any other
+  // variable of the body is: the immediate invocations in it are not left to
+  // the use of the default argument, which does not declare the variable again.
+  std::optional<EnterExpressionEvaluationContext> Initializer;
+  if (Actions.isCheckingDefaultArgumentOrInitializer())
+    Initializer.emplace(Actions,
+                        Sema::ExpressionEvaluationContext::PotentiallyEvaluated,
+                        Sema::ReuseLambdaContextDecl);
+
   ExprResult InitExpr = ExprError();
   if (getLangOpts().CPlusPlus11 && Tok.is(tok::l_brace)) {
     Diag(Tok.getLocation(),
@@ -2439,6 +2444,7 @@ Parser::ParseCXXCondition(StmtResult *InitStmt, SourceLocation Loc,
   } else {
     Diag(DeclOut->getLocation(), diag::err_expected_init_in_condition);
   }
+  Initializer.reset();
 
   if (!InitExpr.isInvalid())
     Actions.AddInitializerToDecl(DeclOut, InitExpr.get(), !CopyInitialization);

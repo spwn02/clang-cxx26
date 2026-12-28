@@ -4280,11 +4280,9 @@ void CodeGenFunction::EmitPostContracts(llvm::Value *RV) {
   // through any binding constructed here -- see EmitFunctionEpilog's
   // HasPostconditionResultName guard, which keeps that alloca's store alive
   // for exactly this purpose (docs/CONTRACTS_HARDENING.md M3).
-  disableDebugInfo();
-  auto Reenabler = llvm::make_scope_exit([this]() { enableDebugInfo(); });
+  DisableDebugLocationUpdates NoDebugInfo(*this);
   for (auto *CA : FD->postconditions())
     EmitStmt(CA);
-  enableDebugInfo();
 }
 
 void CodeGenFunction::EmitReturnValueCheck(llvm::Value *RV) {
@@ -6473,10 +6471,11 @@ RValue CodeGenFunction::EmitVAArg(VAArgExpr *VE, Address &VAListAddr,
 }
 
 DisableDebugLocationUpdates::DisableDebugLocationUpdates(CodeGenFunction &CGF)
-    : CGF(CGF) {
+    : CGF(CGF), WasEnabled(CGF.getDebugInfo()) {
   CGF.disableDebugInfo();
 }
 
 DisableDebugLocationUpdates::~DisableDebugLocationUpdates() {
-  CGF.enableDebugInfo();
+  if (WasEnabled)
+    CGF.enableDebugInfo();
 }

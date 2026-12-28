@@ -7988,6 +7988,13 @@ public:
   /// and trailing return type are optional.
   ExprResult ParseDoExpression();
 
+  /// The depth of the template parameters of a template that is declared in the
+  /// declarator of a function, as far as the 'auto' of the parameters that were
+  /// parsed tells: those of `auto f(auto x) -> decltype(...)`, or of
+  /// `[](auto x, decltype(...) y) {}`, are the template parameters of a level,
+  /// which no template-head has opened.
+  unsigned getDepthInsideAbbreviatedTemplate() const;
+
   /// ParseDoReturnStatement - Parse a `do_return [expr] ;` statement, which
   /// yields the value of the enclosing do-expression.
   StmtResult ParseDoReturnStatement();

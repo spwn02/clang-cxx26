@@ -6105,6 +6105,9 @@ Decl *Sema::BuildAnonymousStructOrUnion(Scope *S, DeclSpec &DS,
       Decl *ManglingContextDecl;
       std::tie(MCtx, ManglingContextDecl) =
           getCurrentMangleNumberContext(NewVD->getDeclContext());
+      if (MangleNumberingContext *Body =
+              getNumberingOfDoExprBody(NewVD->getDeclContext()))
+        MCtx = Body;
       if (MCtx) {
         Context.setManglingNumber(
             NewVD, MCtx->getManglingNumber(
@@ -8622,6 +8625,10 @@ NamedDecl *Sema::ActOnVariableDeclarator(
     Decl *ManglingContextDecl;
     std::tie(MCtx, ManglingContextDecl) =
         getCurrentMangleNumberContext(NewVD->getDeclContext());
+    // (As the classes that the body declares are, see handleTagNumbering.)
+    if (MangleNumberingContext *Body =
+            getNumberingOfDoExprBody(NewVD->getDeclContext()))
+      MCtx = Body;
     if (MCtx) {
       Context.setManglingNumber(
           NewVD, MCtx->getManglingNumber(
@@ -16722,9 +16729,25 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
 
   // Do not push if it is a lambda because one is already pushed when building
   // the lambda in ActOnStartOfLambdaDefinition().
-  if (!isLambdaCallOperator(FD))
-    PushExpressionEvaluationContextForFunction(ExprEvalContexts.back().Context,
-                                               FD);
+  if (!isLambdaCallOperator(FD)) {
+    // A class that is declared in an operand, by the body of a do-expression or
+    // of a statement expression, has member functions whose bodies are not a
+    // part of the operand (of decltype, of a constant expression): they are
+    // evaluated when the function is called. What the bodies use in a default
+    // argument or a default member initializer is marked when that is used,
+    // but for a function that is emitted whether it is or not (one of a module
+    // is not implicitly inline).
+    // The immediate invocations in a body are evaluated where they are written.
+    ExpressionEvaluationContext BodyContext = ExprEvalContexts.back().Context;
+    if (BodyContext == ExpressionEvaluationContext::PotentiallyEvaluatedIfUsed
+            ? !FD->isInlined() || FD->hasAttr<UsedAttr>() ||
+                  getLangOpts().EmitAllDecls
+            : BodyContext !=
+                  ExpressionEvaluationContext::ImmediateFunctionContext)
+      BodyContext = ExpressionEvaluationContext::PotentiallyEvaluated;
+    PushExpressionEvaluationContextForFunction(BodyContext, FD);
+    ExprEvalContexts.back().EvaluatesImmediateInvocationsWhereWritten = true;
+  }
 
   // Check for defining attributes before the check for redefinition.
   if (const auto *Attr = FD->getAttr<AliasAttr>()) {
