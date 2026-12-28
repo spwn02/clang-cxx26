@@ -3616,14 +3616,14 @@ TemplateInstantiator::TransformDeclRefExpr(DeclRefExpr *E) {
 }
 
 bool TemplateInstantiator::isPackOfTemplateBeingDefined(VarDecl *PD) {
-  // A function parameter pack that no scope has an instantiation for, of a
-  // function that the arguments being substituted are not the arguments of: the
-  // code that is transformed where it is written (the copies of the body of an
-  // expansion statement whose range does not depend on the template) names the
-  // pack of the template that is being defined, and what names it stays as it
-  // is until that template is instantiated.
-  if (!isa<ParmVarDecl>(PD))
-    return false;
+  // A pack that no scope has an instantiation for, of a function that the
+  // arguments being substituted are not the arguments of: the code that is
+  // transformed where it is written (the copies of the body of an expansion
+  // statement whose range does not depend on the template) names the pack of
+  // the code that is being defined, and what names it stays as it is until that
+  // code is instantiated. The pack is a parameter or an init-capture of a
+  // template that is instantiated, or a pack that the pattern of an arm or of a
+  // case condition declares, whose handler is made for its elements.
   if (getSema().CurrentInstantiationScope &&
       getSema().CurrentInstantiationScope->getInstantiationOfIfExists(PD))
     return false;
