@@ -15193,13 +15193,20 @@ public:
   class ArgPackSubstIndexRAII {
     Sema &Self;
     UnsignedOrNone OldSubstIndex;
+    /// The object that was made before this one and is alive, if any.
+    const ArgPackSubstIndexRAII *Outer;
+    friend class Sema;
 
   public:
     ArgPackSubstIndexRAII(Sema &Self, UnsignedOrNone NewSubstIndex)
         : Self(Self),
-          OldSubstIndex(std::exchange(Self.ArgPackSubstIndex, NewSubstIndex)) {}
+          OldSubstIndex(std::exchange(Self.ArgPackSubstIndex, NewSubstIndex)),
+          Outer(std::exchange(Self.InnermostArgPackSubstIndex, this)) {}
 
-    ~ArgPackSubstIndexRAII() { Self.ArgPackSubstIndex = OldSubstIndex; }
+    ~ArgPackSubstIndexRAII() {
+      Self.ArgPackSubstIndex = OldSubstIndex;
+      Self.InnermostArgPackSubstIndex = Outer;
+    }
     ArgPackSubstIndexRAII(const ArgPackSubstIndexRAII &) = delete;
     ArgPackSubstIndexRAII &operator=(const ArgPackSubstIndexRAII &) = delete;
   };
@@ -18156,6 +18163,22 @@ public:
   /// matters: the code that is instantiated names the declarations that the
   /// expansion made for the element, never the index.
   TemplateArgument ExpansionStmtIndexPlaceholder;
+
+  /// The object that gave \c ArgPackSubstIndex its value: the elements of the
+  /// pack expansions that are being substituted, where the pattern of one is in
+  /// the pattern of another, are what it and the objects before it hold.
+  const ArgPackSubstIndexRAII *InnermostArgPackSubstIndex = nullptr;
+
+  /// Adds the index of the element of each pack expansion that is being
+  /// substituted to \p Path, innermost first.
+  void getIndicesOfPackExpansions(SmallVectorImpl<unsigned> &Path) const {
+    if (ArgPackSubstIndex)
+      Path.push_back(*ArgPackSubstIndex);
+    for (const ArgPackSubstIndexRAII *Index = InnermostArgPackSubstIndex; Index;
+         Index = Index->Outer)
+      if (Index->OldSubstIndex)
+        Path.push_back(*Index->OldSubstIndex);
+  }
 };
 
 DeductionFailureInfo

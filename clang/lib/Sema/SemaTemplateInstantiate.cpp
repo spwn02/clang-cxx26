@@ -1965,7 +1965,16 @@ namespace {
                                                   TSK_ImplicitInstantiation);
       }
 
-      SemaRef.CurrentInstantiationScope->InstantiatedLocal(Old, New);
+      // The closure type of a lambda-expression of a handler stays known after
+      // the lambda-expression (see TransformLambdaExpr): what is transformed
+      // again (the pattern of a pack expansion, for the next element) replaces
+      // it.
+      if (auto *Class = dyn_cast<CXXRecordDecl>(Old);
+          Class && Class->isLambda() &&
+          (declaresEntitiesOfCopies() || copiesCaseCode()))
+        SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(Old, New);
+      else
+        SemaRef.CurrentInstantiationScope->InstantiatedLocal(Old, New);
 
       // We recreated a local declaration, but not by instantiating it. There
       // may be pending dependent diagnostics to produce.
@@ -2566,7 +2575,7 @@ public:
   SmallVector<QualType, 4> Types;
   /// Whether the declaration is the same entity whatever the types are: false
   /// when it reads the value of a name of a copy without using the object (a
-  /// constant that the copy has), or a name that is a pack.
+  /// constant that the copy has).
   bool Shareable = true;
   /// Whether one of the names has a type that depends on the candidate (the
   /// type of a variable that a pattern declares with a placeholder).
@@ -2580,16 +2589,16 @@ public:
     ValueDecl *D = E->getDecl();
     if (!isa<VarDecl, BindingDecl>(D) || !SemaRef.CurrentInstantiationScope)
       return true;
+    if (visitPack(D)) {
+      if (E->isNonOdrUse() == NOUR_Constant)
+        Shareable = false;
+      return true;
+    }
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
     if (!Found)
       return true;
-    Decl *MappedDecl = Found->dyn_cast<Decl *>();
-    if (!MappedDecl) {
-      // The name of a pack of the copy.
-      Shareable = false;
-      return true;
-    }
+    Decl *MappedDecl = cast<Decl *>(*Found);
     if (MappedDecl == D)
       return true;
     auto *Mapped = dyn_cast<ValueDecl>(MappedDecl);
@@ -2606,6 +2615,45 @@ public:
         D->getType()->isDependentType() || D->getType()->isUndeducedType() ||
         !SemaRef.Context.hasSameType(D->getType(), Mapped->getType());
     Types.push_back(SemaRef.Context.getCanonicalType(Mapped->getType()));
+    return true;
+  }
+
+  bool VisitSizeOfPackExpr(SizeOfPackExpr *E) override {
+    if (SemaRef.CurrentInstantiationScope && isa<ValueDecl>(E->getPack()))
+      visitPack(cast<ValueDecl>(E->getPack()));
+    return true;
+  }
+
+  /// If \p D is a pack that the copy has the elements of (a function parameter
+  /// pack, a pack that a pattern declares), the types of all of them are what
+  /// the code depends on: an alternative can give the pack other elements.
+  bool visitPack(ValueDecl *D) {
+    auto *Found =
+        SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
+    if (!Found)
+      return false;
+    SmallVector<ValueDecl *, 4> Elements;
+    if (auto *Pack =
+            Found->dyn_cast<LocalInstantiationScope::DeclArgumentPack *>())
+      Elements.append(Pack->begin(), Pack->end());
+    else if (auto *Binding = dyn_cast<BindingDecl>(cast<Decl *>(*Found));
+             Binding && Binding != D && Binding->isParameterPack() &&
+             Binding->getBinding())
+      llvm::append_range(Elements, Binding->getBindingPackDecls());
+    else
+      return false;
+    DependsOnCandidate |=
+        D->getType()->isDependentType() || D->getType()->isUndeducedType();
+    for (ValueDecl *Element : Elements) {
+      if (Element->getType().isNull() ||
+          Element->getType()->isUndeducedType()) {
+        Shareable = false;
+        return true;
+      }
+      Types.push_back(SemaRef.Context.getCanonicalType(Element->getType()));
+    }
+    // The end of the pack: the types of the next name are not elements.
+    Types.push_back(QualType());
     return true;
   }
 
@@ -3038,14 +3086,14 @@ namespace {
 /// told by the function that the copy is in (the specialization, for a function
 /// that is an instantiation), where it was written and its name. The entity of
 /// it is told by the path of iterations that the copy is made for (the index of
-/// the iteration of each expansion statement that is being substituted, and of
-/// the element of a pack, outermost first: the code of another iteration
-/// declares the entities of that iteration) and by the key, the types that the
-/// entity depends on, which are not the same for each copy when they depend on
-/// the candidate (the type of a name that an alternative declares with a
-/// placeholder). One rule for every kind of declaration that has an entity: a
-/// closure type, a local class, union or enumeration, a variable with static
-/// storage duration.
+/// the iteration of each expansion statement that is being substituted,
+/// outermost first, and of the element of each pack that is being expanded: the
+/// code of another iteration declares the entities of that iteration) and by
+/// the key, the types that the entity depends on, which are not the same for
+/// each copy when they depend on the candidate (the type of a name that an
+/// alternative declares with a placeholder). One rule for every kind of
+/// declaration that has an entity: a closure type, a local class, union or
+/// enumeration, a variable with static storage duration.
 class EntityOfCopies {
   Sema &SemaRef;
   Sema::CaseCodeDiagnostics::SharedEntityId Id;
@@ -3072,8 +3120,10 @@ public:
       if (Index.getKind() == TemplateArgument::Integral)
         Path.push_back(Index.getAsIntegral().getZExtValue());
     }
-    if (SemaRef.ArgPackSubstIndex)
-      Path.push_back(0x80000000u | *SemaRef.ArgPackSubstIndex);
+    // The elements of the packs that are being expanded (all of them: the
+    // pattern of an expansion can be in the pattern of another).
+    Path.push_back(~0u);
+    SemaRef.getIndicesOfPackExpansions(Path);
   }
 
   /// The entity that an earlier copy declared for the declaration.
