@@ -4664,10 +4664,23 @@ void CXXNameMangler::mangleType(const PackExpansionType *T) {
 }
 
 void CXXNameMangler::mangleType(const PackIndexingType *T) {
-  if (!T->hasSelectedType())
-    mangleType(T->getPattern());
-  else
+  // <type>  ::= Dy <type> <expression>      # pack indexing type (C++26)
+  //         ::= Dy J <type>* E <expression> # the pack is known, not the index
+  // (https://github.com/itanium-cxx-abi/cxx-abi/issues/175)
+  if (T->hasSelectedType()) {
     mangleType(T->getSelectedType());
+    return;
+  }
+  Out << "Dy";
+  if (T->isFullySubstituted()) {
+    Out << 'J';
+    for (QualType Element : T->getExpansions())
+      mangleType(Element);
+    Out << 'E';
+  } else {
+    mangleType(T->getPattern());
+  }
+  mangleExpression(T->getIndexExpr());
 }
 
 void CXXNameMangler::mangleType(const ObjCInterfaceType *T) {
@@ -5607,7 +5620,6 @@ recurse:
   case Expr::OMPIteratorExprClass:
   case Expr::CXXInheritedCtorInitExprClass:
   case Expr::CXXParenListInitExprClass:
-  case Expr::PackIndexingExprClass:
   case Expr::CXXBuiltinInjectExprClass:
   case Expr::CXXBuiltinReportTokensExprClass:
   case Expr::CXXTokenInterpolationListExprClass:
@@ -5616,6 +5628,29 @@ recurse:
   case Expr::CXXBuiltinTokenizeExprClass:
   case Expr::CXXBuiltinStringizeExprClass:
     llvm_unreachable("unexpected statement kind");
+
+  case Expr::PackIndexingExprClass: {
+    // <expression> ::= sy <expression> <expression>      # pack indexing
+    //              ::= sy J <expression>* E <expression> # (C++26)
+    // (as for the type)
+    const auto *PIE = cast<PackIndexingExpr>(E);
+    if (PIE->getSelectedIndex()) {
+      E = PIE->getSelectedExpr();
+      goto recurse;
+    }
+    NotPrimaryExpr();
+    Out << "sy";
+    if (PIE->isFullySubstituted()) {
+      Out << 'J';
+      for (const Expr *Element : PIE->getExpressions())
+        mangleExpression(Element);
+      Out << 'E';
+    } else {
+      mangleExpression(PIE->getPackIdExpression());
+    }
+    mangleExpression(PIE->getIndexExpr());
+    break;
+  }
 
   case Expr::CXXMacroInvocationExprClass: {
     // A dependent invocation in a signature (decltype(m!(t))): there is no ABI
