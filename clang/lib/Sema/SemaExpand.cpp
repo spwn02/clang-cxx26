@@ -349,8 +349,8 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
   if (isa<ExpansionStmtDecl>(S.CurContext))
     S.CurContext = S.CurContext->getParent();
 
-  UnsignedOrNone Arity = S.GetDecompositionElementCount(
-      Range->getType(), Range->getBeginLoc(), /*KeepQualifiers=*/true);
+  UnsignedOrNone Arity =
+      S.GetDecompositionElementCount(Range->getType(), Range->getBeginLoc());
   if (!Arity) {
     // The count query can fail silently for scalar and union types. Use the
     // structured binding diagnostic for these invalid expansion initializers.

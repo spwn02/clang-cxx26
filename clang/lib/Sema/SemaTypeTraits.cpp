@@ -1262,8 +1262,13 @@ static APValue EvaluateSizeTTypeTrait(Sema &S, TypeTrait Kind,
   case TypeTrait::UTT_StructuredBindingSize: {
     QualType T = Args[0]->getType();
     SourceRange ArgRange = Args[0]->getTypeLoc().getSourceRange();
-    UnsignedOrNone Size =
-        S.GetDecompositionElementCount(T, ArgRange.getBegin());
+    // (The trait does not look at the cv-qualifiers, unlike a structured
+    // binding, which asks std::tuple_size<const X> about a const object.)
+    Qualifiers Quals;
+    QualType Unqual = S.Context.getUnqualifiedArrayType(T, Quals);
+    Quals.removeCVRQualifiers();
+    UnsignedOrNone Size = S.GetDecompositionElementCount(
+        S.Context.getQualifiedType(Unqual, Quals), ArgRange.getBegin());
     if (!Size) {
       S.Diag(KWLoc, diag::err_arg_is_not_destructurable) << T << ArgRange;
       return APValue();

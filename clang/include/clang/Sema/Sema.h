@@ -7227,11 +7227,8 @@ public:
                                          RecordDecl *ClassDecl,
                                          const IdentifierInfo *Name);
 
-  /// \param KeepQualifiers Whether to ask for the size of the type with its
-  /// cv-qualifiers, which is what a structured binding of it has.
   UnsignedOrNone GetDecompositionElementCount(QualType DecompType,
-                                              SourceLocation Loc,
-                                              bool KeepQualifiers = false);
+                                              SourceLocation Loc);
   void CheckCompleteDecompositionDeclaration(DecompositionDecl *DD);
   bool CheckCompleteNestedDecompositionDeclaration(DecompositionDecl *DD,
                                                    BindingDecl *Source,

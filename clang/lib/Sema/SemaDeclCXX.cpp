@@ -1314,7 +1314,8 @@ static IsTupleLike isTupleLike(Sema &S, SourceLocation Loc, QualType T,
 
   ExprResult E =
       S.BuildDeclarationNameExpr(CXXScopeSpec(), R, /*NeedsADL*/false);
-  if (E.isInvalid())
+  // (After an error in the initializer of 'value', nothing can evaluate it.)
+  if (E.isInvalid() || E.get()->isValueDependent())
     return IsTupleLike::Error;
 
   llvm::APSInt Size;
@@ -1867,18 +1868,12 @@ bool Sema::CheckCompleteNestedDecompositionDeclaration(
 }
 
 UnsignedOrNone Sema::GetDecompositionElementCount(QualType T,
-                                                  SourceLocation Loc,
-                                                  bool KeepQualifiers) {
+                                                  SourceLocation Loc) {
   const ASTContext &Ctx = getASTContext();
   assert(!T->isDependentType());
 
-  if (!KeepQualifiers) {
-    Qualifiers Quals;
-    QualType Unqual = Context.getUnqualifiedArrayType(T, Quals);
-    Quals.removeCVRQualifiers();
-    T = Context.getQualifiedType(Unqual, Quals);
-  }
-
+  // (T has its cv-qualifiers: std::tuple_size<const X> is what a structured
+  // binding of a const object looks for.)
   if (auto *CAT = Ctx.getAsConstantArrayType(T))
     return static_cast<unsigned>(CAT->getSize().getZExtValue());
   if (auto *VT = T->getAs<VectorType>())
