@@ -2599,6 +2599,22 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
 
   SourceLocation EmptyInitStmtSemiLoc;
 
+  // The init-statement of an expansion statement is not part of what is
+  // repeated: P1306 has the statement be '{ init-statement; S }'. What it
+  // declares belongs to the function (or to the expansion statement) that the
+  // statement is in, and what it names is used there.
+  OutsideExpansionStmtRAII InitStatement(Actions, TemplateParameterDepth);
+  if (ForRangeInfo.ExpansionStmt && Tok.isNot(tok::kw_case)) {
+    bool HasInitStatement;
+    {
+      RevertingTentativeParsingAction Lookahead(*this);
+      HasInitStatement =
+          SkipUntil(tok::semi, StopBeforeMatch | StopAtCodeCompletion);
+    }
+    if (HasInitStatement)
+      InitStatement.enter(Actions.CurContext->getParent());
+  }
+
   // Parse the first part of the for specifier.
   if (Tok.is(tok::semi)) {  // for (;
     ProhibitAttributes(attrs);
@@ -2746,6 +2762,8 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
       }
     }
   }
+
+  InitStatement.exit();
 
   // Parse the second part of the for specifier.
   if (!ForEach && !ForRangeInfo.ParsedForRangeDecl() &&

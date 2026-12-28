@@ -2175,16 +2175,28 @@ void Parser::ParseForRangeInitializerAfterColon(ForRangeInit &FRI,
     Actions.OpenMP().startOpenMPCXXRangeFor();
 
   {
+    // The range of an expansion statement is evaluated once, in front of the
+    // instantiations, in what the statement is in (which can be another
+    // expansion statement). An element of an expansion-init-list is a part of
+    // the instantiation that it is the initializer of.
+    bool IsExpansionRange = FRI.ExpansionStmt && Tok.isNot(tok::l_brace);
     DeclContext *DC = Actions.CurContext;
-    while (isa<ExpansionStmtDecl>(DC))
+    if (IsExpansionRange)
       DC = DC->getParent();
+    else
+      while (isa<ExpansionStmtDecl>(DC))
+        DC = DC->getParent();
     Sema::ContextRAII CtxGuard(Actions, DC, /*NewThis=*/false);
 
-    if (Tok.is(tok::l_brace))
+    if (Tok.is(tok::l_brace)) {
       FRI.RangeExpr = FRI.ExpansionStmt ? ParseExpansionInitList() :
                                             ParseBraceInitializer();
-    else
+    } else {
+      OutsideExpansionStmtRAII Range(Actions, TemplateParameterDepth);
+      if (IsExpansionRange)
+        Range.enter(DC);
       FRI.RangeExpr = ParseExpression();
+    }
 
     if (FRI.ExpansionStmt)
       FRI.RangeExpr = Actions.MaybeCreateExprWithCleanups(FRI.RangeExpr);

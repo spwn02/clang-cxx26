@@ -418,6 +418,63 @@ namespace clang {
     }
   };
 
+  /// Parses a part of the heading of an expansion statement that is evaluated
+  /// once, in front of the instantiations (the init-statement, the range),
+  /// outside of the statement: the parameter that numbers the instantiations is
+  /// not a template parameter that this part is in the scope of. Otherwise a
+  /// lambda in it is a dependent one, what it names is not used, and what it
+  /// declares is taken for a part of what is repeated.
+  class OutsideExpansionStmtRAII {
+    Sema &Actions;
+    unsigned &TemplateParameterDepth;
+    DeclContext *OldContext;
+    unsigned OldDepth;
+    /// The scopes up to the one of the statement, innermost first.
+    SmallVector<std::pair<Scope *, Scope::FlagsType>, 2> Scopes;
+
+    void setFlags(Scope::FlagsType Removed) {
+      // A scope copies what it needs to know of its parent.
+      for (auto &[S, Flags] : llvm::reverse(Scopes))
+        S->setFlags(Flags & ~Removed);
+    }
+
+  public:
+    OutsideExpansionStmtRAII(Sema &Actions, unsigned &TemplateParameterDepth)
+        : Actions(Actions), TemplateParameterDepth(TemplateParameterDepth),
+          OldContext(Actions.CurContext), OldDepth(TemplateParameterDepth) {}
+    OutsideExpansionStmtRAII(const OutsideExpansionStmtRAII &) = delete;
+    OutsideExpansionStmtRAII &
+    operator=(const OutsideExpansionStmtRAII &) = delete;
+
+    void enter(DeclContext *Context) {
+      assert(Scopes.empty() && "already outside");
+      Scope *S = Actions.getCurScope();
+      while (S && !(S->getFlags() & Scope::ExpansionStmtScope)) {
+        Scopes.emplace_back(S, S->getFlags());
+        S = S->getParent();
+      }
+      if (!S) {
+        Scopes.clear();
+        return;
+      }
+      Scopes.emplace_back(S, S->getFlags());
+      setFlags(Scope::ExpansionStmtScope | Scope::TemplateParamScope);
+      Actions.CurContext = Context;
+      --TemplateParameterDepth;
+    }
+
+    void exit() {
+      if (Scopes.empty())
+        return;
+      setFlags(Scope::NoScope);
+      Scopes.clear();
+      Actions.CurContext = OldContext;
+      TemplateParameterDepth = OldDepth;
+    }
+
+    ~OutsideExpansionStmtRAII() { exit(); }
+  };
+
   /// RAII class that helps handle the parsing of an open/close delimiter
   /// pair, such as braces { ... } or parentheses ( ... ).
   class BalancedDelimiterTracker : public GreaterThanIsOperatorScope {
