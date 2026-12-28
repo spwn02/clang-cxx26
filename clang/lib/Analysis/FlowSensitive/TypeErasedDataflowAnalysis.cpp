@@ -346,7 +346,7 @@ computeBlockInputState(const CFGBlock &Block, AnalysisContext &AC) {
         Block.succ_begin()->getReachableBlock()->hasNoReturnElement()) {
       const CFGBlock *StmtBlock = nullptr;
       if (const Stmt *Terminator = Block.getTerminatorStmt())
-        StmtBlock = AC.ACFG.blockForStmt(*Terminator);
+        StmtBlock = AC.ACFG.blockForStmt(*Terminator, Block.getBlockID());
       assert(StmtBlock != nullptr);
       llvm::erase(Preds, StmtBlock);
     }

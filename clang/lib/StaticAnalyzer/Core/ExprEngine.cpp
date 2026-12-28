@@ -1078,6 +1078,18 @@ void ExprEngine::removeDead(ExplodedNode *Pred, ExplodedNodeSet &Out,
       SymReaper.markLive(MR);
   }
 
+  // The value of a logical operator that was found out when its block was
+  // entered is kept in the state until the operator is visited, and nothing
+  // else holds the symbols of it: the constraints on them would be removed with
+  // the dead symbols, and the operator would get a value that anything can be
+  // assumed of (a path that does not exist is explored).
+  for (auto I : CleanedState->get<PendingLogicalOperatorValue>()) {
+    for (SymbolRef Sym : I.second.symbols())
+      SymReaper.markLive(Sym);
+    if (const MemRegion *MR = I.second.getAsRegion())
+      SymReaper.markLive(MR);
+  }
+
   getCheckerManager().runCheckersForLiveSymbols(CleanedState, SymReaper);
 
   // Create a state in which dead bindings are removed from the environment
@@ -3595,6 +3607,18 @@ void ExprEngine::VisitCommonDeclRefExpr(const Expr *Ex, const NamedDecl *D,
       // cannot be a value that varies at runtime.
       assert(Idx.isConstant() && "BindingDecl array index is not a constant!");
 
+      // A binding that is a reference to an element of an array of arrays (the
+      // row of a two-dimensional array that another binding names, `r1` in
+      // `auto &&[r0, r1] = m; auto &&[x, y] = r1;`) has the element region of
+      // that row for its array. Indexing into that region adds the index to the
+      // one of the row (as for a pointer that was cast): the array decays to
+      // the pointer to its first element first, and the index counts the
+      // elements of the row.
+      if (std::optional<loc::MemRegionVal> BaseLoc =
+              Base.getAs<loc::MemRegionVal>();
+          BaseLoc && isa<ElementRegion>(BaseLoc->getRegion()))
+        Base = getStoreManager().ArrayToPointer(*BaseLoc, BD->getType());
+
       V = state->getLValue(BD->getType(), Idx, Base);
     }
     // Handle binding to tuple-like structures
@@ -3677,70 +3701,16 @@ void ExprEngine::VisitArrayInitLoopExpr(const ArrayInitLoopExpr *Ex,
     const LocationContext *LCtx = Node->getLocationContext();
     ProgramStateRef state = Node->getState();
 
-    SVal Base = UnknownVal();
-
-    // As in case of this expression the sub-expressions are not visited by any
-    // other transfer functions, they are handled by matching their AST.
-
-    // Case of implicit copy or move ctor of object with array member
-    //
-    // Note: ExprEngine::VisitMemberExpr is not able to bind the array to the
-    // environment.
-    //
-    //    struct S {
-    //      int arr[2];
-    //    };
-    //
-    //
-    //    S a;
-    //    S b = a;
-    //
-    // The AST in case of a *copy constructor* looks like this:
-    //    ArrayInitLoopExpr
-    //    |-OpaqueValueExpr
-    //    | `-MemberExpr              <-- match this
-    //    |   `-DeclRefExpr
-    //    ` ...
-    //
-    //
-    //    S c;
-    //    S d = std::move(d);
-    //
-    // In case of a *move constructor* the resulting AST looks like:
-    //    ArrayInitLoopExpr
-    //    |-OpaqueValueExpr
-    //    | `-MemberExpr              <-- match this first
-    //    |   `-CXXStaticCastExpr     <-- match this after
-    //    |     `-DeclRefExpr
-    //    ` ...
-    if (const auto *ME = dyn_cast<MemberExpr>(Arr)) {
-      Expr *MEBase = ME->getBase();
-
-      // Move ctor
-      if (auto CXXSCE = dyn_cast<CXXStaticCastExpr>(MEBase)) {
-        MEBase = CXXSCE->getSubExpr();
-      }
-
-      auto ObjDeclExpr = cast<DeclRefExpr>(MEBase);
-      SVal Obj = state->getLValue(cast<VarDecl>(ObjDeclExpr->getDecl()), LCtx);
-
-      Base = state->getLValue(cast<FieldDecl>(ME->getMemberDecl()), Obj);
-    }
-
-    // Case of lambda capture and decomposition declaration
-    //
-    //    int arr[2];
-    //
-    //    [arr]{ int a = arr[0]; }();
-    //    auto[a, b] = arr;
-    //
-    // In both of these cases the AST looks like the following:
-    //    ArrayInitLoopExpr
-    //    |-OpaqueValueExpr
-    //    | `-DeclRefExpr             <-- match this
-    //    ` ...
-    if (const DeclRefExpr *DRE = dyn_cast<DeclRefExpr>(Arr))
-      Base = state->getLValue(cast<VarDecl>(DRE->getDecl()), LCtx);
+    // The array that is copied is the source expression of the common
+    // expression: the CFG evaluates it before this expression (see
+    // CFGBuilder::VisitArrayInitLoopExpr), so that the environment has its
+    // location, whatever it is made of: a variable, a member of the object that
+    // `this` or a pointer points to, a member of a nested or anonymous record,
+    // a conditional, a reference to an array, a binding of a
+    // decomposition, the result of a call, a cast, the dereference of an
+    // address (a copy constructor, a move constructor, a lambda capture, a
+    // decomposition declaration, an expansion statement over an array).
+    SVal Base = state->getSVal(Arr, LCtx);
 
     // Create a lazy compound value to the original array
     if (const MemRegion *R = Base.getAsRegion())
@@ -3748,7 +3718,7 @@ void ExprEngine::VisitArrayInitLoopExpr(const ArrayInitLoopExpr *Ex,
     else
       Base = UnknownVal();
 
-    Bldr.generateNode(Ex, Pred, state->BindExpr(Ex, LCtx, Base));
+    Bldr.generateNode(Ex, Node, state->BindExpr(Ex, LCtx, Base));
   }
 
   getCheckerManager().runCheckersForPostStmt(Dst, EvalSet, Ex, *this);

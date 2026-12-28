@@ -42,7 +42,10 @@ namespace clang {
 namespace dataflow {
 
 const Environment *StmtToEnvMap::getEnvironment(const Stmt &S) const {
-  const CFGBlock *Block = ACFG.blockForStmt(S);
+  // `S` can be shared by several parts of the function (the copies of the
+  // handler of an or-pattern, the instantiations of an expansion statement):
+  // the part that is being transferred is the one whose block is nearest.
+  const CFGBlock *Block = ACFG.blockForStmt(S, CurBlockID);
   if (Block == nullptr) {
     assert(false);
     return nullptr;

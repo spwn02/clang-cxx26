@@ -57,19 +57,27 @@ static llvm::DenseMap<const ValueDecl *, StorageLocation *> intersectDeclToLoc(
 }
 
 // Performs a join on either `ExprToLoc` or `ExprToVal`.
-// The maps must be consistent in the sense that any entries for the same
-// expression must map to the same location / value. This is the case if we are
-// performing a join for control flow within a full-expression (which is the
-// only case when this function should be used).
+// The maps are consistent in the sense that any entries for the same expression
+// map to the same location / value if we are performing a join for control flow
+// within a full-expression. This is the case that this function is for.
+//
+// The exception is an expression that several parts of the function share: the
+// copies of the handler of an or-pattern (C++29, P2688) or the instantiations
+// of an expansion statement hold the nodes of the AST that do not depend on
+// what differs between the copies, and each of the copies evaluates them to
+// values of its own. Where the copies meet, the expression is not consumed any
+// more (it is consumed inside of each copy, before the join), and the entry is
+// dropped.
 template <typename MapT>
 static MapT joinExprMaps(const MapT &Map1, const MapT &Map2) {
   MapT Result = Map1;
 
   for (const auto &Entry : Map2) {
-    [[maybe_unused]] auto [It, Inserted] = Result.insert(Entry);
+    auto [It, Inserted] = Result.insert(Entry);
     // If there was an existing entry, its value should be the same as for the
     // entry we were trying to insert.
-    assert(It->second == Entry.second);
+    if (!Inserted && It->second != Entry.second)
+      Result.erase(It);
   }
 
   return Result;

@@ -397,6 +397,7 @@ namespace {
     SmallVector<const CFGBlock *, 10> WorkList;
     Preprocessor &PP;
     ASTContext &C;
+    ParentMap &PM;
 
     typedef SmallVector<std::pair<const CFGBlock *, const Stmt *>, 12>
     DeferredLocsTy;
@@ -404,10 +405,10 @@ namespace {
     DeferredLocsTy DeferredLocs;
 
   public:
-    DeadCodeScan(llvm::BitVector &reachable, Preprocessor &PP, ASTContext &C)
-    : Visited(reachable.size()),
-      Reachable(reachable),
-      PP(PP), C(C) {}
+    DeadCodeScan(llvm::BitVector &reachable, Preprocessor &PP, ASTContext &C,
+                 ParentMap &PM)
+        : Visited(reachable.size()), Reachable(reachable), PP(PP), C(C),
+          PM(PM) {}
 
     void enqueue(const CFGBlock *block);
     unsigned scanBackwards(const CFGBlock *Start,
@@ -682,9 +683,33 @@ static SourceLocation GetUnreachableLoc(const Stmt *S,
   return S->getBeginLoc();
 }
 
+/// Returns whether `S` is, or is part of, the first statement of an
+/// instantiation of an expansion statement (`template for`): the declaration of
+/// the variable that the instantiation binds to the element of the range.
+static bool isStartOfExpansionInstantiation(const Stmt *S,
+                                            const ParentMap &PM) {
+  for (const Stmt *Child = S; Child; Child = PM.getParent(Child)) {
+    const auto *Parent = dyn_cast_or_null<CompoundStmt>(PM.getParent(Child));
+    if (!Parent)
+      continue;
+    return !Parent->body_empty() && Parent->body_front() == Child &&
+           isa_and_nonnull<CXXExpansionStmt>(PM.getParent(Parent));
+  }
+  return false;
+}
+
 void DeadCodeScan::reportDeadCode(const CFGBlock *B,
                                   const Stmt *S,
                                   clang::reachable_code::Callback &CB) {
+  // The instantiation of an expansion statement that nothing reaches (a
+  // `return`, a `break` or a `goto` in the body of an earlier one leaves the
+  // statement) is the repeated body, not code that was written to be dead: it
+  // is the same code as the instantiation that does run, and what is dead
+  // inside of it is told for the one that runs, as for the instantiations of a
+  // template.
+  if (isStartOfExpansionInstantiation(S, PM))
+    return;
+
   // Classify the unreachable code found, or suppress it in some cases.
   reachable_code::UnreachableKind UK = reachable_code::UK_Other;
 
@@ -792,7 +817,7 @@ void FindUnreachableCode(AnalysisDeclContext &AC, Preprocessor &PP,
     if (reachable[block->getBlockID()])
       continue;
 
-    DeadCodeScan DS(reachable, PP, AC.getASTContext());
+    DeadCodeScan DS(reachable, PP, AC.getASTContext(), AC.getParentMap());
     numReachable += DS.scanBackwards(block, CB);
 
     if (numReachable == cfg->getNumBlockIDs())
