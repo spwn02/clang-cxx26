@@ -633,6 +633,16 @@ static ExprDependence computeDeclDependence(ValueDecl *D,
     return Deps;
   }
 
+  //   - it names a structured binding that refers to something
+  //     value-dependent: an element of a potentially-constant variable that is
+  //     initialized with an expression that is value-dependent.
+  if (const auto *BD = dyn_cast<BindingDecl>(D)) {
+    if (const Expr *Binding = BD->getBinding();
+        Binding && Binding->isValueDependent())
+      Deps |= ExprDependence::ValueInstantiation;
+    return Deps;
+  }
+
   //   - it names a static member function that is a dependent member of the
   //     current instantiation
   //
