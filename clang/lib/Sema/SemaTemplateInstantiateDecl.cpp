@@ -8089,10 +8089,16 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       isa<ValueDecl>(D) && cast<ValueDecl>(D)->isParameterPack() &&
       CurrentInstantiationScope &&
       CurrentInstantiationScope->getInstantiationOfIfExists(D);
-  if (isa<ParmVarDecl>(D) || IsMappedLocalPack ||
-      isa<NonTypeTemplateParmDecl>(D) ||
-      isa<ResultNameDecl>(D) || isa<TemplateTypeParmDecl>(D) ||
-      isa<TemplateTemplateParmDecl>(D) ||
+  // What the body of an expansion statement declares: an anonymous union, which
+  // only its variable names, is instantiated here.
+  bool IsLocalOfExpansionStmt =
+      ParentDependsOnArgs && isa<ExpansionStmtDecl>(ParentDC) &&
+      CurrentInstantiationScope &&
+      (isa<CXXRecordDecl>(D) ||
+       CurrentInstantiationScope->getInstantiationOfIfExists(D));
+  if (isa<ParmVarDecl>(D) || IsMappedLocalPack || IsLocalOfExpansionStmt ||
+      isa<NonTypeTemplateParmDecl>(D) || isa<ResultNameDecl>(D) ||
+      isa<TemplateTypeParmDecl>(D) || isa<TemplateTemplateParmDecl>(D) ||
       (ParentDependsOnArgs && (ParentDC->isFunctionOrMethod() ||
                                isa<OMPDeclareReductionDecl>(ParentDC) ||
                                isa<OMPDeclareMapperDecl>(ParentDC))) ||
