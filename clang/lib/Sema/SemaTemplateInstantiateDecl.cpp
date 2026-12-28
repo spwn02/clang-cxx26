@@ -374,6 +374,9 @@ static void collectInstantiatedLocalDeclsForConstevalLookup(
 
 static bool isDeclWithinFunction(const Decl *D) {
   const DeclContext *DC = D->getDeclContext();
+  // The body of an expansion statement declares in the statement.
+  while (isa<ExpansionStmtDecl>(DC))
+    DC = DC->getParent();
   if (DC->isFunctionOrMethod())
     return true;
 
@@ -2821,8 +2824,9 @@ Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
   if (isDeclWithinFunction(D) ? D == Def : Def && !Enum->isScoped()) {
     // Prevent redundant instantiation of the enumerator-definition if the
     // definition has already been instantiated due to a prior
-    // opaque-enum-declaration.
-    if (PrevDecl == nullptr) {
+    // opaque-enum-declaration. (One that a function declares was not: it is no
+    // member that is instantiated with its definition.)
+    if (!PrevDecl || !PrevDecl->getDefinition()) {
       SemaRef.CurrentInstantiationScope->InstantiatedLocal(D, Enum);
       InstantiateEnumDefinition(Enum, Def);
     }
