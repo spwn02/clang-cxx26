@@ -15,7 +15,8 @@
 // module did not verify: "Instruction does not dominate all uses!", with an
 // optimized build; even with one path). The destructors of what the handler and
 // the match have run when the jump leaves them. The values are computed by
-// hand.
+// hand. (The variable is declared before the match: a jump out of its initializer
+// to a label in its scope is an error.)
 
 #include <stdio.h>
 
@@ -43,7 +44,8 @@ struct Seen {
 // ---- a jump out of a handler of several paths -------------------------------------
 
 int jump_out(int K) {
-  int R = match (mk(K, K + 1)) -> int {
+  int R;
+  R = match (mk(K, K + 1)) -> int {
     case [0, int v] or [int v, 5] => do { if (v > 1) goto done; do_return v * 10; };
     case _ => -1;
   };
@@ -52,7 +54,8 @@ done:
   return 1;
 }
 int jump_out_single(int K) {
-  int R = match (rt(K)) -> int {
+  int R;
+  R = match (rt(K)) -> int {
     case int v => do { if (v > 1) goto done; do_return v * 10; };
   };
   return R;
@@ -60,7 +63,8 @@ done:
   return 1;
 }
 int jump_out_two_cases(int K) {
-  int R = match (rt(K)) -> int {
+  int R;
+  R = match (rt(K)) -> int {
     case 0 => 5;
     case int v => do { if (v > 1) goto done; do_return v * 10; };
   };
@@ -70,7 +74,8 @@ done:
 }
 // The destructors of the handler and of the match run when it is left by a jump.
 int jump_out_with_cleanups(int *C, int K) {
-  int R = match (mk(K, K + 1)) -> int {
+  int R;
+  R = match (mk(K, K + 1)) -> int {
     case [0, int v] or [int v, 5] => do {
       Seen S(C);
       if (v > 1) goto done;
@@ -98,7 +103,8 @@ done:
 }
 // A match in an expression with a temporary, and a jump from its guard.
 int jump_out_of_a_guard(int K) {
-  int R = match (mk(K, K + 1)) -> int {
+  int R;
+  R = match (mk(K, K + 1)) -> int {
     case [0, int v] or [int v, 5] if (({ if (v > 1) goto done; true; })) => v + 20;
     case _ => -1;
   };

@@ -21,6 +21,7 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Sema/SemaInternal.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 using namespace clang;
 
 namespace {
@@ -79,8 +80,23 @@ class JumpScopeChecker {
   SmallVector<Stmt*, 16> Jumps;
 
   SmallVector<Stmt*, 4> IndirectJumps;
-  SmallVector<LabelDecl *, 4> IndirectJumpTargets;
+  SmallVector<AddrLabelExpr *, 4> IndirectJumpTargets;
   SmallVector<AttributedStmt *, 4> MustTailStmts;
+
+  /// The number of written arms of a match expression that the walk is in. The
+  /// arms that run are the ones that the expansion made of them, and a match of
+  /// a template that was instantiated keeps the arms as the template has them:
+  /// the labels that they name are those of the template, not of the function.
+  unsigned WrittenArmDepth = 0;
+  /// The jumps and the addresses of labels that are in such an arm.
+  llvm::SmallPtrSet<const Stmt *, 4> JumpsInWrittenArms;
+
+  /// Whether \p Target, the label that \p User (a jump, an address of a label)
+  /// names, is a label of the template that this function is instantiated from.
+  bool isLabelOfTemplate(const Stmt *User, const LabelDecl *Target) const {
+    return JumpsInWrittenArms.contains(User) &&
+           !LabelAndGotoScopes.count(Target->getStmt());
+  }
 
 public:
   JumpScopeChecker(Stmt *Body, Sema &S);
@@ -239,17 +255,19 @@ static ScopePair GetDiagForGotoScopeDecl(Sema &S, const Decl *D) {
   return ScopePair(0U, 0U);
 }
 
-/// Does \p S contain a do-expression, not counting one nested in a lambda or
-/// block body (which is a separate function for jump purposes)?
-static bool containsDoExpr(const Stmt *S) {
+/// Does \p S contain an expression that a jump statement can leave (a
+/// do-expression, or a match expression, a handler of which can be a jump
+/// statement), not counting one nested in a lambda or block body (which is a
+/// separate function for jump purposes)?
+static bool containsExprWithStatements(const Stmt *S) {
   if (!S)
     return false;
-  if (isa<DoExpr>(S))
+  if (isa<DoExpr, MatchSelectExpr>(S))
     return true;
   if (isa<LambdaExpr>(S) || isa<BlockExpr>(S))
     return false;
   for (const Stmt *Sub : S->children())
-    if (containsDoExpr(Sub))
+    if (containsExprWithStatements(Sub))
       return true;
   return false;
 }
@@ -273,8 +291,9 @@ void JumpScopeChecker::BuildScopeInformation(Decl *D, unsigned &ParentScope) {
   VarDecl *VD = dyn_cast<VarDecl>(D);
   Expr *Init = VD ? VD->getInit() : nullptr;
 
-  // An initializer containing a do-expression is walked BEFORE the variable's
-  // own scope is pushed. While the initializer runs the variable is not yet
+  // An initializer containing a do-expression, or a match expression (a handler
+  // of which can be a jump statement), is walked BEFORE the variable's own
+  // scope is pushed. While the initializer runs the variable is not yet
   // initialized, so a jump out of it to a label that is in the variable's
   // scope bypasses that initialization and has to be rejected. Pushing the
   // variable's scope first makes such a jump look like it is already inside
@@ -292,13 +311,13 @@ void JumpScopeChecker::BuildScopeInformation(Decl *D, unsigned &ParentScope) {
   // A GNU statement-expression initializer can jump out in exactly the same
   // way, and clang has always accepted that. Changing it is not this patch's
   // business, so the reordering is limited to initializers that contain a
-  // do-expression.
+  // do-expression or a match expression.
   //
   // Any scope the initializer itself pushes -- a lifetime-extended temporary
   // with a non-trivial destructor, say -- still becomes the enclosing scope
   // for whatever follows the declaration, because ParentScope is by reference.
   // That is what keeps an indirect goto past such a temporary diagnosed.
-  const bool InitCanJumpOut = Init && containsDoExpr(Init);
+  const bool InitCanJumpOut = Init && containsExprWithStatements(Init);
   if (InitCanJumpOut)
     BuildScopeInformation(Init, ParentScope);
 
@@ -429,7 +448,9 @@ void JumpScopeChecker::BuildScopeInformation(Stmt *S,
   // If we found a label, remember that it is in ParentScope scope.
   switch (S->getStmtClass()) {
   case Stmt::AddrLabelExprClass:
-    IndirectJumpTargets.push_back(cast<AddrLabelExpr>(S)->getLabel());
+    IndirectJumpTargets.push_back(cast<AddrLabelExpr>(S));
+    if (WrittenArmDepth)
+      JumpsInWrittenArms.insert(S);
     break;
 
   case Stmt::ObjCForCollectionStmtClass: {
@@ -478,6 +499,8 @@ void JumpScopeChecker::BuildScopeInformation(Stmt *S,
     // it.  This makes the second scan not have to walk the AST again.
     LabelAndGotoScopes[S] = ParentScope;
     Jumps.push_back(S);
+    if (WrittenArmDepth)
+      JumpsInWrittenArms.insert(S);
     break;
 
   case Stmt::IfStmtClass: {
@@ -659,20 +682,36 @@ void JumpScopeChecker::BuildScopeInformation(Stmt *S,
                               ? ME->getHoldingVar()->getInit()
                               : ME->getSubject(),
                           ParentScope);
-    for (const MatchCase &Case : ME->getCases()) {
+    auto BuildArm = [&](const MatchGuard &Guard, Stmt *Handler,
+                        unsigned CopyGroup) {
       unsigned CaseScope = ParentScope;
-      if (Case.Guard.Init)
-        BuildScopeInformation(Case.Guard.Init, CaseScope);
-      if (Case.Guard.ConditionVariable)
-        BuildScopeInformation(Case.Guard.ConditionVariable, CaseScope);
-      if (Case.Guard.Condition)
-        BuildScopeInformation(Case.Guard.Condition, CaseScope);
+      if (Guard.Init)
+        BuildScopeInformation(Guard.Init, CaseScope);
+      if (Guard.ConditionVariable)
+        BuildScopeInformation(Guard.ConditionVariable, CaseScope);
+      if (Guard.Condition)
+        BuildScopeInformation(Guard.Condition, CaseScope);
 
       unsigned HandlerScope = Scopes.size();
       Scopes.emplace_back(CaseScope, diag::note_enters_match_handler,
-                          /*OutDiag=*/0, Case.Handler->getBeginLoc());
-      BuildScopeInformation(Case.Handler, HandlerScope);
+                          /*OutDiag=*/0, Handler->getBeginLoc());
+      Scopes.back().CopyGroup = CopyGroup;
+      BuildScopeInformation(Handler, HandlerScope);
+    };
+    // The arms as they are written, and what the expansion made of each of them
+    // for the alternatives of its pattern (and, in a template, for the
+    // arguments): a jump that is wrong in more than one of these is told once
+    // (see Sema::DiagnoseInvalidJumps).
+    SmallVector<unsigned, 8> CopyGroups;
+    for (const MatchCase &Case : ME->getCases()) {
+      CopyGroups.push_back(++LastCopyGroup);
+      ++WrittenArmDepth;
+      BuildArm(Case.Guard, Case.Handler, CopyGroups.back());
+      --WrittenArmDepth;
     }
+    for (const MatchCaseInstantiation &Arm : ME->getCaseInstantiations())
+      if (Arm.Handler && Arm.Handler != ME->getCases()[Arm.CaseIndex].Handler)
+        BuildArm(Arm.Guard, Arm.Handler, CopyGroups[Arm.CaseIndex]);
     return;
   }
 
@@ -896,7 +935,7 @@ void JumpScopeChecker::VerifyJumps() {
     // With a goto,
     if (GotoStmt *GS = dyn_cast<GotoStmt>(Jump)) {
       // The label may not have a statement if it's coming from inline MS ASM.
-      if (GS->getLabel()->getStmt()) {
+      if (GS->getLabel()->getStmt() && !isLabelOfTemplate(GS, GS->getLabel())) {
         CheckJump(GS, GS->getLabel()->getStmt(), GS->getGotoLoc(),
                   diag::err_goto_into_protected_scope,
                   diag::ext_goto_into_protected_scope,
@@ -916,6 +955,8 @@ void JumpScopeChecker::VerifyJumps() {
     if (auto *G = dyn_cast<GCCAsmStmt>(Jump)) {
       for (AddrLabelExpr *L : G->labels()) {
         LabelDecl *LD = L->getLabel();
+        if (isLabelOfTemplate(G, LD))
+          continue;
         unsigned JumpScope = LabelAndGotoScopes[G];
         unsigned TargetScope = LabelAndGotoScopes[LD->getStmt()];
         if (JumpScope != TargetScope)
@@ -927,6 +968,8 @@ void JumpScopeChecker::VerifyJumps() {
     // We only get indirect gotos here when they have a constant target.
     if (IndirectGotoStmt *IGS = dyn_cast<IndirectGotoStmt>(Jump)) {
       LabelDecl *Target = IGS->getConstantTarget();
+      if (isLabelOfTemplate(IGS, Target))
+        continue;
       CheckJump(IGS, Target->getStmt(), IGS->getGotoLoc(),
                 diag::err_goto_into_protected_scope,
                 diag::ext_goto_into_protected_scope,
@@ -1027,7 +1070,10 @@ void JumpScopeChecker::VerifyIndirectJumps() {
   // label whose address was taken somewhere in the function.
   // For most code bases, there will be only one such scope.
   llvm::DenseMap<unsigned, LabelDecl*> TargetScopes;
-  for (LabelDecl *TheLabel : IndirectJumpTargets) {
+  for (AddrLabelExpr *Address : IndirectJumpTargets) {
+    LabelDecl *TheLabel = Address->getLabel();
+    if (isLabelOfTemplate(Address, TheLabel))
+      continue;
     if (CHECK_PERMISSIVE(!LabelAndGotoScopes.count(TheLabel->getStmt())))
       continue;
     unsigned LabelScope = LabelAndGotoScopes[TheLabel->getStmt()];
