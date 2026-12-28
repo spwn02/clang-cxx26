@@ -93,3 +93,41 @@ rename-tag never-contain edits
 # The start tag continues after '<d' (an attribute follows): the element is
 # inserted by its name alone.
 completion-before-attr must div edits= insertText=div kind=7 detail=element documentation=The div element: a generic block container.
+# The name of an end tag that closes an element is linked to the name of its
+# start tag: go-to-definition at the end tag goes to the start tag, not to the
+# tag object it refers to (in html.h), and highlight lists the pair, not every
+# ul of the file.
+definition-end-tag must-contain 1 results
+definition-end-tag must-contain 4:20
+definition-end-li must-contain 1 results
+definition-end-li must-contain 4:53
+highlight-pair must-contain 2 results
+highlight-pair must-contain 4:20
+highlight-pair must-contain 4:76
+# Renaming a tag name renames the pair (the tag object is not renamed).
+rename-tag-pair must-contain 2 edits
+rename-tag-pair must-contain 4:20
+rename-tag-pair must-contain 4:76
+rename-tag-pair never-contain would not be updated
+# A mismatched end tag links nothing: renaming from its start tag still refuses.
+rename-mismatch must-contain the macro does not rename 'html_lib::tag::ul' through this token
+rename-mismatch never-contain edits
+# An invocation inside a preprocessor macro argument links its own tokens.
+definition-wrapped must-contain 1 results
+definition-wrapped must-contain 13:26
+# Nested elements of one name: a rename edits only its own pair.
+rename-nested-inner must-contain 2 edits
+rename-nested-inner must-contain 18:27
+rename-nested-inner must-contain 18:36
+rename-nested-inner never-contain 18:22
+rename-nested-inner never-contain 18:42
+# An end tag named further out links to its start tag, though the element
+# above it is not closed (reported at its start tag); every div of the
+# invocation is linked, so the rename is complete.
+definition-outer must-contain 1 results
+definition-outer must-contain 19:21
+rename-outer must-contain 2 edits
+rename-outer must-contain 19:21
+rename-outer must-contain 19:33
+rename-outer never-contain would not be updated
+diagnostics must-contain 1:19:26-27:Element <p> is not closed (fix available)

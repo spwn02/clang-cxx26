@@ -25,10 +25,12 @@
 // std::string. Each known tag name, of a start or an end tag, refers to its
 // object in html_lib::tag, and each known attribute name to its object in
 // html_lib::attr, so the editor can show their documentation (the macro does
-// not rename them through the markup). Completing a tag name inserts the end
-// tag too, when nothing of the start tag follows. A hole is spliced in
-// parentheses, with the user's locations, so ordinary C++ completion and
-// highlighting work inside it.
+// not rename them through the markup). The name of an end tag is linked to
+// the name of the start tag it closes: going to the definition of the end tag
+// reaches the start tag, and renaming either renames both. Completing a tag
+// name inserts the end tag too, when nothing of the start tag follows. A hole
+// is spliced in parentheses, with the user's locations, so ordinary C++
+// completion and highlighting work inside it.
 
 #ifndef HTML_H
 #define HTML_H
@@ -863,6 +865,9 @@ private:
 
   // The end tag at '<' i ('</' name '>'). The innermost open element it
   // closes is the top of open_; elements above one it names are not closed.
+  // The name of an end tag that closes an element is linked to the name of
+  // its start tag. A void element's end tag, a stray one and a mismatched one
+  // link nothing.
   consteval std::size_t end_tag(std::size_t i) {
     bracket(i);
     bracket(i + 1);
@@ -894,6 +899,7 @@ private:
     const std::size_t last = has_close ? name_at + 1 : name_at;
 
     if (matches_top) {
+      (void)mx::__link(t_[name_at], open_.back().at);
       close_top();
     } else if (info && info->is_void) {
       error(t_[name_at], "void element <" + std::string(name) + "> has no end tag", mx::__remove(t_[i], t_[last]));
@@ -903,6 +909,7 @@ private:
       // Named further out: the elements above it were not closed.
       while (open_.size() > depth + 1)
         report_and_close_top(t_[i - 1]);
+      (void)mx::__link(t_[name_at], open_.back().at);
       close_top();
     } else {
       const open_element top = open_.back();

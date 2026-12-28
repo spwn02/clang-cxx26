@@ -135,6 +135,45 @@ auto bad = sql!<^^shop>(SELECT agee FROM users);
 auto in_select = sql!<^^shop>(SELECT  FROM users);
 auto in_alias = sql!<^^shop>(SELECT u. FROM users AS u);
 
+#elif defined(CASE_LINK)
+
+// Each use of the alias is linked to the alias after AS (the use, then the
+// definition), and each alias token refers to the table without
+// rename_through (rename=0): the alias when AS names it, a qualifier when it
+// matches. A wrong alias links nothing, and nothing is linked when the table
+// is unknown (checked over the whole output); a table name written as a
+// qualifier refers to the table, renamed through the query.
+auto linked = sql!<^^shop>(SELECT u.name FROM users AS u WHERE u.age > 1 ORDER BY u.age);
+// LINK: [[# @LINE - 1]]:35:{[[# @LINE - 1]]:35-[[# @LINE - 1]]:36}{[[# @LINE - 1]]:56-[[# @LINE - 1]]:57}: remark: macro link expansion=[[#S1:]]
+// LINK: [[# @LINE - 2]]:64:{[[# @LINE - 2]]:64-[[# @LINE - 2]]:65}{[[# @LINE - 2]]:56-[[# @LINE - 2]]:57}: remark: macro link expansion=[[#S1]]
+// LINK: [[# @LINE - 3]]:83:{[[# @LINE - 3]]:83-[[# @LINE - 3]]:84}{[[# @LINE - 3]]:56-[[# @LINE - 3]]:57}: remark: macro link expansion=[[#S1]]
+// LINK: remark: macro invocation status=0 expansion=[[#S1]] truncated=0
+// ALIASREF: [[# @LINE - 5]]:56:{[[# @LINE - 5]]:56-[[# @LINE - 5]]:57}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: [[# @LINE - 6]]:35:{[[# @LINE - 6]]:35-[[# @LINE - 6]]:36}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: [[# @LINE - 7]]:64:{[[# @LINE - 7]]:64-[[# @LINE - 7]]:65}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: [[# @LINE - 8]]:83:{[[# @LINE - 8]]:83-[[# @LINE - 8]]:84}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: remark: macro invocation status=0
+auto linked_error = sql!<^^shop>(SELECT u.agee FROM users AS u);
+// LINK: [[# @LINE - 1]]:43: error: unknown column 'agee' in 'users'; did you mean 'age'?
+// LINK: [[# @LINE - 2]]:41:{[[# @LINE - 2]]:41-[[# @LINE - 2]]:42}{[[# @LINE - 2]]:62-[[# @LINE - 2]]:63}: remark: macro link expansion=[[#S2:]]
+// LINK: remark: macro invocation status=1 expansion=[[#S2]] truncated=0
+// ALIASREF: [[# @LINE - 4]]:62:{[[# @LINE - 4]]:62-[[# @LINE - 4]]:63}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: [[# @LINE - 5]]:41:{[[# @LINE - 5]]:41-[[# @LINE - 5]]:42}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: remark: macro invocation status=1
+auto other_alias = sql!<^^shop>(SELECT v.name FROM users AS u);
+// LINK: [[# @LINE - 1]]:40: error: unknown alias 'v'
+// LINK: [[# @LINE - 2]]:20:{{.*}}: remark: macro invocation status=1 expansion=[[#S3:]] truncated=0
+// ALIASREF: [[# @LINE - 3]]:61:{[[# @LINE - 3]]:61-[[# @LINE - 3]]:62}: remark: macro reference entity='shop::users' rename=0
+// ALIASREF: remark: macro invocation status=1
+auto table_qualifier = sql!<^^shop>(SELECT users.name FROM users);
+// LINK: [[# @LINE - 1]]:44:{[[# @LINE - 1]]:44-[[# @LINE - 1]]:49}: remark: macro reference entity='shop::users' rename=1
+// LINK: [[# @LINE - 2]]:24:{{.*}}: remark: macro invocation status=0 expansion=[[#S4:]] truncated=0
+// ALIASREF: remark: macro invocation status=0
+auto unknown_table = sql!<^^shop>(SELECT u.name FROM usres AS u);
+// LINK: [[# @LINE - 1]]:54: error: unknown table 'usres'; did you mean 'users'?
+// LINK: [[# @LINE - 2]]:22:{{.*}}: remark: macro invocation status=1 expansion=[[#S5:]] truncated=0
+// ALIASREF: remark: macro invocation status=1
+
 #endif
 
 // Where the diagnostics are: each at the token at fault, the type mismatch at
@@ -287,11 +326,16 @@ auto in_alias = sql!<^^shop>(SELECT u. FROM users AS u);
 // The table and each column token refer to their declaration (the struct and
 // its member), and the macro renames them through the query: the token is the
 // entity's own name. A table name written as a qualifier (no alias) refers to
-// the table too; an alias (u) is the query's own name and refers to nothing.
-// The order is the order of the parse (the table first).
+// the table too; an alias (u) refers to the table without rename_through: the
+// macro does not rename the table through it. The order is the order of the
+// parse (the table first).
 // REF: sql.cpp:127:59:{127:59-127:64}: remark: macro reference entity='shop::users' rename=1 expansion=
+// REF: sql.cpp:127:68:{127:68-127:69}: remark: macro reference entity='shop::users' rename=0 expansion=
+// REF: sql.cpp:127:40:{127:40-127:41}: remark: macro reference entity='shop::users' rename=0 expansion=
 // REF: sql.cpp:127:42:{127:42-127:46}: remark: macro reference entity='shop::users::name' rename=1 expansion=
+// REF: sql.cpp:127:48:{127:48-127:49}: remark: macro reference entity='shop::users' rename=0 expansion=
 // REF: sql.cpp:127:50:{127:50-127:53}: remark: macro reference entity='shop::users::age' rename=1 expansion=
+// REF: sql.cpp:127:76:{127:76-127:77}: remark: macro reference entity='shop::users' rename=0 expansion=
 // REF: sql.cpp:127:78:{127:78-127:81}: remark: macro reference entity='shop::users::age' rename=1 expansion=
 // REF: sql.cpp:128:58:{128:58-128:63}: remark: macro reference entity='shop::users' rename=1 expansion=
 // REF: sql.cpp:128:42:{128:42-128:47}: remark: macro reference entity='shop::users' rename=1 expansion=
@@ -309,3 +353,5 @@ auto in_alias = sql!<^^shop>(SELECT u. FROM users AS u);
 // TABLEREF: sql.cpp:135:18:{{.*}}: remark: macro invocation status=1 expansion=
 // TABLEREF: sql.cpp:136:40: error: expected a column name after '.'
 // TABLEREF: sql.cpp:136:17:{{.*}}: remark: macro invocation status=1 expansion=
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_LINK -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=LINK --implicit-check-not='remark: macro link'
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_LINK -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=ALIASREF --implicit-check-not='rename=0'

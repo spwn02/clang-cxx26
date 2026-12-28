@@ -110,5 +110,71 @@
   "label": "rename-table",
   "pre": 300,
   "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 29,
+  "request": "textDocument/definition",
+  "label": "definition-alias",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 87,
+  "request": "textDocument/definition",
+  "label": "definition-alias-where",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 57,
+  "request": "textDocument/definition",
+  "label": "definition-alias-def",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "hover": true,
+  "line": 5,
+  "col": 29,
+  "label": "hover-alias",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 57,
+  "request": "textDocument/documentHighlight",
+  "label": "highlight-alias",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 29,
+  "request": "textDocument/rename",
+  "newName": "usr",
+  "label": "rename-alias",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 15,
+  "col": 62,
+  "request": "textDocument/rename",
+  "newName": "usr",
+  "label": "rename-broken-alias",
+  "pre": 300,
+  "wait": 500
+ },
+ {
+  "line": 5,
+  "col": 48,
+  "request": "textDocument/documentHighlight",
+  "label": "highlight-table",
+  "pre": 300,
+  "wait": 500
  }
 ]

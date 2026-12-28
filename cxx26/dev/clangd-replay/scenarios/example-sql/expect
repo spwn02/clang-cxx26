@@ -111,3 +111,41 @@ hover-age-failed must-contain ### field --- ```cpp // In users public: int age
 # before FROM, so its table token has no record (lines 6 and 7 record theirs).
 rename-table must-contain at 10:45 (the invocation reported an error and the token has no record)
 rename-table never-contain edits
+# Each use of the alias is linked to the alias after AS: go-to-definition at a
+# use goes there, not to a column; at the alias itself, to the table (the
+# alias refers to it).
+definition-alias must-contain 1 results
+definition-alias must-contain 5:58
+definition-alias never-contain 3:45
+definition-alias-where must-contain 1 results
+definition-alias-where must-contain 5:58
+definition-alias-def must-contain 1 results
+definition-alias-def must-contain 3:25
+# Hover at a use of the alias shows the table, not a column.
+hover-alias must-contain ### struct --- ```cpp // In namespace shop struct users
+hover-alias never-contain std::string name
+# Highlight at the alias lists the alias and its four uses.
+highlight-alias must-contain 5 results
+highlight-alias must-contain 5:30
+highlight-alias must-contain 5:38
+highlight-alias must-contain 5:58
+highlight-alias must-contain 5:66
+highlight-alias must-contain 5:88
+# Renaming the alias edits the alias and its uses (the table is not renamed).
+rename-alias must-contain 5 edits
+rename-alias must-contain 5:30
+rename-alias must-contain 5:38
+rename-alias must-contain 5:58
+rename-alias must-contain 5:66
+rename-alias must-contain 5:88
+rename-alias never-contain would not be updated
+# A query with an error stops at AND: the u after it has no record, so
+# renaming the alias refuses there instead of leaving it stale.
+rename-broken-alias must-contain macro invocation would not be updated
+rename-broken-alias must-contain at 15:84 (the invocation reported an error and the token has no record)
+rename-broken-alias never-contain edits
+diagnostics must-contain 1:15:80-83:Expected a column, a literal or '{expression}'
+# Highlight at the table also lists the alias tokens, which refer to it.
+highlight-table must-contain 5:49
+highlight-table must-contain 5:30
+highlight-table must-contain 5:58

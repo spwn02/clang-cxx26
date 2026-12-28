@@ -37,7 +37,9 @@
 // column list and no alias. Each table and column token, and a table name
 // written as a qualifier, also refers to its declaration, renamed through the
 // query, so that a query with an error keeps them; a type mismatch has its
-// note at the column's declaration.
+// note at the column's declaration. An alias refers to the table too, not
+// renamed through the query, and each use of it is linked to the alias after
+// AS, so that renaming the alias renames its uses.
 //
 // Made tokens: the type pieces (sql_lib::..., &[:member:]) are spelled in this
 // header and point there; the anchors and each literal or expression are the
@@ -848,6 +850,8 @@ private:
       }
       alias_at_ = pos_++;
       role(alias_at_, mx::__semantic_token_kind::variable, static_cast<unsigned>(mx::__semantic_token_modifier::declaration));
+      if (table_known_)
+        (void)mx::__refers_to(t_[alias_at_], table_.type);
     }
     if (at_cursor()) {
       offer_keywords({"WHERE", "ORDER"});
@@ -937,13 +941,17 @@ private:
   }
 
   // A qualifier is the alias, or the table's name when there is no alias (it
-  // then refers to the table, as the name after FROM does).
+  // then refers to the table, as the name after FROM does). The alias refers
+  // to the table too, not renamed through the query, and is linked to the
+  // alias after AS.
   consteval void check_qualifier(std::size_t q) {
     const bool aliased = alias_at_ != none;
     const std::string_view expected = aliased ? text_[alias_at_] : table_.name;
     if (text_[q] == expected) {
       if (aliased) {
         role(q, mx::__semantic_token_kind::variable);
+        (void)mx::__refers_to(t_[q], table_.type);
+        (void)mx::__link(t_[q], t_[alias_at_]);
       } else {
         role(q, mx::__semantic_token_kind::class_);
         (void)mx::__refers_to(t_[q], table_.type, true);

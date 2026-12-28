@@ -117,6 +117,38 @@ std::string good_and_bad = html!(<ul>{ name }{ zz_missing }{ name.substr(0, 1) }
 template <class T> std::string in_template(T t) { return html!(<ul>{ t }{ zz_missing_in_template }</ol>); } // expected-error {{end tag </ol> does not match <ul>}} expected-note {{element opened here}} expected-error {{use of undeclared identifier 'zz_missing_in_template'}}
 std::string instantiated = in_template(1);
 
+#elif defined(CASE_LINK)
+
+// The name of an end tag that closes an element is linked to the name of its
+// start tag (the use, then the definition), the innermost element first. A
+// void element, a mismatched end tag and an element that is not closed link
+// nothing (checked over the whole output).
+#define ID(x) (x)
+std::string linked = html!(<ul><li>"a"</li><br/></ul>);
+// LINK: [[# @LINE - 1]]:41:{[[# @LINE - 1]]:41-[[# @LINE - 1]]:43}{[[# @LINE - 1]]:33-[[# @LINE - 1]]:35}: remark: macro link expansion=[[#H1:]]
+// LINK: [[# @LINE - 2]]:51:{[[# @LINE - 2]]:51-[[# @LINE - 2]]:53}{[[# @LINE - 2]]:29-[[# @LINE - 2]]:31}: remark: macro link expansion=[[#H1]]
+// LINK: remark: macro invocation status=0 expansion=[[#H1]] truncated=0
+// Nested elements of one name: each end tag links to its own start tag.
+std::string nested = html!(<div><div>"x"</div></div>);
+// LINK: [[# @LINE - 1]]:43:{[[# @LINE - 1]]:43-[[# @LINE - 1]]:46}{[[# @LINE - 1]]:34-[[# @LINE - 1]]:37}: remark: macro link expansion=[[#H2:]]
+// LINK: [[# @LINE - 2]]:49:{[[# @LINE - 2]]:49-[[# @LINE - 2]]:52}{[[# @LINE - 2]]:29-[[# @LINE - 2]]:32}: remark: macro link expansion=[[#H2]]
+// LINK: remark: macro invocation status=0 expansion=[[#H2]] truncated=0
+// An end tag named further out: the element above it is reported and not
+// linked, the one it closes is (status 1).
+std::string outer = html!(<div><p>"x"</div>);
+// LINK: [[# @LINE - 1]]:33: error: element <p> is not closed
+// LINK: [[# @LINE - 2]]:40:{[[# @LINE - 2]]:40-[[# @LINE - 2]]:43}{[[# @LINE - 2]]:28-[[# @LINE - 2]]:31}: remark: macro link expansion=[[#H3:]]
+// LINK: remark: macro invocation status=1 expansion=[[#H3]] truncated=0
+std::string mismatch = html!(<ul></ol>);
+// LINK: [[# @LINE - 1]]:36: error: end tag </ol> does not match <ul>
+// LINK: [[# @LINE - 2]]:24:{{.*}}: remark: macro invocation status=1 expansion=[[#H4:]] truncated=0
+std::string single = html!(<div/>);
+// LINK: [[# @LINE - 1]]:22:{{.*}}: remark: macro invocation status=0 expansion=[[#H5:]] truncated=0
+// An invocation inside a preprocessor macro argument links its own tokens.
+std::string wrapped = ID(html!(<p>"x"</p>));
+// LINK: [[# @LINE - 1]]:40:{[[# @LINE - 1]]:40-[[# @LINE - 1]]:41}{[[# @LINE - 1]]:33-[[# @LINE - 1]]:34}: remark: macro link expansion=[[#H6:]]
+// LINK: remark: macro invocation status=0 expansion=[[#H6]] truncated=0
+
 #endif
 
 // Where the diagnostics are (the text error covers a range).
@@ -352,3 +384,4 @@ std::string instantiated = in_template(1);
 // FAILREF: html.cpp:75:25:{75:25-75:30}: remark: macro reference entity='html_lib::attr::class_' rename=0 expansion=
 // FAILREF: html.cpp:75:41:{75:41-75:43}: remark: macro reference entity='html_lib::tag::ol' rename=0 expansion=
 // FAILREF: html.cpp:75:15:{{.*}}: remark: macro invocation status=1 expansion=
+// RUN: not %clang -std=c++29 -nostdinc++ -isystem %S/../../../../libcxx/include -idirafter %S/../../../../build-libcxx/include/c++/v1 -I %S/../../../../cxx26/examples/macros/include -fsyntax-only -ferror-limit=0 -DCASE_LINK -Rmacro-record -fdiagnostics-print-source-range-info %s 2>&1 | FileCheck %s --check-prefix=LINK --implicit-check-not='remark: macro link'
