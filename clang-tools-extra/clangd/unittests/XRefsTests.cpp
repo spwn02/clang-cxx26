@@ -8,6 +8,8 @@
 #include "AST.h"
 #include "Annotations.h"
 #include "Config.h"
+#include "Hover.h"
+#include "MacroRecords.h"
 #include "ParsedAST.h"
 #include "Protocol.h"
 #include "QuoteToken.h"
@@ -18,8 +20,10 @@
 #include "TestWorkspace.h"
 #include "XRefs.h"
 #include "index/MemIndex.h"
+#include "refactor/Rename.h"
 #include "clang/AST/Decl.h"
 #include "clang/Basic/SourceLocation.h"
+#include "clang/Format/Format.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
@@ -2842,6 +2846,201 @@ lib::$use[[b$usep^ox]]<int> u;
   EXPECT_THAT(locateSymbolAt(AST, Code.point("charp"), nullptr),
               ElementsAre(sym("box<char>", Code.range("exdecl"),
                               Code.range("exdecl"))));
+}
+
+// K4: a macro says that a token of its arguments uses the DSL-local name
+// another token defines (mx::__link).
+constexpr llvm::StringLiteral MacroLinkPrelude = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+namespace lib { int $tdecl[[target]] = 1; }
+#define ID(x) (x)
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+__macro lnk_ref(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::target); (void)mx::__refers_to(ts[1], @@lib::target);
+  (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+__macro vars(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ int \(ts[0]) = 1; }; }
+)cpp";
+
+ParsedAST macroLinkAST(const Annotations &Code) {
+  TestTU TU = TestTU::withCode(withReflectionOperator(Code.code()));
+  useRealLibcxx(TU);
+  return TU.build();
+}
+
+DocumentHighlight highlight(const Range &R, DocumentHighlightKind Kind) {
+  DocumentHighlight DH;
+  DH.range = R;
+  DH.kind = Kind;
+  return DH;
+}
+
+TEST(TokenSequenceNavigation, MacroLinkDefinition) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int a = lnk!($def[[name]] na^me);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  auto Results = locateSymbolAt(AST, Code.point(), nullptr);
+  EXPECT_THAT(Results,
+              ElementsAre(sym("name", Code.range("def"), Code.range("def"))));
+  ASSERT_EQ(Results.size(), 1u);
+  // A DSL-local name is no C++ symbol.
+  EXPECT_FALSE(Results[0].ID);
+  EXPECT_THAT(Results[0].PreferredDeclaration,
+              FileRange(testPath("TestTU.cpp"), Code.range("def")));
+}
+
+TEST(TokenSequenceNavigation, MacroLinkDefinitionAtDefinition) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // At the definition, the definition itself: SelectionTree never guesses.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int a = lnk!($def[[na^me]] name);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  EXPECT_THAT(locateSymbolAt(AST, Code.point(), nullptr),
+              ElementsAre(sym("name", Code.range("def"), Code.range("def"))));
+}
+
+TEST(TokenSequenceNavigation, MacroLinkDefinitionAtTokenEnd) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int a = lnk!($def[[name]] name^);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  EXPECT_THAT(locateSymbolAt(AST, Code.point(), nullptr),
+              ElementsAre(sym("name", Code.range("def"), Code.range("def"))));
+}
+
+TEST(TokenSequenceNavigation, MacroLinkThroughPPArgument) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int b = ID(lnk!($def[[name]] na^me));
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  EXPECT_THAT(locateSymbolAt(AST, Code.point(), nullptr),
+              ElementsAre(sym("name", Code.range("def"), Code.range("def"))));
+}
+
+TEST(TokenSequenceNavigation, MacroLinkHighlights) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int a = lnk!([[na$first^me]] [[na$second^me]]);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  for (llvm::StringRef Point : {"first", "second"}) {
+    SCOPED_TRACE(Point);
+    EXPECT_THAT(findDocumentHighlights(AST, Code.point(Point)),
+                highlightsFrom(Code));
+  }
+}
+
+TEST(TokenSequenceNavigation, MacroLinkBeatsReference) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Both tokens have a reference record to lib::target (K3), and the second
+  // is linked to the first (K4). K4 decides go-to-definition and highlights
+  // at the use; hover is K3's.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+int c = lnk_ref!($def[[tar$defp^get]] $use[[tar$usep^get]]);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("usep"), nullptr),
+              ElementsAre(sym("target", Code.range("def"), Code.range("def"))));
+  EXPECT_THAT(
+      locateSymbolAt(AST, Code.point("defp"), nullptr),
+      ElementsAre(sym("target", Code.range("tdecl"), Code.range("tdecl"))));
+  EXPECT_THAT(findDocumentHighlights(AST, Code.point("usep")),
+              UnorderedElementsAre(
+                  highlight(Code.range("def"), DocumentHighlightKind::Text),
+                  highlight(Code.range("use"), DocumentHighlightKind::Text)));
+  auto HI = getHover(AST, Code.point("usep"), format::getLLVMStyle(), nullptr);
+  ASSERT_TRUE(HI);
+  EXPECT_EQ(HI->Name, "target");
+}
+
+TEST(TokenSequenceNavigation, MacroLinkDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two expansions link the use to different definitions: nothing is served.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+__macro dep_link(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  const bool two = std::meta::is_constant_expression(n) && std::meta::extract<int>(std::meta::constant_of(n)) == 2;
+  (void)mx::__link(ts[2], two ? ts[1] : ts[0]);
+  if (two)
+    (void)mx::__error(ts[0], "two refused");
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return dep_link!(N, a b ^a); }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>(); // error-ok
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  auto Loc = sourceLocationInMainFile(AST.getSourceManager(), Code.point());
+  ASSERT_TRUE(static_cast<bool>(Loc));
+  EXPECT_TRUE(AST.getMacroRecordTable().linksDisagree(*Loc, AST.getTokens()));
+  EXPECT_THAT(locateSymbolAt(AST, Code.point(), nullptr), IsEmpty());
+  EXPECT_THAT(findDocumentHighlights(AST, Code.point()), IsEmpty());
+}
+
+TEST(TokenSequenceNavigation, MacroLinkJoinedHighlights) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The link's definition declares a variable: a linked use and a C++ use
+  // highlight the same set, with the declaration path's kinds. Those are the
+  // kinds the AST path gave at `cpp` before link records: Text for the
+  // declaration (its roles are declaration and definition, never write),
+  // Read for the C++ use.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+vars!($decl[[z$declp^z]] $use[[z$usep^z]]);
+int other = $cpp[[z$cppp^z]];
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  for (llvm::StringRef Point : {"usep", "cppp", "declp"}) {
+    SCOPED_TRACE(Point);
+    EXPECT_THAT(
+        findDocumentHighlights(AST, Code.point(Point)),
+        UnorderedElementsAre(
+            highlight(Code.range("decl"), DocumentHighlightKind::Text),
+            highlight(Code.range("use"), DocumentHighlightKind::Text),
+            highlight(Code.range("cpp"), DocumentHighlightKind::Read)));
+  }
+  EXPECT_THAT(locateSymbolAt(AST, Code.point("usep"), nullptr),
+              ElementsAre(sym("zz", Code.range("decl"), Code.range("decl"))));
+}
+
+TEST(TokenSequenceNavigation, MacroLinkedDeclaration) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The C++ declaration a link definition names: a reference record with
+  // rename_through; none for one without it (K3 beats an anchor); the
+  // declaration whose name the token is; none for a token that names none.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+__macro lnk_rt(token_sequence ts) {
+  (void)mx::__refers_to(ts[0], @@lib::target, true); (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+int a = lnk_rt!($rt[[target]] target);
+int b = lnk_ref!($ref[[target]] target);
+vars!($var[[zz]] zz);
+int c = lnk!($none[[zz]] zz);
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  const SourceManager &SM = AST.getSourceManager();
+  auto At = [&](llvm::StringRef Name) {
+    auto Loc = sourceLocationInMainFile(SM, Code.range(Name).start);
+    EXPECT_TRUE(static_cast<bool>(Loc)) << Name;
+    return Loc ? *Loc : SourceLocation();
+  };
+  EXPECT_EQ(linkedDeclaration(AST, At("rt")), &findDecl(AST, "lib::target"));
+  EXPECT_EQ(linkedDeclaration(AST, At("ref")), nullptr);
+  EXPECT_EQ(linkedDeclaration(AST, At("var")), &findDecl(AST, "zz"));
+  EXPECT_EQ(linkedDeclaration(AST, At("none")), nullptr);
 }
 
 TEST(DoExpressionNavigation, GoToTypeOfDoReturn) {

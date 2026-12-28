@@ -1763,6 +1763,28 @@ void findNearMiss(
 
 } // namespace
 
+const NamedDecl *linkedDeclaration(ParsedAST &AST, SourceLocation Def) {
+  const SourceManager &SM = AST.getSourceManager();
+  // A reference record at the token says what it means (K3); only one that
+  // the entity's rename may edit names the declaration.
+  MacroRecordTable::ReferenceLookup Recorded =
+      AST.getMacroRecordTable().referenceAt(Def, SM);
+  if (Recorded.Ref && Recorded.Ref->RenameThrough &&
+      !renameThroughRefusal(AST, Recorded.Ref->Range,
+                            Recorded.Ref->Entity->getDeclName().getAsString()))
+    return Recorded.Ref->Entity;
+  if (Recorded.Ref || Recorded.Disagree)
+    return nullptr;
+  // Else the declaration whose name the token is. SelectionTree finds what
+  // encloses a token; one that is no declaration's name names none.
+  llvm::SmallPtrSet<const NamedDecl *, 1> Named;
+  for (const NamedDecl *D : locateDeclAt(AST, Def))
+    for (const Decl *Redecl : D->redecls())
+      if (SM.getSpellingLoc(nameLocation(*Redecl, SM)) == Def)
+        Named.insert(D);
+  return Named.size() == 1 ? *Named.begin() : nullptr;
+}
+
 RenameSymbolName::RenameSymbolName() : NamePieces({}) {}
 
 namespace {

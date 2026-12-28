@@ -15,6 +15,8 @@
 #include "clang/Basic/TokenKinds.h"
 #include "llvm/ADT/STLExtras.h"
 #include <map>
+#include <numeric>
+#include <set>
 
 namespace clang::clangd {
 namespace {
@@ -116,6 +118,7 @@ MacroRecordTable::build(const SourceManager &SM,
   using ByExtent = std::map<std::pair<unsigned, unsigned>,
                             std::vector<const MacroRecordRemark *>>;
   ByExtent Invocations, References, Hovers;
+  std::vector<LinkRecord> LinkRecords;
   for (const MacroRecordRemark &R : Remarks) {
     std::optional<Extent> E = mainFileExtent(R.Extent, SM);
     if (!E)
@@ -130,6 +133,10 @@ MacroRecordTable::build(const SourceManager &SM,
       break;
     case MacroRecordRemark::Kind::Hover:
       Hovers[Key].push_back(&R);
+      break;
+    case MacroRecordRemark::Kind::Link:
+      if (std::optional<Extent> Def = mainFileExtent(R.DefExtent, SM))
+        LinkRecords.push_back({*E, *Def, static_cast<unsigned>(R.Expansion)});
       break;
     }
   }
@@ -179,7 +186,117 @@ MacroRecordTable::build(const SourceManager &SM,
         It->second.push_back(R->Text);
     }
   }
+  Table.buildLinks(LinkRecords);
   return Table;
+}
+
+void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
+  using Key = std::pair<unsigned, unsigned>;
+  auto KeyOf = [](const Extent &E) { return Key{E.Begin, E.End}; };
+  auto Contains = [](const Extent &Outer, const Extent &Inner) {
+    return Outer.Begin <= Inner.Begin && Inner.End <= Outer.End;
+  };
+  auto Delivered = [](unsigned Status) {
+    return Status == MIS_Expanded || Status == MIS_LocatedError;
+  };
+  // The invocation and the status of each expansion.
+  std::map<unsigned, std::pair<const Invocation *, unsigned>> ByExpansion;
+  for (const Invocation &I : Invocations)
+    for (auto [Expansion, Status] : llvm::zip(I.Expansions, I.Statuses))
+      ByExpansion[Expansion] = {&I, Status};
+
+  // Keep: both ends inside the extent of the invocation of the link's
+  // expansion. Per use, the definitions each expansion recorded (identical
+  // records count once) and the invocations that link it.
+  std::map<Key, std::map<unsigned, std::set<Key>>> DefsByUse;
+  std::map<Key, std::set<const Invocation *>> InvocationsByUse;
+  std::vector<std::pair<Key, Key>> Edges;
+  for (const LinkRecord &L : Records) {
+    auto It = ByExpansion.find(L.Expansion);
+    if (It == ByExpansion.end())
+      continue;
+    const Invocation &I = *It->second.first;
+    if (!Delivered(It->second.second) || !Contains(I.Range, L.Use) ||
+        !Contains(I.Range, L.Def) || KeyOf(L.Use) == KeyOf(L.Def))
+      continue;
+    DefsByUse[KeyOf(L.Use)][L.Expansion].insert(KeyOf(L.Def));
+    InvocationsByUse[KeyOf(L.Use)].insert(&I);
+    Edges.push_back({KeyOf(L.Use), KeyOf(L.Def)});
+  }
+
+  // Agreement: every delivered expansion of each invocation that links the
+  // use records exactly one definition for it, and all are the same.
+  std::map<Key, std::optional<Key>> DefOfUse; // std::nullopt: disagrees
+  for (const auto &Entry : DefsByUse) {
+    const Key &Use = Entry.first;
+    const std::map<unsigned, std::set<Key>> &PerExpansion = Entry.second;
+    std::optional<Key> Def;
+    bool Agree = true;
+    for (const Invocation *I : InvocationsByUse[Use]) {
+      for (auto [Expansion, Status] : llvm::zip(I->Expansions, I->Statuses)) {
+        if (!Delivered(Status))
+          continue;
+        auto It = PerExpansion.find(Expansion);
+        if (It == PerExpansion.end() || It->second.size() != 1 ||
+            (Def && *Def != *It->second.begin())) {
+          Agree = false;
+          break;
+        }
+        Def = *It->second.begin();
+      }
+      if (!Agree)
+        break;
+    }
+    DefOfUse[Use] = Agree ? Def : std::nullopt;
+  }
+
+  // Groups: the connected components of the use-definition graph.
+  std::map<Key, unsigned> Node; // by extent, so in file order
+  for (const auto &[Use, Def] : Edges) {
+    Node.try_emplace(Use, 0);
+    Node.try_emplace(Def, 0);
+  }
+  unsigned NodeCount = 0;
+  for (auto &[K, Index] : Node)
+    Index = NodeCount++;
+  std::vector<unsigned> Parent(NodeCount);
+  std::iota(Parent.begin(), Parent.end(), 0u);
+  auto Find = [&](unsigned X) {
+    while (Parent[X] != X)
+      X = Parent[X] = Parent[Parent[X]];
+    return X;
+  };
+  std::set<Key> Definitions;
+  for (const auto &[Use, Def] : Edges) {
+    Parent[Find(Node[Use])] = Find(Node[Def]);
+    Definitions.insert(Def);
+  }
+  std::vector<int> GroupOfRoot(NodeCount, -1);
+  for (const auto &[K, Index] : Node) {
+    int &Group = GroupOfRoot[Find(Index)];
+    if (Group < 0) {
+      Group = LinkGroups.size();
+      LinkGroups.emplace_back();
+    }
+    LinkGroups[Group].Members.push_back({K.first, K.second});
+    LinkMember &M = LinkMembers.emplace_back();
+    M.Range = {K.first, K.second};
+    M.Group = Group;
+    M.IsDefinition = Definitions.count(K);
+  }
+  for (const auto &[Use, Def] : DefOfUse)
+    if (!Def)
+      LinkGroups[GroupOfRoot[Find(Node[Use])]].Disagree = true;
+  // In an agreeing group every use has its definition.
+  for (LinkMember &M : LinkMembers) {
+    if (LinkGroups[M.Group].Disagree)
+      continue;
+    auto It = DefOfUse.find(KeyOf(M.Range));
+    if (It == DefOfUse.end() || !It->second)
+      continue;
+    M.Def = Extent{It->second->first, It->second->second};
+    Links.push_back({M.Range, *M.Def});
+  }
 }
 
 bool MacroRecordTable::contains(SourceLocation Loc,
@@ -283,6 +400,80 @@ MacroRecordTable::invocationAt(unsigned HeadOffset) const {
   if (It == Invocations.end() || It->Range.Begin != HeadOffset)
     return nullptr;
   return &*It;
+}
+
+const MacroRecordTable::LinkMember *
+MacroRecordTable::linkMemberAt(SourceLocation Loc,
+                               const SourceManager &SM) const {
+  return innermost(LinkMembers, Loc, SM);
+}
+
+SourceLocation
+MacroRecordTable::linkTouching(SourceLocation Loc,
+                               const syntax::TokenBuffer &TB) const {
+  const SourceManager &SM = TB.sourceManager();
+  if (LinkMembers.empty() || !Loc.isFileID() ||
+      SM.getFileID(Loc) != SM.getMainFileID())
+    return Loc;
+  llvm::ArrayRef<syntax::Token> Touching =
+      syntax::spelledTokensTouching(Loc, TB);
+  if (Touching.empty())
+    return Loc;
+  for (const syntax::Token &Tok : llvm::reverse(Touching))
+    if (linkMemberAt(Tok.location(), SM))
+      return Tok.location();
+  return SourceLocation();
+}
+
+std::optional<MacroRecordTable::Extent>
+MacroRecordTable::link(SourceLocation Loc, const SourceManager &SM) const {
+  const LinkMember *M = linkMemberAt(Loc, SM);
+  if (!M || LinkGroups[M->Group].Disagree)
+    return std::nullopt;
+  return M->Def;
+}
+
+llvm::SmallVector<MacroRecordTable::Extent, 4>
+MacroRecordTable::linkGroup(SourceLocation Loc,
+                            const SourceManager &SM) const {
+  const LinkMember *M = linkMemberAt(Loc, SM);
+  if (!M || LinkGroups[M->Group].Disagree)
+    return {};
+  return LinkGroups[M->Group].Members;
+}
+
+bool MacroRecordTable::linksDisagree(SourceLocation Loc,
+                                     const SourceManager &SM) const {
+  const LinkMember *M = linkMemberAt(Loc, SM);
+  return M && LinkGroups[M->Group].Disagree;
+}
+
+bool MacroRecordTable::isLinkDefinition(SourceLocation Loc,
+                                        const SourceManager &SM) const {
+  const LinkMember *M = linkMemberAt(Loc, SM);
+  return M && !LinkGroups[M->Group].Disagree && M->IsDefinition;
+}
+
+std::optional<MacroRecordTable::Extent>
+MacroRecordTable::link(SourceLocation Loc,
+                       const syntax::TokenBuffer &TB) const {
+  return link(linkTouching(Loc, TB), TB.sourceManager());
+}
+
+llvm::SmallVector<MacroRecordTable::Extent, 4>
+MacroRecordTable::linkGroup(SourceLocation Loc,
+                            const syntax::TokenBuffer &TB) const {
+  return linkGroup(linkTouching(Loc, TB), TB.sourceManager());
+}
+
+bool MacroRecordTable::linksDisagree(SourceLocation Loc,
+                                     const syntax::TokenBuffer &TB) const {
+  return linksDisagree(linkTouching(Loc, TB), TB.sourceManager());
+}
+
+bool MacroRecordTable::isLinkDefinition(SourceLocation Loc,
+                                        const syntax::TokenBuffer &TB) const {
+  return isLinkDefinition(linkTouching(Loc, TB), TB.sourceManager());
 }
 
 std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(

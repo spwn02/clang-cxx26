@@ -28,6 +28,7 @@
 #include "index/SymbolCollector.h"
 #include "index/SymbolID.h"
 #include "index/SymbolLocation.h"
+#include "refactor/Rename.h"
 #include "support/Logger.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTTypeTraits.h"
@@ -618,6 +619,43 @@ locatedSymbolFor(const NamedDecl *Target, ParsedAST &AST,
   return Symbol;
 }
 
+SourceLocation extentBegin(const MacroRecordTable::Extent &E,
+                           const SourceManager &SM) {
+  return SM.getComposedLoc(SM.getMainFileID(), E.Begin);
+}
+
+// The root of an agreeing link group (K4): its member that is a definition
+// and no use, the first in file order. A cycle has none.
+std::optional<MacroRecordTable::Extent>
+linkRoot(const MacroRecordTable &Records,
+         llvm::ArrayRef<MacroRecordTable::Extent> Group,
+         const SourceManager &SM) {
+  for (const MacroRecordTable::Extent &M : Group)
+    if (!Records.link(extentBegin(M, SM), SM))
+      return M;
+  return std::nullopt;
+}
+
+// A link definition as a symbol: a DSL-local name, which has no symbol ID,
+// declared and defined at its token.
+std::optional<LocatedSymbol>
+linkDefinitionSymbol(const MacroRecordTable::Extent &Def, ParsedAST &AST,
+                     llvm::StringRef MainFilePath) {
+  const SourceManager &SM = AST.getSourceManager();
+  auto Loc =
+      makeLocation(AST.getASTContext(), extentBegin(Def, SM), MainFilePath);
+  if (!Loc)
+    return std::nullopt;
+  Loc->range = extentRange(Def, SM);
+  LocatedSymbol Symbol;
+  Symbol.Name = SM.getBufferData(SM.getMainFileID())
+                    .slice(Def.Begin, Def.End)
+                    .str();
+  Symbol.PreferredDeclaration = *Loc;
+  Symbol.Definition = *Loc;
+  return Symbol;
+}
+
 } // namespace
 
 std::vector<LocatedSymbol> locateSymbolTextually(const SpelledWord &Word,
@@ -836,14 +874,44 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
     return {};
   }
 
-  // A macro reference record says what the token means. When the expansions
-  // disagree on it, nothing does: the AST and the fallbacks would only guess.
+  // A macro's link records (K4) say which token defines the DSL-local name
+  // a token uses, ahead of its reference records. When they disagree,
+  // nothing does.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  if (MacroRecords.linksDisagree(*CurLoc, AST.getTokens()))
+    return {};
+  if (std::optional<MacroRecordTable::Extent> Def =
+          MacroRecords.link(*CurLoc, AST.getTokens())) {
+    if (auto Symbol = linkDefinitionSymbol(*Def, AST, MainFilePath))
+      return {std::move(*Symbol)};
+    return {};
+  }
+  // A definition that is no use is its group's root.
+  std::optional<MacroRecordTable::Extent> LinkDefinition;
+  if (MacroRecords.isLinkDefinition(*CurLoc, AST.getTokens()))
+    LinkDefinition = linkRoot(
+        MacroRecords, MacroRecords.linkGroup(*CurLoc, AST.getTokens()), SM);
+
+  // A macro reference record says what the token means (at a definition,
+  // the token the link records chose). When the expansions disagree on it,
+  // nothing does: the AST and the fallbacks would only guess.
   const MacroRecordTable::ReferenceLookup Record =
-      AST.getMacroRecordTable().referenceTouching(*CurLoc, AST.getTokens());
+      LinkDefinition
+          ? MacroRecords.referenceAt(extentBegin(*LinkDefinition, SM), SM)
+          : MacroRecords.referenceTouching(*CurLoc, AST.getTokens());
   if (Record.Disagree)
     return {};
   if (Record.Ref) {
     if (auto Symbol = locatedSymbolFor(Record.Ref->Entity, AST, MainFilePath))
+      return {std::move(*Symbol)};
+    return {};
+  }
+
+  // At a link definition, the declaration it names (the AST path below), else
+  // the definition itself: SelectionTree never guesses there.
+  if (LinkDefinition &&
+      !linkedDeclaration(AST, extentBegin(*LinkDefinition, SM))) {
+    if (auto Symbol = linkDefinitionSymbol(*LinkDefinition, AST, MainFilePath))
       return {std::move(*Symbol)};
     return {};
   }
@@ -1479,17 +1547,11 @@ std::optional<DocumentHighlight> toHighlight(SourceLocation Loc,
   return std::nullopt;
 }
 
-} // namespace
-
-std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
-                                                      Position Pos) {
+// The highlights at CurLoc without link records: a macro reference record's
+// entity (K3), else what SelectionTree finds there.
+std::vector<DocumentHighlight> recordOrASTHighlights(ParsedAST &AST,
+                                                     SourceLocation CurLoc) {
   const SourceManager &SM = AST.getSourceManager();
-  // FIXME: show references to macro within file?
-  auto CurLoc = sourceLocationInMainFile(SM, Pos);
-  if (!CurLoc) {
-    llvm::consumeError(CurLoc.takeError());
-    return {};
-  }
   std::vector<DocumentHighlight> Result;
   // The macro reference records of the targets, wherever the cursor is.
   const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
@@ -1510,7 +1572,7 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
   // A macro reference record says what the token means. When the expansions
   // disagree on it, nothing does: the AST would only guess.
   const MacroRecordTable::ReferenceLookup Record =
-      MacroRecords.referenceTouching(*CurLoc, AST.getTokens());
+      MacroRecords.referenceTouching(CurLoc, AST.getTokens());
   if (Record.Disagree)
     return Result;
   if (Record.Ref) {
@@ -1521,7 +1583,7 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
     return Result;
   }
   unsigned Offset =
-      AST.getSourceManager().getDecomposedSpellingLoc(*CurLoc).second;
+      AST.getSourceManager().getDecomposedSpellingLoc(CurLoc).second;
   auto TryTree = [&](SelectionTree ST) {
     if (const SelectionTree::Node *N = ST.commonAncestor()) {
       DeclRelationSet Relations =
@@ -1560,6 +1622,67 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
 
   SelectionTree::createEach(AST.getASTContext(), AST.getTokens(), Offset,
                             Offset, TryTree);
+  return Result;
+}
+} // namespace
+
+std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
+                                                      Position Pos) {
+  const SourceManager &SM = AST.getSourceManager();
+  // FIXME: show references to macro within file?
+  auto CurLoc = sourceLocationInMainFile(SM, Pos);
+  if (!CurLoc) {
+    llvm::consumeError(CurLoc.takeError());
+    return {};
+  }
+  // A macro's link records (K4) come first. When they disagree, nothing is
+  // highlighted.
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  if (MacroRecords.linksDisagree(*CurLoc, AST.getTokens()))
+    return {};
+  llvm::SmallVector<MacroRecordTable::Extent, 4> Group =
+      MacroRecords.linkGroup(*CurLoc, AST.getTokens());
+  std::vector<DocumentHighlight> Result;
+  if (Group.empty()) {
+    Result = recordOrASTHighlights(AST, *CurLoc);
+  } else if (std::optional<MacroRecordTable::Extent> Root =
+                 linkRoot(MacroRecords, Group, SM)) {
+    // A group whose root names a declaration highlights with it.
+    SourceLocation RootLoc = extentBegin(*Root, SM);
+    if (linkedDeclaration(AST, RootLoc))
+      Result = recordOrASTHighlights(AST, RootLoc);
+  }
+  // Members are highlighted as text, where nothing else is.
+  auto AddMembers = [&](llvm::ArrayRef<MacroRecordTable::Extent> Members) {
+    for (const MacroRecordTable::Extent &M : Members) {
+      Range R = extentRange(M, SM);
+      if (llvm::any_of(Result, [&](const DocumentHighlight &Existing) {
+            return Existing.range == R;
+          }))
+        continue;
+      DocumentHighlight DH;
+      DH.range = R;
+      DH.kind = DocumentHighlightKind::Text;
+      Result.push_back(std::move(DH));
+    }
+  };
+  // Every agreeing group whose root is highlighted comes along, so that a
+  // linked use and a C++ use highlight the same set.
+  llvm::SmallVector<Range, 4> Roots;
+  for (const MacroRecordTable::Link &L : MacroRecords.links()) {
+    SourceLocation DefLoc = extentBegin(L.Def, SM);
+    if (MacroRecords.link(DefLoc, SM))
+      continue;
+    Range R = extentRange(L.Def, SM);
+    if (llvm::is_contained(Roots, R) ||
+        llvm::none_of(Result, [&](const DocumentHighlight &Existing) {
+          return Existing.range == R;
+        }))
+      continue;
+    Roots.push_back(R);
+    AddMembers(MacroRecords.linkGroup(DefLoc, SM));
+  }
+  AddMembers(Group);
   return Result;
 }
 

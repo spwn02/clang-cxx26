@@ -67,9 +67,9 @@ struct MacroRoleRecord {
 
 /// A record remark of an expression-macro expansion (-Rmacro-record).
 struct MacroRecordRemark {
-  enum class Kind { Invocation, Reference, Hover }; // slice 3 adds Link
+  enum class Kind { Invocation, Reference, Hover, Link };
   Kind K;
-  CharSourceRange Extent;            // the remark's first range
+  CharSourceRange Extent;            // the remark's first range (Link: the use)
   uint64_t Expansion;
   uint64_t Sequence;                 // arrival order
   unsigned Status = 0;               // Invocation: a MacroInvocationStatus
@@ -77,6 +77,7 @@ struct MacroRecordRemark {
   const NamedDecl *Entity = nullptr; // Reference
   bool RenameThrough = false;        // Reference
   std::string Text;                  // Hover
+  CharSourceRange DefExtent;         // Link: the second range (the definition)
 };
 
 /// Contains basic information about a diagnostic.

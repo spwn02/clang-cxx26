@@ -143,9 +143,12 @@ TEST(MacroRecords, PreambleRecordsLost) {
 int m = $m[[ok!(w)]];
 int r = $ri[[ref!($r[[target]])]];
 int n = $ni[[hint!($n[[q]])]];
+int ml = $mli[[lnk!($mlc[[c]] $mld[[d]])]];
 int w = undeclared_name; // error-ok
-// This comment makes the main file longer than the offset of the header's
-// hover, so that a header hover keyed by its own offsets would land here.
+// This comment makes the main file longer than the offsets of the header's
+// hover and link, so that a header record keyed by its own offsets would
+// land here. It is long enough for that, and then some more, and then some
+// more again.
 )cpp");
   // The header's hover comes first, so that its offsets are inside the main
   // file.
@@ -155,6 +158,8 @@ namespace mx = std::meta::__x;
 using std::meta::token_sequence;
 __macro hint(token_sequence ts) { (void)mx::__hover(ts[0], "from the header"); return @@{ 1 }; }
 int hh = hint!($hh[[z]]);
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+int hl = lnk!($ha[[a]] $hb[[b]]);
 namespace lib { int target = 1; }
 __macro ok(token_sequence ts) { return @@{ 1 }; }
 __macro ref(token_sequence ts) { (void)mx::__refers_to(ts[0], @@lib::target); return @@{ 0 }; }
@@ -178,10 +183,11 @@ int hr = ref!(target);
     };
     llvm::ArrayRef<MacroRecordTable::Invocation> Invocations =
         AST.getMacroRecordTable().invocations();
-    ASSERT_EQ(Invocations.size(), 3u);
+    ASSERT_EQ(Invocations.size(), 4u);
     EXPECT_EQ(offsets(Invocations[0].Range), Shifted("m"));
     EXPECT_EQ(offsets(Invocations[1].Range), Shifted("ri"));
     EXPECT_EQ(offsets(Invocations[2].Range), Shifted("ni"));
+    EXPECT_EQ(offsets(Invocations[3].Range), Shifted("mli"));
     // The header's reference to lib::target is lost as well.
     auto Refs = AST.getMacroRecordTable().refsTo(&findDecl(AST, "lib::target"));
     ASSERT_EQ(Refs.size(), 1u);
@@ -197,12 +203,218 @@ int hr = ref!(target);
     };
     EXPECT_THAT(TextsAt(Shifted("n").first), ElementsAre("from the header"));
     EXPECT_THAT(TextsAt(HeaderBegin), IsEmpty());
+    // And the header's link: the main file has only its own invocation's.
+    llvm::ArrayRef<MacroRecordTable::Link> Links =
+        AST.getMacroRecordTable().links();
+    ASSERT_EQ(Links.size(), 1u);
+    EXPECT_EQ(offsets(Links[0].Use), Shifted("mld"));
+    EXPECT_EQ(offsets(Links[0].Def), Shifted("mlc"));
+    auto [HeaderLinkBegin, HeaderLinkEnd] = offsets(Header, "hb");
+    ASSERT_LT(HeaderLinkEnd, SM.getBufferData(SM.getMainFileID()).size());
+    EXPECT_FALSE(AST.getMacroRecordTable().link(
+        SM.getComposedLoc(SM.getMainFileID(), HeaderLinkBegin), SM));
     EXPECT_THAT(AST.getDiagnostics(),
                 Not(Contains(Field(&Diag::Message, StartsWith("macro ")))));
     EXPECT_THAT(AST.getDiagnostics(),
                 ElementsAre(Field(
                     &Diag::Message,
                     "use of undeclared identifier 'undeclared_name'")));
+  }
+}
+
+// The offsets of each extent, for comparing a link group.
+std::vector<std::pair<unsigned, unsigned>>
+offsets(llvm::ArrayRef<MacroRecordTable::Extent> Extents) {
+  std::vector<std::pair<unsigned, unsigned>> Result;
+  for (const MacroRecordTable::Extent &E : Extents)
+    Result.push_back(offsets(E));
+  return Result;
+}
+
+std::optional<std::pair<unsigned, unsigned>>
+offsets(const std::optional<MacroRecordTable::Extent> &E) {
+  if (!E)
+    return std::nullopt;
+  return offsets(*E);
+}
+
+// The header of the link tests' code.
+constexpr llvm::StringLiteral LinkPrelude = R"cpp(
+#include <__meta/token_locations.h>
+namespace mx = std::meta::__x;
+using std::meta::token_sequence;
+)cpp";
+
+TEST(MacroRecords, LinkTable) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test((LinkPrelude + R"cpp(
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+int $a[[a]] = lnk!($def[[d]] $use[[u]]);
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const syntax::TokenBuffer &TB = AST.getTokens();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  auto At = [&](unsigned Offset) {
+    return SM.getComposedLoc(SM.getMainFileID(), Offset);
+  };
+  unsigned DefBegin = offsets(Test, "def").first;
+  auto [UseBegin, UseEnd] = offsets(Test, "use");
+  ASSERT_EQ(Table.links().size(), 1u);
+  EXPECT_EQ(offsets(Table.links()[0].Use), offsets(Test, "use"));
+  EXPECT_EQ(offsets(Table.links()[0].Def), offsets(Test, "def"));
+  // The members are half-open, as reference records are.
+  EXPECT_EQ(offsets(Table.link(At(UseBegin), SM)), offsets(Test, "def"));
+  EXPECT_EQ(offsets(Table.link(At(UseEnd), SM)), std::nullopt);
+  // The cursor variant takes the token on the cursor's left too.
+  EXPECT_EQ(offsets(Table.link(At(UseEnd), TB)), offsets(Test, "def"));
+  EXPECT_EQ(offsets(Table.link(At(DefBegin), SM)), std::nullopt);
+  EXPECT_TRUE(Table.isLinkDefinition(At(DefBegin), SM));
+  EXPECT_FALSE(Table.isLinkDefinition(At(UseBegin), SM));
+  for (unsigned Offset : {DefBegin, UseBegin})
+    EXPECT_THAT(offsets(Table.linkGroup(At(Offset), SM)),
+                ElementsAre(offsets(Test, "def"), offsets(Test, "use")))
+        << Offset;
+  EXPECT_THAT(Table.linkGroup(At(offsets(Test, "a").first), SM), IsEmpty());
+  EXPECT_FALSE(Table.linksDisagree(At(UseBegin), SM));
+}
+
+TEST(MacroRecords, LinkChainIsOneGroup) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test((LinkPrelude + R"cpp(
+__macro chain(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); (void)mx::__link(ts[2], ts[1]); return @@{ 0 }; }
+int v = chain!($a[[a]] $b[[b]] $c[[c]]);
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  auto At = [&](llvm::StringRef Name) {
+    return SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+  };
+  EXPECT_THAT(offsets(Table.linkGroup(At("c"), SM)),
+              ElementsAre(offsets(Test, "a"), offsets(Test, "b"),
+                          offsets(Test, "c")));
+  EXPECT_EQ(offsets(Table.link(At("c"), SM)), offsets(Test, "b"));
+  EXPECT_EQ(offsets(Table.link(At("b"), SM)), offsets(Test, "a"));
+  EXPECT_EQ(offsets(Table.link(At("a"), SM)), std::nullopt);
+  EXPECT_TRUE(Table.isLinkDefinition(At("a"), SM));
+  EXPECT_TRUE(Table.isLinkDefinition(At("b"), SM));
+  EXPECT_FALSE(Table.isLinkDefinition(At("c"), SM));
+}
+
+// Two expansions of one invocation link its use: the first to ts[0], the
+// second, which reports an error, to ts[1].
+constexpr llvm::StringLiteral DisagreeingLinkCode = R"cpp(
+__macro dep_link(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  const bool two = std::meta::is_constant_expression(n) && std::meta::extract<int>(std::meta::constant_of(n)) == 2;
+  (void)mx::__link(ts[2], two ? ts[1] : ts[0]);
+  if (two)
+    (void)mx::__error(ts[0], "two refused");
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return $inv[[dep_link!(N, $d1[[a]] $d2[[b]] $u[[a]])]]; }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>(); // error-ok
+)cpp";
+
+TEST(MacroRecords, LinksDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  Annotations Test((LinkPrelude + DisagreeingLinkCode).str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  // The two delivered expansions (statuses 0 and 1) after the deferred one.
+  const MacroRecordTable::Invocation *Dep =
+      Table.invocationAt(offsets(Test, "inv").first);
+  ASSERT_NE(Dep, nullptr);
+  EXPECT_THAT(Dep->Statuses, ElementsAre(3u, 0u, 1u));
+  // At the use (column 60) and at both definitions (56, 58).
+  for (llvm::StringRef Name : {"u", "d1", "d2"}) {
+    SCOPED_TRACE(Name);
+    SourceLocation Loc =
+        SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+    EXPECT_TRUE(Table.linksDisagree(Loc, SM));
+    EXPECT_EQ(offsets(Table.link(Loc, SM)), std::nullopt);
+    EXPECT_THAT(Table.linkGroup(Loc, SM), IsEmpty());
+    EXPECT_FALSE(Table.isLinkDefinition(Loc, SM));
+  }
+  EXPECT_THAT(Table.links(), IsEmpty());
+}
+
+TEST(MacroRecords, LinkAbsentInOneExpansionDisagrees) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The second expansion reports an error and links nothing: the use is
+  // linked in one delivered expansion and absent from the other.
+  Annotations Test((LinkPrelude + R"cpp(
+__macro dep_link(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  const bool two = std::meta::is_constant_expression(n) && std::meta::extract<int>(std::meta::constant_of(n)) == 2;
+  if (two)
+    (void)mx::__error(ts[0], "two refused");
+  else
+    (void)mx::__link(ts[2], ts[0]);
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return $inv[[dep_link!(N, $d1[[a]] b $u[[a]])]]; }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>(); // error-ok
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  const MacroRecordTable::Invocation *Dep =
+      Table.invocationAt(offsets(Test, "inv").first);
+  ASSERT_NE(Dep, nullptr);
+  EXPECT_THAT(Dep->Statuses, ElementsAre(3u, 0u, 1u));
+  SourceLocation Use =
+      SM.getComposedLoc(SM.getMainFileID(), offsets(Test, "u").first);
+  EXPECT_TRUE(Table.linksDisagree(Use, SM));
+  EXPECT_EQ(offsets(Table.link(Use, SM)), std::nullopt);
+  EXPECT_THAT(Table.links(), IsEmpty());
+}
+
+TEST(MacroRecords, LinkOutsideInvocationDropped) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The compiler records a definition from a quote in the macro's own body,
+  // and the ends of an invocation written in a #define body (which has no
+  // invocation record). A link counts only inside its own invocation.
+  Annotations Test((LinkPrelude + R"cpp(
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+#define PAIR(a, b) lnk!(a b)
+__macro body_link(token_sequence ts) { constexpr auto q = @@{ zz }; return mx::__link(ts[0], q[0]) ? @@{ 1 } : @@{ 0 }; }
+static_assert(body_link!($a[[a]]) == 1);
+int p = PAIR($d[[d]], $u[[u]]);
+int k = lnk!($kd[[d]] $ku[[u]]);
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  ASSERT_EQ(Table.links().size(), 1u);
+  EXPECT_EQ(offsets(Table.links()[0].Use), offsets(Test, "ku"));
+  EXPECT_EQ(offsets(Table.links()[0].Def), offsets(Test, "kd"));
+  for (llvm::StringRef Name : {"a", "d", "u"}) {
+    SCOPED_TRACE(Name);
+    SourceLocation Loc =
+        SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+    EXPECT_FALSE(Table.linksDisagree(Loc, SM));
+    EXPECT_EQ(offsets(Table.link(Loc, SM)), std::nullopt);
+    EXPECT_THAT(Table.linkGroup(Loc, SM), IsEmpty());
   }
 }
 

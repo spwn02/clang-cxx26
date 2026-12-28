@@ -13,11 +13,13 @@
 #include "SourceCode.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include <optional>
 
 namespace clang {
+class NamedDecl;
 namespace clangd {
 class ParsedAST;
 class SymbolIndex;
@@ -130,6 +132,18 @@ struct SymbolRange {
 /// If AllowCrossFile is false, returns an error if rename a symbol that's used
 /// in another file (per the index).
 llvm::Expected<RenameResult> rename(const RenameInputs &RInputs);
+
+/// The C++ declaration a link definition token (K4, at Def) names, in this
+/// order:
+/// - the entity of an agreeing single-token reference record (K3) at Def with
+///   rename_through, spelled as the entity's name;
+/// - nullptr when any other reference record is at Def (one without
+///   rename_through, one that fails the spelling or single-token check, or
+///   disagreeing records): K3 beats an anchor;
+/// - else a declaration that SelectionTree and targetDecl find at Def (as a
+///   rename started there finds it) whose name's spelling begins at Def;
+/// - else nullptr.
+const NamedDecl *linkedDeclaration(ParsedAST &AST, SourceLocation Def);
 
 /// Generates rename edits that replaces all given occurrences with the
 /// NewName.

@@ -685,7 +685,8 @@ static void fillNonLocationData(DiagnosticsEngine::Level DiagLevel,
 /// The record remark Info carries, when its arguments and its first range
 /// have the transport's kinds: invocation (status, expansion, truncated:
 /// three ak_uint), reference (entity, rename, expansion: ak_nameddecl,
-/// ak_uint, ak_uint), hover (text, expansion: ak_std_string, ak_uint). A
+/// ak_uint, ak_uint), hover (text, expansion: ak_std_string, ak_uint), link
+/// (expansion: one ak_uint; two ranges, the use and then the definition). A
 /// status that is no MacroInvocationStatus, or a truncated or rename flag
 /// above 1, is no record: a missing record leaves the invocation or the token
 /// unproven.
@@ -734,10 +735,16 @@ macroRecordRemark(MacroRecordKind Kind, const clang::Diagnostic &Info) {
     Record.Text = Info.getArgStdStr(0);
     Record.Expansion = Info.getArgUInt(1);
     return Record;
+  case MacroRecordKind::Link:
+    if (!HasArgs({DiagnosticsEngine::ak_uint}) || Info.getNumRanges() != 2)
+      return std::nullopt;
+    Record.K = MacroRecordRemark::Kind::Link;
+    Record.DefExtent = Info.getRange(1);
+    Record.Expansion = Info.getArgUInt(0);
+    return Record;
   case MacroRecordKind::None:
   case MacroRecordKind::Role:
   case MacroRecordKind::Completion:
-  case MacroRecordKind::Link:
     break;
   }
   return std::nullopt;
@@ -790,14 +797,13 @@ void StoreDiags::HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
   case MacroRecordKind::Invocation:
   case MacroRecordKind::Reference:
   case MacroRecordKind::Hover:
+  case MacroRecordKind::Link:
     if (MacroRecordCollector)
       if (std::optional<MacroRecordRemark> Record =
               macroRecordRemark(RecordKind, Info)) {
         Record->Sequence = MacroRecordCollector->size();
         MacroRecordCollector->push_back(std::move(*Record));
       }
-    return;
-  case MacroRecordKind::Link:
     return;
   }
   // A located note of an expression macro is a note of the last located

@@ -32,6 +32,16 @@ namespace clangd {
 /// re-evaluated, and those of a header parsed with the main file, or of an
 /// implicit module build, are dropped.
 ///
+/// A link record (K4) is kept only when both of its ends lie in the extent
+/// of the invocation record of its expansion (a definition from a quote in
+/// the macro's own body, or an invocation written in a #define body, gives
+/// none). Its use agrees when every delivered expansion (status 0 or 1) of
+/// that invocation links it to one and the same definition: two definitions
+/// in one expansion, different ones in two, or a link that one delivered
+/// expansion records and another does not, disagree. The groups are the
+/// connected components of the use-definition graph of the kept links; one
+/// disagreeing use makes its whole group disagree.
+///
 /// An invocation's statuses are those of remark_macro_invocation: 0 expanded,
 /// 1 located error and the body returned (its records are delivered), 2 any
 /// other failure (no records), 3 deferred to instantiation. An invocation
@@ -47,7 +57,8 @@ public:
     Extent Range;
     /// One MacroInvocationStatus per expansion, by expansion id.
     llvm::SmallVector<unsigned, 2> Statuses;
-    /// The expansion ids, parallel to Statuses (slice 3 groups K4 by them).
+    /// The expansion ids, parallel to Statuses (links find their invocation
+    /// by them).
     std::vector<unsigned> Expansions;
     bool Truncated = false; // any expansion truncated
   };
@@ -105,6 +116,38 @@ public:
   llvm::ArrayRef<Invocation> invocations() const { return Invocations; }
   /// The invocation whose extent begins at HeadOffset (its macro name).
   const Invocation *invocationAt(unsigned HeadOffset) const;
+
+  /// A link record (K4): the token Use is a use of the DSL-local name that
+  /// the token Def defines.
+  struct Link {
+    Extent Use;
+    Extent Def;
+  };
+  /// Every agreeing link (deduplicated across expansions), by Use.Begin.
+  llvm::ArrayRef<Link> links() const { return Links; }
+  /// The definition of the agreeing link whose use covers Loc (half-open
+  /// [B, E), as referenceAt). std::nullopt at a token that is only a
+  /// definition, at an unlinked token, and in a disagreeing group.
+  std::optional<Extent> link(SourceLocation Loc, const SourceManager &SM) const;
+  /// Every member (definitions and uses) of the agreeing group covering Loc,
+  /// in file order; empty when none, or when the group disagrees.
+  llvm::SmallVector<Extent, 4> linkGroup(SourceLocation Loc,
+                                         const SourceManager &SM) const;
+  /// True when Loc covers a member of a group that has a disagreeing use.
+  bool linksDisagree(SourceLocation Loc, const SourceManager &SM) const;
+  /// True when Loc covers the definition of an agreeing link.
+  bool isLinkDefinition(SourceLocation Loc, const SourceManager &SM) const;
+  /// The cursor variants of the four members above. They try the spelled
+  /// token on the cursor's right, then the one on its left, as
+  /// referenceTouching does; the first token a member (agreeing or not)
+  /// covers decides. With no token touching the cursor, Loc itself.
+  std::optional<Extent> link(SourceLocation Loc,
+                             const syntax::TokenBuffer &TB) const;
+  llvm::SmallVector<Extent, 4> linkGroup(SourceLocation Loc,
+                                         const syntax::TokenBuffer &TB) const;
+  bool linksDisagree(SourceLocation Loc, const syntax::TokenBuffer &TB) const;
+  bool isLinkDefinition(SourceLocation Loc,
+                        const syntax::TokenBuffer &TB) const;
   struct Unproven {
     unsigned Offset;
     std::string Reason;
@@ -144,9 +187,43 @@ private:
     std::pair<uint64_t, uint64_t> Arrival; // expansion id, sequence
   };
 
+  /// A token of the link records: a use, a definition, or both (a chain).
+  /// Def is the definition a use agrees on, in an agreeing group only.
+  struct LinkMember {
+    Extent Range;
+    unsigned Group;
+    std::optional<Extent> Def;
+    bool IsDefinition = false;
+  };
+  /// A connected component of the use-definition graph of the kept links.
+  /// It disagrees as a whole when one of its uses does.
+  struct LinkGroup {
+    llvm::SmallVector<Extent, 4> Members; // in file order
+    bool Disagree = false;
+  };
+  /// A link record with both ends in the main file.
+  struct LinkRecord {
+    Extent Use;
+    Extent Def;
+    unsigned Expansion;
+  };
+  /// Builds Links, LinkMembers and LinkGroups from the link records, once
+  /// Invocations is built.
+  void buildLinks(llvm::ArrayRef<LinkRecord> Records);
+  /// The member at Loc (the innermost one), or null.
+  const LinkMember *linkMemberAt(SourceLocation Loc,
+                                 const SourceManager &SM) const;
+  /// The location the cursor variants ask about (see link(Loc, TB)); an
+  /// invalid location when tokens touch the cursor and no member covers any.
+  SourceLocation linkTouching(SourceLocation Loc,
+                              const syntax::TokenBuffer &TB) const;
+
   std::vector<Invocation> Invocations;    // by extent
   std::vector<ReferenceGroup> References; // by extent
   std::vector<HoverGroup> Hovers;         // by extent
+  std::vector<Link> Links;                // agreeing, by Use.Begin
+  std::vector<LinkMember> LinkMembers;    // by extent
+  std::vector<LinkGroup> LinkGroups;
 };
 
 /// The range of a main-file extent.
