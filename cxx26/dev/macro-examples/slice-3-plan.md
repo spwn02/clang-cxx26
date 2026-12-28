@@ -107,7 +107,7 @@ Planning on 2026-12-14 settled these. An executor reading the spec follows the p
 - **`format!` named argument to its use (design section 2, "K4") also waits for slice 4.** It needs K5, and the meta-plan's slice-4 sketch does not list it. Task 5 adds it to #561.
 - **K4 does not change hover, find-references, semantic highlighting or `getDeclAtPositionWithRelations`.** The design's precedence paragraph names K4 only for go-to-definition, document highlight and rename. Cost: find-references at an alias lists the table's references (through its K3 record), not the alias group.
 - **`sql!` alias tokens also get K3, to the table, without `rename_through`.** Not in the design.
-  - Today, hover and definition at an alias token answer with a column member: a `sql!` anchor's `DeclRefExpr` claims the raw-argument tokens before it in SelectionTree (probe 2026-12-14: hover at `u` in `u.name` shows `field name`).
+  - Before this slice, hover and definition at an alias token answer nothing (replay 2026-12-28 at 441c97364b8c, before Task 4: definition at `u` in `u.name` gives 0 results, hover gives none). The alias has a role record but no reference or hover record.
   - With the K3 record, hover at an alias shows `struct users`, definition at `AS u` goes to the table, and the alias tokens are a real K4+K3 case in an example.
   - Keywords (`SELECT`, `AS`, ...) keep the wrong answer. That gap belongs to the gaps plan (#594, Task 11b); this slice neither fixes nor documents it.
   - Two consequences, both accepted:
