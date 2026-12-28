@@ -14338,6 +14338,11 @@ def err_match_not_exhaustive : Error<
   "match expression is not exhaustive%select{|; example of a missing case: %1}0">;
 def err_match_handler_type_mismatch : Error<
   "match handler yields type %0, conflicting with previously deduced type %1">;
+def err_match_array_or_function_result_type
+    : Error<"match expression cannot have %select{array|function}0 result type "
+            "%1">;
+def err_match_incomplete_result_type
+    : Error<"incomplete result type %0 of match expression">;
 def err_dependent_match_result_type_missing_body : Error<
   "expected '{' after match result type">;
 def err_declaration_pattern_not_applicable : Error<

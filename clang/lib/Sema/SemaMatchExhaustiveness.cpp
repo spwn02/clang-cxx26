@@ -1217,6 +1217,7 @@ struct Sema::MatchUsefulnessContext::Impl {
   SmallVector<Candidate, 16> Candidates;
   bool HasUnresolvedPattern = false;
   bool HasOpaquePattern = false;
+  bool ToldWhereWritten = false;
 
   explicit Impl(QualType SubjectType) { InitialTypes.push_back(SubjectType); }
 
@@ -1257,6 +1258,10 @@ Sema::MatchUsefulnessContext::MatchUsefulnessContext(QualType SubjectType)
     : State(std::make_unique<Impl>(SubjectType)) {}
 
 Sema::MatchUsefulnessContext::~MatchUsefulnessContext() = default;
+
+void Sema::MatchUsefulnessContext::setToldWhereWritten() {
+  State->ToldWhereWritten = true;
+}
 
 /// Whether the pattern has an or-pattern whose alternative is not chosen yet: a
 /// transformation that keeps its match for a later one (the body of a generic
@@ -1395,6 +1400,10 @@ Sema::FinalizeMatchUsefulness(MatchUsefulnessContext &UsefulnessContext,
   MatchUsefulnessContext::Impl &State = *UsefulnessContext.State;
   if (!Subject || Subject->isTypeDependent() || State.HasUnresolvedPattern)
     return std::nullopt;
+
+  std::optional<SFINAETrap> ToldWhereWritten;
+  if (State.ToldWhereWritten)
+    ToldWhereWritten.emplace(*this);
 
   QualType SubjectType = Subject->getType();
   SmallVector<PatternRow, 8> DefiniteMatrix;

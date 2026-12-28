@@ -12350,6 +12350,10 @@ public:
 
     MatchUsefulnessContext(const MatchUsefulnessContext &) = delete;
     MatchUsefulnessContext &operator=(const MatchUsefulnessContext &) = delete;
+
+    /// The coverage was checked where the match was written: what that told is
+    /// not told again by FinalizeMatchUsefulness.
+    void setToldWhereWritten();
   };
 
   /// Record a specialized candidate and classify it against the coverage of

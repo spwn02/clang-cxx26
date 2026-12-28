@@ -1606,7 +1606,11 @@ StmtResult Sema::ActOnMatchExprHandler(TypeLoc OrigResultType, QualType &RetTy,
       HandlerAuto &&
       (!HandlerAuto->isDeduced() || HandlerAuto->getDeducedType().isNull() ||
        HandlerAuto->getDeducedType()->isDependentType());
-  if (E->isTypeDependent() || HasDependentAuto || RetTy->isDependentType()) {
+  // A handler that names a pack is a part of the pattern of the pack expansion
+  // that the match is in: it is finished for each element, whether its type is
+  // known before (`S{t}`) or not.
+  if (E->isTypeDependent() || HasDependentAuto || RetTy->isDependentType() ||
+      E->containsUnexpandedParameterPack()) {
     if (OrigResultType.getType()->getContainedAutoType())
       RetTy = Context.DependentTy;
     return E;
@@ -1805,6 +1809,23 @@ ExprResult Sema::ActOnMatchSelectExpr(
       AT && !AT->isDeduced())
     RetTy = Context.VoidTy;
 
+  // The result is an object that the match creates, like the return value of a
+  // function: its type is complete and not abstract, and is not an array or a
+  // function type. (A reference and void create no object.)
+  if (!RetTy->isVoidType() && !RetTy->isDependentType() &&
+      !RetTy->isReferenceType()) {
+    if (RetTy->isArrayType() || RetTy->isFunctionType()) {
+      Diag(MatchLoc, diag::err_match_array_or_function_result_type)
+          << RetTy->isFunctionType() << RetTy;
+      return ExprError();
+    }
+    if (RequireCompleteType(MatchLoc, RetTy,
+                            diag::err_match_incomplete_result_type) ||
+        RequireNonAbstractType(MatchLoc, RetTy, diag::err_abstract_type_in_decl,
+                               AbstractReturnType))
+      return ExprError();
+  }
+
   bool IsFullyCovered = false;
   std::optional<MatchExhaustivenessResult> Exhaustiveness =
       UsefulnessContext
@@ -1812,11 +1833,15 @@ ExprResult Sema::ActOnMatchSelectExpr(
           : CheckMatchExhaustiveness(Subject, SourceCases, CaseInstantiations);
   if (Exhaustiveness)
     IsFullyCovered = Exhaustiveness->IsFullyCovered;
-  return MatchSelectExpr::Create(
-      Context, InitStmt, HoldingVar, Subject, MatchLoc, IsConstexpr, IsStatement,
-      isMatchSubjectProductType(Subject->getType()),
+  // An object that the match creates is a temporary that nobody else owns, like
+  // the result of a call and of a do-expression: it is destroyed at the end of
+  // the full-expression, by the CXXBindTemporaryExpr, and not in the handler
+  // that makes it.
+  return MaybeBindToTemporary(MatchSelectExpr::Create(
+      Context, InitStmt, HoldingVar, Subject, MatchLoc, IsConstexpr,
+      IsStatement, isMatchSubjectProductType(Subject->getType()),
       IsFullyCovered, OrigResultType, RetTy, Preamble, SourceCases,
-      CaseInstantiations, Braces);
+      CaseInstantiations, Braces));
 }
 
 ArrayRef<const Attr *> Sema::ActOnMatchCaseAttributes(

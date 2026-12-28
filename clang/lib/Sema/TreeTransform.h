@@ -10999,11 +10999,10 @@ TreeTransform<Derived>::TransformCXXInitListExpansionStmt(
   DeclStmt *ExpansionVarStmt = cast<DeclStmt>(SR.get());
 
   // Transform the expression referencing the template parameter.
-  SR = getDerived().TransformStmt(S->getTParamRef(),
-                                  StmtDiscardKind::NotDiscarded);
-  if (SR.isInvalid())
+  ExprResult ER = getDerived().TransformExpr(S->getTParamRef());
+  if (ER.isInvalid())
     return StmtError();
-  Expr *TParamRef = cast<Expr>(SR.get());
+  Expr *TParamRef = ER.get();
 
   // Build a new expansion statement.
   SR = SemaRef.BuildCXXInitListExpansionStmt(S->getTemplateKWLoc(),
@@ -20726,6 +20725,18 @@ auto TreeTransform<Derived>::TransformCaseConditionChain(
         return {nullptr, nullptr, nullptr, false};
     }
 
+    // The conditions in front of the handler are not finished yet, and the
+    // handler is not a part of their full-expression: what they have to clean
+    // up is not for the first full-expression in the handler.
+    llvm::SaveAndRestore<CleanupInfo> HandlerCleanup(SemaRef.Cleanup,
+                                                     CleanupInfo());
+    unsigned ConditionCleanupObjects =
+        std::exchange(SemaRef.currentEvaluationContext().NumCleanupObjects,
+                      SemaRef.ExprCleanupObjects.size());
+    llvm::scope_exit RestoreCleanupObjects([&] {
+      SemaRef.currentEvaluationContext().NumCleanupObjects =
+          ConditionCleanupObjects;
+    });
     StmtResult TransformedHandler = getDerived().TransformCaseHandler(
         Handler, StmtDiscardKind::Discarded, /*SourceKept=*/false);
     if (TransformedHandler.isInvalid())
@@ -21765,8 +21776,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // Only a match that was made as written has that check (its arms are the
   // cases, one for one): a match that a transformation made from alternatives
   // or packs was not checked with them chosen.
-  bool CoverageToldWhereWritten =
-      !E->getCaseInstantiations().empty() &&
+  if (!E->getCaseInstantiations().empty() &&
       E->getNumCaseInstantiations() == E->getNumCases() &&
       !E->getSubject()->isInstantiationDependent() &&
       llvm::all_of(llvm::enumerate(E->getCaseInstantiations()),
@@ -21778,10 +21788,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                             !patternDeclaresPack(Instance.Pattern) &&
                             !patternHasUnchosenOrAlternative(
                                 Instance.Pattern, Instance.PatternInstantiation);
-                   });
-  std::optional<Sema::SFINAETrap> ToldWhereWritten;
-  if (CoverageToldWhereWritten)
-    ToldWhereWritten.emplace(getSema());
+                   }))
+    UsefulnessContext.setToldWhereWritten();
   return getSema().ActOnMatchSelectExpr(
       Init.get(), HoldingVar, LHS.get(), E->getMatchLoc(), E->isConstexpr(),
       E->isStatement(), OrigResultType, RetTy, Preamble, SourceCases,

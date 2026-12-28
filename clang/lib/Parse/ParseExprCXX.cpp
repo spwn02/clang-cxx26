@@ -4582,6 +4582,14 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   // The variables of the match belong to it, not to the namespace or the class
   // it is written in.
   Sema::MatchBodyContextRAII MatchBody(Actions, MatchLoc);
+  // The subject, the patterns and the handlers hold full-expressions of their
+  // own. What the expression that the match is an operand of has to clean up
+  // (the temporaries in front of the match), and the odr-uses in it, are not
+  // finished by them (see TreeTransform::TransformMatchSelectExpr).
+  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
+  if (!Actions.currentEvaluationContext().isUnevaluated())
+    MatchEvaluation.emplace(Actions, Actions.currentEvaluationContext().Context,
+                            Sema::ReuseLambdaContextDecl);
   bool IsConstexpr = TryConsumeToken(tok::kw_constexpr);
 
   // The statements in the init-statement and in the subjects are transformed by
@@ -4787,7 +4795,8 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   // subject as it was written.
   if (HasDeferredCases && WrittenSubject && Result.isUsable() &&
       (isParsingCaseExpansionHandler() || CaseHeaderDepth))
-    if (auto *Select = dyn_cast<MatchSelectExpr>(Result.get());
+    if (auto *Select =
+            dyn_cast<MatchSelectExpr>(Result.get()->IgnoreImplicit());
         Select && Select->getHoldingVar() &&
         Select->getHoldingVar()->getInit() != WrittenSubject)
       ExpandedMatchSubjects[Select] = WrittenSubject;
