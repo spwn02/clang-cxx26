@@ -1068,9 +1068,15 @@ bool Sema::CheckParameterPacksForExpansion(
         IsVarDeclPack = true;
       else if (isa<BindingDecl>(ND)) {
         // Find the instantiated BindingDecl and check it for a resolved pack.
-        llvm::PointerUnion<Decl *, DeclArgumentPack *> *Instantiation =
-            CurrentInstantiationScope->findInstantiationOf(ND);
-        Decl *B = cast<Decl *>(*Instantiation);
+        // A binding that is not mapped is one that was instantiated already: a
+        // generic lambda that is rebuilt in the function that declares the
+        // binding names the binding of that function, and the fold expression
+        // of the lambda that names the binding and a pack of the lambda is
+        // instantiated when the lambda is called.
+        Decl *B = ND;
+        if (llvm::PointerUnion<Decl *, DeclArgumentPack *> *Instantiation =
+                CurrentInstantiationScope->getInstantiationOfIfExists(ND))
+          B = cast<Decl *>(*Instantiation);
         Expr *BindingExpr = cast<BindingDecl>(B)->getBinding();
         BindingPack = cast_if_present<FunctionParmPackExpr>(BindingExpr);
         if (!BindingPack) {

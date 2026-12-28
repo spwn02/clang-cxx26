@@ -3673,6 +3673,18 @@ TemplateInstantiator::TransformFunctionParmPackRefExpr(Expr *E,
                                E->getExprLoc());
 }
 
+/// Whether \p Current is in a generic lambda that is in \p Outer, the function
+/// that declares a name that the lambda uses.
+static bool isInGenericLambdaWithin(const DeclContext *Current,
+                                    const DeclContext *Outer) {
+  for (; Current && !Current->isFileContext() && !Current->Equals(Outer);
+       Current = Current->getParent())
+    if (isLambdaCallOperator(Current) &&
+        cast<CXXRecordDecl>(Current->getParent())->isGenericLambda())
+      return true;
+  return false;
+}
+
 ExprResult
 TemplateInstantiator::TransformDeclRefExpr(DeclRefExpr *E) {
   NamedDecl *D = E->getDecl();
@@ -3691,6 +3703,34 @@ TemplateInstantiator::TransformDeclRefExpr(DeclRefExpr *E) {
   if (VarDecl *PD = dyn_cast<VarDecl>(D))
     if (PD->isParameterPack() && !isPackOfTemplateBeingDefined(PD))
       return TransformFunctionParmPackRefExpr(E, PD);
+
+  // A reference to a structured binding pack that cannot be expanded yet is
+  // one to the elements of the pack, as it is for a function parameter pack,
+  // in a generic lambda that names the pack and has a pack of its own: the fold
+  // expression that has both is expanded when the lambda is called. The lambda
+  // captures the elements, and the call operator that is specialized names
+  // them.
+  if (auto *BD = dyn_cast<BindingDecl>(D); BD && BD->isParameterPack() &&
+                                           !getSema().ArgPackSubstIndex &&
+                                           getSema().CurrentInstantiationScope)
+    if (auto *Found =
+            getSema().CurrentInstantiationScope->getInstantiationOfIfExists(BD))
+      if (auto *Instantiated =
+              dyn_cast_or_null<BindingDecl>(Found->dyn_cast<Decl *>());
+          Instantiated &&
+          isa_and_nonnull<FunctionParmPackExpr>(Instantiated->getBinding()) &&
+          isInGenericLambdaWithin(getSema().CurContext,
+                                  Instantiated->getDeclContext())) {
+        QualType T = TransformType(E->getType());
+        if (T.isNull())
+          return ExprError();
+        SmallVector<ValueDecl *, 8> Elements;
+        llvm::append_range(Elements, Instantiated->getBindingPackDecls());
+        auto *PackExpr = FunctionParmPackExpr::Create(
+            getSema().Context, T, BD, E->getExprLoc(), Elements);
+        getSema().MarkFunctionParmPackReferenced(PackExpr);
+        return PackExpr;
+      }
 
   return inherited::TransformDeclRefExpr(E);
 }
