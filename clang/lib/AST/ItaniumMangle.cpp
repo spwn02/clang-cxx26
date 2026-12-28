@@ -5545,12 +5545,11 @@ void CXXNameMangler::mangleExpression(const Expr *E, unsigned Arity,
       // declared in is not the function that has the postcondition until the
       // function is made): a lambda in the postcondition names it in the return
       // type of its call operator ('-> decltype(x + r)'), which is part of the
-      // name of the call operator. It is named by the identifier that it is
-      // declared with, in a vendor extended expression (the predicates that
-      // are the same name it the same).
+      // name of the call operator. It is a vendor extended expression without
+      // the identifier that the result is declared with: declarations of one
+      // function may give it different ones ([dcl.contract.func]).
       NotPrimaryExpr();
-      std::string Name = ("__result_" + D->getName()).str();
-      Out << 'u' << Name.size() << Name << 'E';
+      Out << "u8__resultE";
       break;
     }
     }

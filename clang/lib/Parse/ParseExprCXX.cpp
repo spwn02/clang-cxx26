@@ -1458,6 +1458,11 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   ParseScope LambdaScope(this, Scope::LambdaScope | Scope::DeclScope |
                                    Scope::FunctionDeclarationScope |
                                    Scope::FunctionPrototypeScope);
+  // The parameters of a lambda that is in the declarator of a function (in a
+  // default argument, a noexcept-specifier, a contract) have the depth that the
+  // parameters of any lambda have. They must have it from the start: the types
+  // that name them (`-> decltype(x + 1)`) are identified by it.
+  getCurScope()->resetFunctionPrototypeDepth();
 
   Actions.PushLambdaScope();
   Actions.ActOnLambdaExpressionAfterIntroducer(Intro, getCurScope());

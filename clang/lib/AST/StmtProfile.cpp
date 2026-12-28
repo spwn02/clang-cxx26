@@ -480,10 +480,20 @@ namespace {
         }
 
         if (const auto *RND = dyn_cast<ResultNameDecl>(D)) {
-          // Pointer equality cannot be used on result names either, since the result name on different declarations
-          // should be considered equivalent.
-          // Result names of different declarations of a function are the same
-          // entity: they are identified by their type and function scope depth.
+          // Pointer equality cannot be used on result names either, since the
+          // result name on different declarations should be considered
+          // equivalent. Result names of different declarations of a function
+          // are the same entity: they are identified by their type and function
+          // scope depth. (The result of a lambda that a predicate declares is
+          // not the result of the function: it is named by the order that the
+          // predicate declares it in, like the parameters of the lambda.)
+          bool DeclaredByCode =
+              Structural && isLambdaCallOperator(RND->getDeclContext());
+          ID.AddBoolean(DeclaredByCode);
+          if (DeclaredByCode) {
+            ID.AddInteger(declaredLocalIndex(RND));
+            return;
+          }
           VisitType(RND->getType());
           ID.AddInteger(RND->getFunctionScopeDepth());
           return;
@@ -686,6 +696,13 @@ namespace {
             ID.AddInteger(Parm->getFunctionScopeIndex());
             return;
           }
+        }
+        // The result that a postcondition names, in the signature of a lambda
+        // in it, is the result of the function whatever it is called.
+        if (isa<ResultNameDecl>(D) &&
+            !isLambdaCallOperator(D->getDeclContext())) {
+          ID.AddInteger(D->getKind());
+          return;
         }
       }
       if (D) {

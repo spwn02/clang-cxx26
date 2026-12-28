@@ -384,6 +384,11 @@ public:
     return PrototypeDepth;
   }
 
+  /// Counts the function prototype scopes from this scope on: the function that
+  /// is declared in it (the call operator of a lambda) is not a part of the
+  /// declarator that the scope is in.
+  void resetFunctionPrototypeDepth() { PrototypeDepth = 0; }
+
   /// Return the number of parameters declared in this function
   /// prototype, increasing it by one for the next call.
   unsigned getNextFunctionPrototypeIndex() {

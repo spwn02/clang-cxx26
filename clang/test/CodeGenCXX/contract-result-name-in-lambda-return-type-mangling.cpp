@@ -8,28 +8,28 @@
 // not a variable, and its context is not the function until the function is
 // made): the mangler had no name for it and aborted ('unreachable', a
 // declaration of a kind that is not a variable, a parameter, an enumerator, a
-// template parameter). It is written as an extended expression of the vendor,
-// by the identifier that it is declared with ('u10__result_r' for 'r'): the two
-// postconditions that are the same write it the same.
+// template parameter). It is written as an extended expression of the vendor
+// ('u8__result'), without the identifier that it is declared with: two
+// declarations of a function may give the result different names.
 
 // CHECK-DAG: define {{.*}}@_Z6a_plusi(
-// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTplfp_u10__result_rEET_"(
+// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTplfp_u8__resultEET_"(
 int a_plus(const int q) post(r : [&](auto x) -> decltype(x + r) { return x + r; }(1) > 0) { return q; }
 
-// The operator and the identifier are in the name.
-// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTmifp_u10__result_rEET_"(
+// The operator is in the name, and the identifier is not.
+// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTmifp_u8__resultEET_"(
 int a_minus(const int q) post(r : [&](auto x) -> decltype(x - r) { return x - r; }(1) > 0) { return q; }
-// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTplfp_u10__result_sEET_"(
+// CHECK-DAG: define {{.*}}@"_ZNK3$_{{[0-9]+}}clIiEEDTplfp_u8__resultEET_"(
 int a_named(const int q) post(s : [&](auto x) -> decltype(x + s) { return x + s; }(1) > 0) { return q; }
 
 // In a template.
-// CHECK-DAG: define {{.*}}@_ZZ10a_templateIiEiT_ENKUlS0_E_clIiEEDTplfp_u10__result_rEES0_(
+// CHECK-DAG: define {{.*}}@_ZZ10a_templateIiEiT_ENKUlS0_E_clIiEEDTplfp_u8__resultEES0_(
 template <class T> int a_template(const T q) post(r : [&](auto x) -> decltype(x + r) { return x + r; }(1) > 0) { return q; }
 
 // The return type of the function is deduced: the postcondition is built again
 // when it is, with a lambda of its own.
 // CHECK-DAG: define {{.*}}@_Z9a_deducedi(
-// CHECK-DAG: define {{.*}}@"_ZZ9a_deducediENK3$_{{[0-9]+}}clIiEEDTplfp_u10__result_rEET_"(
+// CHECK-DAG: define {{.*}}@"_ZZ9a_deducediENK3$_{{[0-9]+}}clIiEEDTplfp_u8__resultEET_"(
 auto a_deduced(const int q) post(r : [&](auto x) -> decltype(x + r) { return x + r; }(1) > 0) { return q; }
 
 int use() {
