@@ -23822,7 +23822,9 @@ static void DoMarkPotentialCapture(Sema &SemaRef, SourceLocation Loc,
     // Add it to the list of potential captures that will be analyzed
     // later (ActOnFinishFullExpr) for eventual capture and odr-use marking
     // unless the variable is a reference that was initialized by a constant
-    // expression (this will never need to be captured or odr-used).
+    // expression (this will never need to be captured or odr-used). A reference
+    // to a variable of the enclosing function has a constant initializer too,
+    // and is a constant in that function only (P2686R5, [expr.const]).
     //
     // FIXME: We can simplify this a lot after implementing P0588R1.
     assert(E && "Capture variable should be used in an expression.");
@@ -23830,7 +23832,8 @@ static void DoMarkPotentialCapture(Sema &SemaRef, SourceLocation Loc,
                       ? Var->getPotentiallyDecomposedVarDecl()
                       : nullptr;
     if (!Var->getType()->isReferenceType() || !VD ||
-        !VD->isUsableInConstantExpressions(SemaRef.Context))
+        !VD->isUsableInConstantExpressions(SemaRef.Context) ||
+        !isConstexprRepresentableInCurrentFunction(SemaRef, VD))
       LSI->addPotentialCapture(E->IgnoreParens());
   }
 }
