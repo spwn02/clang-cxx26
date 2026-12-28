@@ -1817,7 +1817,8 @@ void Sema::ActOnStartOfLambdaDefinition(LambdaIntroducer &Intro,
     // if we are a template, since the rest don't apply. The requires clause
     // applies to the call operator, which we already know is a member function,
     // AND defined.
-    if (!Method->getDescribedFunctionTemplate() && !Method->isTemplated()) {
+    if (!Method->getDescribedFunctionTemplate() &&
+        !isTemplatedEntity(Method, getCurScope())) {
       Diag(TRC.ConstraintExpr->getBeginLoc(),
            diag::err_constrained_non_templated_function);
     }
@@ -3151,28 +3152,37 @@ static void addLocalsOfExpansionStmtsToScope(Sema &SemaRef,
 /// is in the predicate is declared again then, at the same location. Map those
 /// that \p Call names and that are neither mapped nor in one of the functions
 /// around it to the ones that are.
-static void addStaleLocalsToScope(FunctionDecl *Call,
+static void addStaleLocalsToScope(Sema &SemaRef, FunctionDecl *Call,
                                   LocalInstantiationScope &Scope) {
   ResultNameCollector Collector;
   Collector.collect(Call);
   for (VarDecl *Capture : Collector.InitCaptures)
     Collector.Locals.insert(Capture);
 
-  auto IsMapped = [&](const Decl *D) {
-    for (LocalInstantiationScope *S = &Scope; S; S = S->getOuterScope())
-      if (S->getInstantiationOfIfExists(D))
-        return true;
-    return false;
-  };
   for (NamedDecl *Old : Collector.Locals) {
-    if (IsMapped(Old))
+    // (While the function around a local class is instantiated, the scope of it
+    // maps the declaration to the one of the expansion statement that was
+    // substituted, and not to the one that was made of that for the element.)
+    auto *Known = Scope.getInstantiationOfIfExists(Old);
+    if (Known && (isLambdaCallOperator(Call) || !isa<Decl *>(*Known)))
       continue;
     NamedDecl *New = nullptr;
+    // A binding of an or-pattern is the one of the alternative that a copy of
+    // the handler is for: it is at another location, and the declarations of
+    // the other alternatives are there as well.
+    bool FromPattern = false;
     auto Consider = [&](NamedDecl *D) {
-      if (D && D->getKind() == Old->getKind() &&
-          D->getLocation() == Old->getLocation() &&
-          D->getDeclName() == Old->getDeclName())
-        New = D;
+      if (!D || D->getDeclName() != Old->getDeclName())
+        return;
+      if (const NamedDecl *Source = SemaRef.SourceOfPatternBinding.lookup(D)) {
+        if (Source != Old)
+          return;
+        FromPattern = true;
+      } else if (FromPattern || D->getKind() != Old->getKind() ||
+                 D->getLocation() != Old->getLocation()) {
+        return;
+      }
+      New = D;
     };
     const CXXRecordDecl *Until = nullptr;
     for (FunctionDecl *F = Call; F && !New; F = getFunctionAround(F)) {
@@ -3196,7 +3206,7 @@ static void addStaleLocalsToScope(FunctionDecl *Call,
       Until = getOutermostClassInFunction(F);
     }
     if (New && New != Old)
-      Scope.InstantiatedLocal(Old, New);
+      Scope.ShadowLocal(Old, New);
   }
 }
 
@@ -3207,6 +3217,14 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
     : FunctionScopeRAII(SemaRef) {
   if (!isLambdaCallOperator(FD)) {
     FunctionScopeRAII::disable();
+    // The constraint of a member function of a local class names what the
+    // function around the class declared when it was parsed. (Looking the name
+    // up in the function that is instantiated finds one declaration of the
+    // name, which is the one of another block, or of another element of an
+    // expansion statement.)
+    if (const CXXRecordDecl *Class = getOutermostClassInFunction(FD);
+        Class && Class->isLocalClass())
+      addStaleLocalsToScope(SemaRef, FD, Scope);
     return;
   }
 
@@ -3250,7 +3268,7 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
       SemaRef.addInstantiatedCapturesToScope(FD, FDPattern, Scope, MLTAL);
   }
 
-  addStaleLocalsToScope(InnermostFD, Scope);
+  addStaleLocalsToScope(SemaRef, InnermostFD, Scope);
 
   SmallVector<std::pair<ResultNameDecl *, ResultNameDecl *>, 2> Mapped;
   for (FunctionDecl *F = InnermostFD; F;

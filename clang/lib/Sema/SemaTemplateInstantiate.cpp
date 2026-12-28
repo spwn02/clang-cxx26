@@ -2010,6 +2010,13 @@ namespace {
     }
 
     void remapTransformedLocalDecl(Decl *Old, Decl *New) {
+      if (Old != New) {
+        const auto *Source = cast<NamedDecl>(Old);
+        if (const NamedDecl *First =
+                SemaRef.SourceOfPatternBinding.lookup(Source))
+          Source = First;
+        SemaRef.SourceOfPatternBinding[cast<NamedDecl>(New)] = Source;
+      }
       SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(Old, New);
     }
 
@@ -2665,6 +2672,19 @@ public:
     }
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
+    // The constraint of a member function names what was parsed, even in the
+    // code that is substituted for an iteration: the name is the one of the
+    // copy around it. (A name that the code declares itself is in no scope.)
+    if (!Found &&
+        (D->getType()->isUndeducedType() || D->getType()->isDependentType())) {
+      for (LocalInstantiationScope *Scope = SemaRef.CurrentInstantiationScope;
+           Scope && !Found; Scope = Scope->getOuterScope())
+        Found = Scope->getInstantiationOfIfExists(D);
+      if (Found && !isa<Decl *>(*Found)) {
+        Shareable = false;
+        return true;
+      }
+    }
     if (!Found) {
       // A variable that a copy of the code declared (the code of the pattern
       // of an expansion statement that a copy of the handler has is
@@ -6715,6 +6735,10 @@ void LocalInstantiationScope::ReInstantiatedLocal(const Decl *D, Decl *Inst) {
     return;
   }
   LocalDecls[D] = Inst;
+}
+
+void LocalInstantiationScope::ShadowLocal(const Decl *D, Decl *Inst) {
+  LocalDecls[getCanonicalParmVarDecl(D)] = Inst;
 }
 
 void LocalInstantiationScope::ReInstantiatedLocalPack(

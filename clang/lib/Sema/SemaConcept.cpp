@@ -15,6 +15,7 @@
 #include "clang/AST/ASTConcept.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/OperatorPrecedence.h"
@@ -495,6 +496,34 @@ public:
   }
 };
 
+/// Adds the declarations that the local names in an expression stand for in the
+/// code that is instantiated to a key.
+class HashDeclsOfCopy : public DynamicRecursiveASTVisitor {
+  Sema &SemaRef;
+  llvm::FoldingSetNodeID &ID;
+
+public:
+  HashDeclsOfCopy(Sema &SemaRef, llvm::FoldingSetNodeID &ID)
+      : SemaRef(SemaRef), ID(ID) {}
+
+  bool VisitDeclRefExpr(DeclRefExpr *E) override {
+    if (!isa<VarDecl, BindingDecl>(E->getDecl()))
+      return true;
+    for (LocalInstantiationScope *Scope = SemaRef.CurrentInstantiationScope;
+         Scope; Scope = Scope->getOuterScope())
+      if (auto *Found = Scope->getInstantiationOfIfExists(E->getDecl())) {
+        if (auto *Pack =
+                Found->dyn_cast<LocalInstantiationScope::DeclArgumentPack *>())
+          for (const ValueDecl *Element : *Pack)
+            ID.AddPointer(Element);
+        else
+          ID.AddPointer(cast<Decl *>(*Found));
+        break;
+      }
+    return true;
+  }
+};
+
 class ConstraintSatisfactionChecker {
   Sema &S;
   const NamedDecl *Template;
@@ -523,6 +552,25 @@ private:
   UnsignedOrNone EvaluateFoldExpandedConstraintSize(
       const FoldExpandedConstraint &FE,
       const MultiLevelTemplateArgumentList &MLTAL);
+
+  /// The constraint of a lambda or of a member of a local class can name what
+  /// the function around it declares. Functions that are made of the same code
+  /// name other declarations there, with the same template arguments: the
+  /// copies of the handler of an or-pattern, the elements of an expansion
+  /// statement. Add the function to the key of a result that is kept. (A
+  /// nested requirement of the code of a copy has no function of its own: add
+  /// what the names in it stand for in the copy.)
+  void addLocalOwner(llvm::FoldingSetNodeID &ID, const Expr *Written) const {
+    if (!Template) {
+      if (Written && !S.SourceOfPatternBinding.empty())
+        HashDeclsOfCopy(S, ID).TraverseStmt(const_cast<Expr *>(Written));
+      return;
+    }
+    const auto *Class = dyn_cast<CXXRecordDecl>(Template->getDeclContext());
+    if (Class && Class->getParentFunctionOrMethod() &&
+        (!Class->isLambda() || !S.SourceOfPatternBinding.empty()))
+      ID.AddPointer(Template->getCanonicalDecl());
+  }
 
   // XXX: It is SLOW! Use it very carefully.
   std::optional<MultiLevelTemplateArgumentList> SubstitutionInTemplateArguments(
@@ -844,6 +892,7 @@ ExprResult ConstraintSatisfactionChecker::Evaluate(
   ID.AddInteger(OuterPackSubstIndex.toInternalRepresentation());
   HashParameterMapping(S, MLTAL, ID, OuterPackSubstIndex)
       .VisitConstraint(Constraint);
+  addLocalOwner(ID, Constraint.getConstraintExpr());
 
   if (auto Iter = S.UnsubstitutedConstraintSatisfactionCache.find(ID);
       Iter != S.UnsubstitutedConstraintSatisfactionCache.end()) {
@@ -987,6 +1036,7 @@ ExprResult ConstraintSatisfactionChecker::Evaluate(
   llvm::FoldingSetNodeID ID;
   ID.AddPointer(Constraint.getPattern());
   HashParameterMapping(S, MLTAL, ID, std::nullopt).VisitConstraint(Constraint);
+  addLocalOwner(ID, Constraint.getPattern());
 
   if (auto Iter = S.UnsubstitutedConstraintSatisfactionCache.find(ID);
       Iter != S.UnsubstitutedConstraintSatisfactionCache.end()) {
@@ -1138,6 +1188,7 @@ ExprResult ConstraintSatisfactionChecker::Evaluate(
   ID.AddInteger(OuterPackSubstIndex.toInternalRepresentation());
   HashParameterMapping(S, MLTAL, ID, OuterPackSubstIndex)
       .VisitConstraint(Constraint);
+  addLocalOwner(ID, Constraint.getConceptSpecializationExpr());
 
   if (auto Iter = S.UnsubstitutedConstraintSatisfactionCache.find(ID);
       Iter != S.UnsubstitutedConstraintSatisfactionCache.end()) {

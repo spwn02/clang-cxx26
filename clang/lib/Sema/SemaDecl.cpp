@@ -10266,6 +10266,16 @@ static bool isStdBuiltin(ASTContext &Ctx, FunctionDecl *FD,
   }
 }
 
+bool Sema::isTemplatedEntity(const FunctionDecl *FD, Scope *S) const {
+  if (!FD->isTemplated())
+    return false;
+  for (const DeclContext *DC = FD->getDeclContext(); DC && !DC->isFileContext();
+       DC = DC->getParent())
+    if (const auto *Tag = dyn_cast<TagDecl>(DC); Tag && Tag->dependsOnPattern())
+      return FD->getTemplateDepth() != 0 || getTemplateDepth(S) != 0;
+  return true;
+}
+
 NamedDecl*
 Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
                               TypeSourceInfo *TInfo, LookupResult &Previous,
@@ -11116,7 +11126,7 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
           Diag(NewFD->getBeginLoc(),
                diag::err_non_temp_friend_decl_with_requires_clause_must_be_def);
           NewFD->setInvalidDecl();
-        } else if (!NewFD->isTemplated() ||
+        } else if (!isTemplatedEntity(NewFD, S) ||
                    !(isa<CXXMethodDecl>(NewFD) || D.isFunctionDefinition())) {
           Diag(TRC->getBeginLoc(),
                diag::err_constrained_non_templated_function);

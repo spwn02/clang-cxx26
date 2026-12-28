@@ -570,6 +570,9 @@ enum class TemplateSubstitutionKind : char {
     void ReInstantiatedLocal(const Decl *D, Decl *Inst);
     void ReInstantiatedLocalPack(const Decl *D,
                                  ArrayRef<ValueDecl *> Instantiations);
+    /// Set the instantiation of a local declaration for this scope only: a
+    /// scope that this one is combined with keeps the one that it has.
+    void ShadowLocal(const Decl *D, Decl *Inst);
     void InstantiatedLocalPackArg(const Decl *D, VarDecl *Inst);
     void MakeInstantiatedLocalArgPack(const Decl *D);
 

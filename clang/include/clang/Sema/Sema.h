@@ -12891,6 +12891,11 @@ public:
   /// encountered.
   unsigned getTemplateDepth(Scope *S) const;
 
+  /// Whether \p FD, which is declared in the scope \p S, is a templated entity
+  /// ([temp.pre]). A local class can be a dependent context without being one
+  /// (see TagDecl::dependsOnPattern).
+  bool isTemplatedEntity(const FunctionDecl *FD, Scope *S) const;
+
   void FilterAcceptableTemplateNames(LookupResult &R,
                                      bool AllowFunctionTemplates = true,
                                      bool AllowDependent = true);
@@ -18218,6 +18223,12 @@ public:
   };
   llvm::DenseMap<const CXXRecordDecl *, LocalClassTemplateArgs>
       TemplateArgsOfLocalClasses;
+
+  /// The binding of the pattern as it was parsed that each binding stands for
+  /// that a copy of a handler names (that of the alternative of an or-pattern
+  /// that the copy is for). A constraint in the handler names the former until
+  /// it is checked, which can be when the handler has been transformed.
+  llvm::DenseMap<const NamedDecl *, const NamedDecl *> SourceOfPatternBinding;
 };
 
 DeductionFailureInfo
