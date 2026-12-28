@@ -29,7 +29,10 @@ class SarifDocumentWriter;
 
 class SARIFDiagnosticPrinter : public DiagnosticConsumer {
 public:
-  SARIFDiagnosticPrinter(raw_ostream &OS, DiagnosticOptions &DiagOpts);
+  /// \p Diags is the engine whose source manager the diagnostics of a source
+  /// file refer to: there is none yet when the printer is created.
+  SARIFDiagnosticPrinter(raw_ostream &OS, DiagnosticOptions &DiagOpts,
+                         const DiagnosticsEngine &Diags);
   ~SARIFDiagnosticPrinter() = default;
 
   SARIFDiagnosticPrinter &operator=(const SARIFDiagnosticPrinter &&) = delete;
@@ -42,17 +45,6 @@ public:
   /// used.
   void setPrefix(llvm::StringRef Value) { Prefix = Value; }
 
-  bool hasSarifWriter() const { return Writer != nullptr; }
-
-  SarifDocumentWriter &getSarifWriter() const {
-    assert(Writer && "SarifWriter not set!");
-    return *Writer;
-  }
-
-  void setSarifWriter(std::unique_ptr<SarifDocumentWriter> SarifWriter) {
-    Writer = std::move(SarifWriter);
-  }
-
   void BeginSourceFile(const LangOptions &LO, const Preprocessor *PP) override;
   void EndSourceFile() override;
   void HandleDiagnostic(DiagnosticsEngine::Level Level,
@@ -61,6 +53,7 @@ public:
 private:
   raw_ostream &OS;
   DiagnosticOptions &DiagOpts;
+  const DiagnosticsEngine &Diags;
 
   /// Handle to the currently active SARIF diagnostic emitter.
   std::unique_ptr<SARIFDiagnostic> SARIFDiag;

@@ -23,31 +23,36 @@
 namespace clang {
 
 SARIFDiagnosticPrinter::SARIFDiagnosticPrinter(raw_ostream &OS,
-                                               DiagnosticOptions &DiagOpts)
-    : OS(OS), DiagOpts(DiagOpts) {}
+                                               DiagnosticOptions &DiagOpts,
+                                               const DiagnosticsEngine &Diags)
+    : OS(OS), DiagOpts(DiagOpts), Diags(Diags) {}
 
 void SARIFDiagnosticPrinter::BeginSourceFile(const LangOptions &LO,
                                              const Preprocessor *PP) {
   // Build the SARIFDiagnostic utility.
-  assert(hasSarifWriter() && "Writer not set!");
-  assert(!SARIFDiag && "SARIFDiagnostic already set.");
+  // The ASTUnit of a precompiled input has said it before the action does.
+  if (SARIFDiag)
+    return;
+  assert(Diags.hasSourceManager() && "No source manager");
+  Writer = std::make_unique<SarifDocumentWriter>(Diags.getSourceManager());
   SARIFDiag = std::make_unique<SARIFDiagnostic>(OS, LO, DiagOpts, &*Writer);
   // Initialize the SARIF object.
   Writer->createRun("clang", Prefix);
 }
 
 void SARIFDiagnosticPrinter::EndSourceFile() {
-  assert(SARIFDiag && "SARIFDiagnostic has not been set.");
+  if (!SARIFDiag)
+    return;
   Writer->endRun();
   llvm::json::Value Value(Writer->createDocument());
   OS << "\n" << Value << "\n\n";
   OS.flush();
   SARIFDiag.reset();
+  Writer.reset(); // It refers to the source manager.
 }
 
 void SARIFDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
                                               const Diagnostic &Info) {
-  assert(SARIFDiag && "SARIFDiagnostic has not been set.");
   // Default implementation (Warnings/errors count). Keeps track of the
   // number of errors.
   DiagnosticConsumer::HandleDiagnostic(Level, Info);
@@ -69,6 +74,7 @@ void SARIFDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
   }
 
   // Assert that the rest of our infrastructure is setup properly.
+  assert(SARIFDiag && "SARIFDiagnostic has not been set.");
   assert(Info.hasSourceManager() &&
          "Unexpected diagnostic with no source manager");
 

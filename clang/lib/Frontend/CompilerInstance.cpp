@@ -360,7 +360,7 @@ IntrusiveRefCntPtr<DiagnosticsEngine> CompilerInstance::createDiagnostics(
   if (Client) {
     Diags->setClient(Client, ShouldOwnClient);
   } else if (Opts.getFormat() == DiagnosticOptions::SARIF) {
-    Diags->setClient(new SARIFDiagnosticPrinter(llvm::errs(), Opts));
+    Diags->setClient(new SARIFDiagnosticPrinter(llvm::errs(), Opts, *Diags));
   } else
     Diags->setClient(new TextDiagnosticPrinter(llvm::errs(), Opts));
 
