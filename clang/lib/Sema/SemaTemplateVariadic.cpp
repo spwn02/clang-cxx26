@@ -600,15 +600,14 @@ Sema::DiagnoseUnexpandedParameterPacks(SourceLocation Loc,
 
   // If a do-expression body is the innermost construct that can carry these
   // packs out to the enclosing expansion, it does — see
-  // getDoExprDeferringPackExpansion. An enclosing lambda, if there is one, has
-  // to know as well, because the expansion is outside it too. Packs the lambda
-  // itself declares are excluded: those have no enclosing expansion to reach,
-  // and the lambda path below diagnoses them.
+  // getDoExprDeferringPackExpansion. An enclosing lambda, if there is one, is
+  // told where the full-expression that has the do-expression ends, unless an
+  // expansion in the lambda expands the packs. Packs the lambda itself declares
+  // are excluded: those have no enclosing expansion to reach, and the lambda
+  // path below diagnoses them.
   if (ParamPackReferences.empty()) {
     if (DoExprStackEntry *Entry = getDoExprDeferringPackExpansion(CSI)) {
       Entry->ContainsUnexpandedParameterPack = true;
-      if (CSI)
-        CSI->ContainsUnexpandedParameterPack = true;
       return false;
     }
   }
