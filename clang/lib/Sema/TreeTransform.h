@@ -21939,8 +21939,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       E->isStatement(), OrigResultType, RetTy, Preamble, SourceCases,
       E->getBraces(),
       /*ExpandDeferredCases=*/false,
-      ArrayRef<MatchCaseInstantiation>(Instantiations),
-      &UsefulnessContext);
+      ArrayRef<MatchCaseInstantiation>(Instantiations), &UsefulnessContext,
+      /*HandlersNotChecked=*/DeferHandlerChecking || SelectionUndecided);
 }
 
 } // end namespace clang

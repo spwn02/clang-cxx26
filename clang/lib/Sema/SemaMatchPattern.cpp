@@ -1790,7 +1790,7 @@ ExprResult Sema::ActOnMatchSelectExpr(
     ArrayRef<Stmt *> Preamble, SmallVectorImpl<MatchCase> &SourceCases,
     SourceRange Braces, bool ExpandDeferredCases,
     std::optional<ArrayRef<MatchCaseInstantiation>> Instantiations,
-    MatchUsefulnessContext *UsefulnessContext) {
+    MatchUsefulnessContext *UsefulnessContext, bool HandlersNotChecked) {
   // (A match that a transformation rebuilds has the arms that were told.)
   if (!Instantiations && !UsefulnessContext && Subject->isTypeDependent())
     diagnoseArmsAfterIrrefutableArm(
@@ -1860,6 +1860,9 @@ ExprResult Sema::ActOnMatchSelectExpr(
       IsStatement, isMatchSubjectProductType(Subject->getType()),
       IsFullyCovered, OrigResultType, RetTy, Preamble, SourceCases,
       CaseInstantiations, Braces);
+  // (The parser leaves the handlers of a constexpr match to the instantiation.)
+  if (!IsStatement && IsConstexpr && (!Instantiations || HandlersNotChecked))
+    E->setHandlersNotChecked();
   noteSubjectCleanups(E);
   return MaybeBindToTemporary(E);
 }

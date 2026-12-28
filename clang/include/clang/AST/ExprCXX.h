@@ -5933,6 +5933,13 @@ public:
 
   bool isConstexpr() const { return IsConstexpr; }
 
+  /// The arm of this 'match constexpr' is selected by a later instantiation,
+  /// which checks its handler: the handlers are not converted to the type of
+  /// the result yet, and the expression has no value until then.
+  void setHandlersNotChecked() {
+    setDependence(getDependence() | ExprDependence::ValueInstantiation);
+  }
+
   bool isFullyCovered() const { return IsFullyCovered; }
 
   bool isStatement() const { return IsStatement; }

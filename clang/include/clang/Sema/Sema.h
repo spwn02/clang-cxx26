@@ -12296,7 +12296,8 @@ public:
       bool ExpandDeferredCases = false,
       std::optional<ArrayRef<MatchCaseInstantiation>> Instantiations =
           std::nullopt,
-      MatchUsefulnessContext *UsefulnessContext = nullptr);
+      MatchUsefulnessContext *UsefulnessContext = nullptr,
+      bool HandlersNotChecked = false);
 
   ArrayRef<const Attr *>
   ActOnMatchCaseAttributes(const ParsedAttributes &Attributes, Stmt *Handler);
