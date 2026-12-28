@@ -21268,6 +21268,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // written, only the arms it selects take part in the deduction of the result
   // type, and a deduced result type stays dependent until then.
   bool DeferHandlerChecking = E->isConstexpr() && !SelectsConstexprArm;
+  QualType RetTyBeforeDeferral = RetTy;
   if (DeferHandlerChecking && OrigResultType.getType()->getContainedAutoType())
     RetTy = getSema().Context.DependentTy;
   // Whether a kept constexpr match met an arm that it cannot decide yet (a
@@ -21275,6 +21276,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // that arm on are not checked, and a deduced result type stays dependent,
   // as for a match that defers the checking of all its handlers.
   bool SelectionUndecided = false;
+  // Whether TransformCase only tells whether the arm is selected (see
+  // ProbeConstexprSelection), and what that told for the arm it transforms.
+  bool ProbingSelection = false;
+  std::optional<bool> ProbedSelection;
   enum class TransformCaseResult { Success, NotUseful, NoMatch, Error };
   // Whether the last TransformCase call skipped a substitution-dependent case
   // because its pattern did not apply, and why (-Wmatch-case-never-selected).
@@ -21308,7 +21313,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
              ? static_cast<bool>(Case.Pattern->getDependence() &
                                  ExprDependence::Instantiation)
              : patternDependsOnSubstitution(Case.Pattern));
-    SourceCases[CaseIndex].MaybeUseful |= IsSubstitutionDependent;
+    if (!ProbingSelection)
+      SourceCases[CaseIndex].MaybeUseful |= IsSubstitutionDependent;
     CaseApplicability.Dependent = IsSubstitutionDependent;
     CaseApplicability.Settled = true;
     CaseApplicability.NotApplicable = false;
@@ -21393,9 +21399,13 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         Semantic.Refutability != Sema::MatchPatternRefutability::Impossible &&
         !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
         !LHS.get()->isTypeDependent();
-    Sema::MatchPatternUsefulness Usefulness = getSema().UpdateMatchUsefulness(
-        UsefulnessContext, TransformedPattern, PatternInstantiation, CaseIndex,
-        ContributesCoverage);
+    // (What an arm that is only probed tells is not the arm's coverage.)
+    Sema::MatchPatternUsefulness Usefulness =
+        ProbingSelection ? Sema::MatchPatternUsefulness::MaybeUseful
+                         : getSema().UpdateMatchUsefulness(
+                               UsefulnessContext, TransformedPattern,
+                               PatternInstantiation, CaseIndex,
+                               ContributesCoverage);
 
     if (Semantic.Refutability == Sema::MatchPatternRefutability::Impossible)
       return TransformCaseResult::NoMatch;
@@ -21453,9 +21463,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Error;
 
     if (SelectsConstexprArm) {
-      if (Semantic.Domain.empty() &&
-          Semantic.Refutability ==
-              Sema::MatchPatternRefutability::Irrefutable) {
+      if (ProbedSelection) {
+        ConstexprConditionValue = ProbedSelection;
+      } else if (Semantic.Domain.empty() &&
+                 Semantic.Refutability ==
+                     Sema::MatchPatternRefutability::Irrefutable) {
         ConstexprConditionValue =
             Case.Guard.hasGuard() ? Guard.getKnownValue() : true;
       } else {
@@ -21490,6 +21502,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         return TransformCaseResult::Success;
       }
     }
+
+    // The rest of the arm (its handler) is not what a probe asks for.
+    if (ProbingSelection)
+      return TransformCaseResult::Success;
 
     if (SelectsConstexprArm && KeepUnattached && !ConstexprConditionValue)
       SelectionUndecided = true;
@@ -21563,9 +21579,83 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     return TransformCaseResult::Success;
   };
 
+  // A kept constexpr match leaves the alternatives of the or-patterns that
+  // declare variables and the packs of its patterns to the transformation that
+  // has the subject of the arms, and cannot tell which arm is selected before
+  // that: the code of an arm after the selected one that is not valid for this
+  // substitution (`T::missing`) would be an error here. Where the subject does
+  // not depend on that transformation, the arms are selected here too, with
+  // the pattern checked as a transformation that has the subject checks it
+  // (the alternatives chosen, the packs expanded) and not kept: the arm that is
+  // selected is the first one that a candidate of applies to and whose guard
+  // holds. What is kept is what a kept match keeps (the patterns as they are
+  // here), the probe only says which arm is selected.
+  SmallVector<std::optional<bool>, 8> ProbedSelections;
+  if (E->isConstexpr() && KeepUnattached && !SelectsConstexprArm &&
+      !LHS.get()->isInstantiationDependent()) {
+    bool SelectedArmIsKnown = false;
+    {
+      // What the probe itself would tell is told when the arm is transformed.
+      // (An error in a template that a guard or a pattern instantiates is told
+      // here: the specialization is made once, and nothing tells it later.)
+      Sema::SFINAETrap Trap(getSema());
+      llvm::SaveAndRestore<bool> Unattached(KeepUnattached, false);
+      llvm::SaveAndRestore<bool> Selects(SelectsConstexprArm, true);
+      llvm::SaveAndRestore<bool> Defers(ProjectionCache.DeferAlternativeChoices,
+                                        false);
+      llvm::SaveAndRestore<bool> Probes(ProbingSelection, true);
+      for (auto [TransformIndex, Case] : llvm::enumerate(CasesToTransform)) {
+        unsigned CaseIndex = SourceCaseIndices[TransformIndex];
+        Sema::MatchAlternativeSelectionPlan SelectionPlan;
+        bool PatternHasAlternativeChoice =
+            Sema::MatchAlternativeSelectionPlan::isRequired(Case.Pattern);
+        size_t SavedProjectionCount = ProjectionCache.Entries.size();
+        bool Applies = false, Unknown = false;
+        while (true) {
+          SelectionPlan.beginCandidate(ProjectionCache,
+                                       PatternHasAlternativeChoice);
+          MatchCaseInstantiation Scratch;
+          std::optional<bool> Value;
+          TransformCaseResult Result = TransformCase(
+              Case, CaseIndex, Scratch, Value, /*DiscardedByConstexpr=*/false);
+          if (Result == TransformCaseResult::Error)
+            Unknown = true;
+          else if (Result == TransformCaseResult::Success) {
+            if (Value)
+              Applies |= *Value;
+            else
+              Unknown = true;
+          }
+          ProjectionCache.Entries.resize(SavedProjectionCount);
+          if (!SelectionPlan.advance(ProjectionCache))
+            break;
+        }
+        if (Unknown)
+          break;
+        ProbedSelections.push_back(Applies);
+        if (Applies) {
+          SelectedArmIsKnown = true;
+          break;
+        }
+      }
+    }
+    if (SelectedArmIsKnown) {
+      // The arms from the selected one on are transformed as a match that is
+      // transformed once is.
+      SelectsConstexprArm = true;
+      DeferHandlerChecking = false;
+      RetTy = RetTyBeforeDeferral;
+    } else {
+      ProbedSelections.clear();
+    }
+  }
+
   bool ConstexprSelectionComplete = false;
   for (auto [TransformIndex, Case] : llvm::enumerate(CasesToTransform)) {
     unsigned CaseIndex = SourceCaseIndices[TransformIndex];
+    ProbedSelection = TransformIndex < ProbedSelections.size()
+                          ? ProbedSelections[TransformIndex]
+                          : std::nullopt;
     size_t InitialCaseCount = Instantiations.size();
     Sema::MatchAlternativeSelectionPlan SelectionPlan;
     bool PatternHasAlternativeChoice =
@@ -21650,6 +21740,29 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
 
   if (SelectionUndecided && OrigResultType.getType()->getContainedAutoType())
     RetTy = getSema().Context.DependentTy;
+  // A match whose subject and patterns do not depend on what is substituted
+  // was checked for coverage where it is written (in a template, in the body of
+  // a generic lambda): what that told is not told again by each instantiation.
+  // Only a match that was made as written has that check (its arms are the
+  // cases, one for one): a match that a transformation made from alternatives
+  // or packs was not checked with them chosen.
+  bool CoverageToldWhereWritten =
+      !E->getCaseInstantiations().empty() &&
+      E->getNumCaseInstantiations() == E->getNumCases() &&
+      !E->getSubject()->isInstantiationDependent() &&
+      llvm::all_of(llvm::enumerate(E->getCaseInstantiations()),
+                   [&](const auto &Entry) {
+                     const MatchCaseInstantiation &Instance = Entry.value();
+                     return Instance.CaseIndex == Entry.index() &&
+                            !(Instance.Pattern->getDependence() &
+                              ExprDependence::Instantiation) &&
+                            !patternDeclaresPack(Instance.Pattern) &&
+                            !patternHasUnchosenOrAlternative(
+                                Instance.Pattern, Instance.PatternInstantiation);
+                   });
+  std::optional<Sema::SFINAETrap> ToldWhereWritten;
+  if (CoverageToldWhereWritten)
+    ToldWhereWritten.emplace(getSema());
   return getSema().ActOnMatchSelectExpr(
       Init.get(), HoldingVar, LHS.get(), E->getMatchLoc(), E->isConstexpr(),
       E->isStatement(), OrigResultType, RetTy, Preamble, SourceCases,

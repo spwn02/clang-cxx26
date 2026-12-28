@@ -1261,6 +1261,50 @@ getMatchPatternDependence(const MatchPattern *Pattern,
   return Pattern->getDependence();
 }
 
+// Whether a pattern declares what an alternative of an or-pattern initializes.
+static bool matchPatternInitializesDeclaration(const MatchPattern *Pattern) {
+  if (isa<DeclarationPattern, TypePattern>(Pattern))
+    return true;
+  return llvm::any_of(Pattern->children(), matchPatternInitializesDeclaration);
+}
+
+// Whether the pattern still has to have the alternative of an or-pattern that
+// declares variables chosen: more than one is viable. That is how a match that
+// a generic lambda of a template keeps looks after the template is
+// instantiated (the transformation that has the subject of the lambda chooses
+// them), and it has no value that anything can evaluate before then.
+static bool
+matchPatternAwaitsAlternativeChoice(const MatchPattern *Pattern,
+                                    const MatchPatternInstantiation *Instance) {
+  if (!Instance)
+    return false;
+  if (const auto *Or = dyn_cast<OrPattern>(Pattern)) {
+    unsigned Viable = 0;
+    for (auto [I, Alternative] : llvm::enumerate(Or->alternatives())) {
+      if (!Instance->isViableOrAlternative(Or, I))
+        continue;
+      ++Viable;
+      if (matchPatternAwaitsAlternativeChoice(Alternative, Instance))
+        return true;
+    }
+    return Viable > 1 && matchPatternInitializesDeclaration(Or);
+  }
+  if (const auto *Decomposition = dyn_cast<DecompositionPattern>(Pattern))
+    return llvm::any_of(Instance->getDecompositionPatterns(Decomposition),
+                        [&](const MatchPattern *Child) {
+                          return matchPatternAwaitsAlternativeChoice(Child,
+                                                                     Instance);
+                        });
+  if (const auto *Alternative = dyn_cast<AlternativePattern>(Pattern))
+    return (Alternative->getSelector() &&
+            matchPatternAwaitsAlternativeChoice(Alternative->getSelector(),
+                                                Instance)) ||
+           (Alternative->getSubPattern() &&
+            matchPatternAwaitsAlternativeChoice(Alternative->getSubPattern(),
+                                                Instance));
+  return false;
+}
+
 // The subjects of a product, as they were written: a subject that names a pack
 // for an expansion outside the match is not held by the variable of the product
 // (it is not initialized there), and the reference to the variable does not
@@ -1275,10 +1319,22 @@ static ExprDependence getMatchSubjectProductDependence(const MatchExpr *E) {
 }
 
 ExprDependence clang::computeDependence(MatchTestExpr *E) {
-  return turnTypeToValueDependence(
+  ExprDependence D = turnTypeToValueDependence(
       E->getSubject()->getDependence() | getMatchSubjectProductDependence(E) |
       getMatchPatternDependence(E->getPattern(), E->getPatternInstantiation()) |
       getMatchGuardDependence(E->getGuard()));
+  // A test that the transformation which expands it still has to make (the
+  // alternatives of an or-pattern that declares variables, or a pack, are
+  // chosen by it) has no value to evaluate before then, as the match that is
+  // kept (see below): that does not depend on what the subject and the pattern
+  // are made of. The condition of a statement is not that: it is expanded with
+  // the statement that holds it, also where there is no template, and what the
+  // analysis of its full-expression tells (a comparison of different signs in
+  // the rest of the condition) is told for that form.
+  if (E->getStmtClass() != Stmt::CaseConditionExprClass &&
+      E->needsCaseInstantiation() && E->getInstantiations().empty())
+    D |= ExprDependence::ValueInstantiation;
+  return D;
 }
 
 ExprDependence clang::computeDependence(MatchSelectExpr *E) {
@@ -1295,16 +1351,27 @@ ExprDependence clang::computeDependence(MatchSelectExpr *E) {
         getMatchPatternDependence(Case.Pattern, Case.PatternInstantiation));
     D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
     D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
+    if (matchPatternAwaitsAlternativeChoice(Case.Pattern,
+                                            Case.PatternInstantiation))
+      D |= ExprDependence::ValueInstantiation;
   }
   // A match that a later transformation expands (the form the parser gives it
   // when it is not expanded where it is written) has no instantiations: its
   // arms are the cases as they were written.
-  if (E->getCaseInstantiations().empty())
+  if (E->getCaseInstantiations().empty()) {
     for (const MatchCase &Case : E->getCases()) {
       D |= turnTypeToValueDependence(
           getMatchPatternDependence(Case.Pattern, Case.PatternInstantiation));
       D |= turnTypeToValueDependence(getMatchGuardDependence(Case.Guard));
       D |= turnTypeToValueDependence(getMatchStmtDependence(Case.Handler));
     }
+    // Its arms are not made yet: nothing selects one, and the expression has no
+    // value that anything could evaluate (the alternatives of an or-pattern
+    // that declares variables are chosen by the transformation that expands
+    // it). That does not depend on what the subject and the patterns are made
+    // of, which can be as non-dependent as in a function that is no template.
+    if (!E->getCases().empty())
+      D |= ExprDependence::ValueInstantiation;
+  }
   return D;
 }

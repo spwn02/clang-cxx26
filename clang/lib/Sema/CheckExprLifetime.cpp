@@ -1595,13 +1595,28 @@ checkExprLifetimeImpl(Sema &SemaRef, const InitializedEntity *InitEntity,
         // dangles depends on how the do-expression's result is consumed, which
         // is checked at the binding site (see the DoExprClass handling in
         // visitLocalsRetainedByReferenceBinding). Defer to that here.
-        if (auto *VD = dyn_cast<VarDecl>(DRE->getDecl()))
-          if (VD->isDoExprInitCapture())
-            return false;
-        SemaRef.Diag(DiagLoc, diag::warn_ret_stack_addr_ref)
-            << InitEntity->getType()->isReferenceType() << DRE->getDecl()
-            << isa<ParmVarDecl>(DRE->getDecl()) << (LK == LK_MustTail)
-            << DiagRange;
+        auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        if (VD && VD->isDoExprInitCapture())
+          return false;
+        // The variable that holds the subject of a match has no name (the
+        // diagnostic would say `local variable ''`), and what a pattern binds to
+        // into it is part of the temporary that the subject is: it is told as
+        // the temporary it is, as the subject of `case auto &&x` is when it is
+        // the variable itself. The path from the pattern's variable has no
+        // location when the variable of that is implicit too: the subject's is
+        // the one to tell it at.
+        if (VD && VD->isImplicit() && !VD->getDeclName() &&
+            !isa<ParmVarDecl>(VD) && LK != LK_MustTail) {
+          SemaRef.Diag(DiagLoc.isValid() ? DiagLoc : VD->getLocation(),
+                       diag::warn_ret_local_temp_addr_ref)
+              << InitEntity->getType()->isReferenceType() << DiagRange;
+        } else {
+          SemaRef.Diag(DiagLoc.isValid() ? DiagLoc : DRE->getExprLoc(),
+                       diag::warn_ret_stack_addr_ref)
+              << InitEntity->getType()->isReferenceType() << DRE->getDecl()
+              << isa<ParmVarDecl>(DRE->getDecl()) << (LK == LK_MustTail)
+              << DiagRange;
+        }
       } else if (isa<BlockExpr>(L)) {
         SemaRef.Diag(DiagLoc, diag::err_ret_local_block) << DiagRange;
       } else if (isa<AddrLabelExpr>(L)) {

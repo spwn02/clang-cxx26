@@ -1426,12 +1426,16 @@ bool Sema::isMatchLeftForInstantiation(
   Scope *S = getCurScope();
   if (!S || !S->getTemplateParamParent())
     return false;
-  return Subject->isInstantiationDependent() ||
-         matchSubjectNamesPack(*this, Subject) ||
-         llvm::any_of(Patterns, [](const MatchPattern *Pattern) {
-           return static_cast<bool>(Pattern->getDependence() &
-                                    ExprDependence::Instantiation);
-         });
+  // A match in a template declaration is made when the template is
+  // instantiated, as the one in the body of a function template is, also where
+  // the context it is parsed in is not a dependent one (a noexcept-specifier,
+  // a default template argument, a requires-clause, a concept, the argument of
+  // an alias template) and whatever it is made of: the code of an arm is not
+  // code that anything checks before then, and the match that was made here is
+  // made again by the instantiation from the instantiations that this made
+  // (see TreeTransform::transformsExpandedMatchFromWrittenArms), which selects
+  // the alternatives of its or-patterns once more for each of them.
+  return true;
 }
 
 ExprResult Sema::ActOnMatchSubjects(ArrayRef<Expr *> Subjects,
@@ -1721,6 +1725,44 @@ ExprResult Sema::AttachMatchTestCondition(CaseConditionExpr *E, Stmt *Handler,
       /*HasSemanticInstantiations=*/true);
 }
 
+/// Whether the pattern applies to a subject of any type, so that the arms
+/// after the arm that has it are never selected, whatever the subject is.
+static bool matchesEverySubject(const MatchPattern *Pattern) {
+  Pattern = Pattern->IgnoreParens();
+  if (const auto *Wildcard = dyn_cast<WildcardPattern>(Pattern))
+    return !Wildcard->isPackExpansion();
+  const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern);
+  if (!Declaration)
+    return false;
+  const VarDecl *Variable = Declaration->getDeclaration();
+  if (Variable->isParameterPack() || isa<DecompositionDecl>(Variable))
+    return false;
+  // `auto x`, `const auto &x`, `auto &&x`: a placeholder that no constraint
+  // limits.
+  QualType Type = Variable->getType().getNonReferenceType();
+  const auto *Placeholder = dyn_cast<AutoType>(Type.getTypePtr());
+  return Placeholder && !Placeholder->isConstrained() &&
+         Placeholder->getKeyword() == AutoTypeKeyword::Auto;
+}
+
+/// The arms after an arm that applies to every subject are not useful, which
+/// the check of the coverage tells for a match whose subject has a type; for a
+/// subject whose type depends on a template parameter nothing is checked
+/// before the instantiation (an arm can be useful for one specialization and
+/// not for another), but an arm after such an arm is not useful for any.
+static void diagnoseArmsAfterIrrefutableArm(Sema &S,
+                                            ArrayRef<MatchCase> Cases) {
+  bool Irrefutable = false;
+  for (const MatchCase &Case : Cases) {
+    if (Irrefutable) {
+      S.Diag(Case.Pattern->getBeginLoc(), diag::err_match_case_redundant);
+      continue;
+    }
+    Irrefutable = !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
+                  matchesEverySubject(Case.Pattern);
+  }
+}
+
 ExprResult Sema::ActOnMatchSelectExpr(
     Stmt *InitStmt, VarDecl *HoldingVar, Expr *Subject, SourceLocation MatchLoc,
     bool IsConstexpr, bool IsStatement, TypeLoc OrigResultType, QualType RetTy,
@@ -1728,6 +1770,9 @@ ExprResult Sema::ActOnMatchSelectExpr(
     SourceRange Braces, bool ExpandDeferredCases,
     std::optional<ArrayRef<MatchCaseInstantiation>> Instantiations,
     MatchUsefulnessContext *UsefulnessContext) {
+  // (A match that a transformation rebuilds has the arms that were told.)
+  if (!Instantiations && !UsefulnessContext && Subject->isTypeDependent())
+    diagnoseArmsAfterIrrefutableArm(*this, SourceCases);
   if (ExpandDeferredCases) {
     auto *E = MatchSelectExpr::Create(
         Context, InitStmt, HoldingVar, Subject, MatchLoc, IsConstexpr,
