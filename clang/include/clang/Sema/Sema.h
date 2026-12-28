@@ -1057,6 +1057,17 @@ public:
   /// enumeration: see RecordDecl::dependsOnPattern).
   static bool isInScopeOfUnexpandedPattern(Scope *S);
 
+  /// Whether \p S is in the predicate of a postcondition with a result name
+  /// whose type is not known yet (the return type of the function is deduced,
+  /// and the contract is built again when it is).
+  static bool isInScopeOfPlaceholderResult(Scope *S);
+
+  /// Whether a function parameter of a dependent type is in scope at \p S. In
+  /// what follows the parameters of an abbreviated function template (its
+  /// contracts, its requires-clause) the parameters are all there is of the
+  /// template.
+  static bool isInScopeOfDependentParameter(Scope *S);
+
   /// The type that the copy of the code of a case condition has in the place of
   /// \p T, which the code that was parsed deduced (the return type of a
   /// function, of a match, of a do expression): the closure type of a
@@ -18193,6 +18204,20 @@ public:
       if (Index->OldSubstIndex)
         Path.push_back(*Index->OldSubstIndex);
   }
+
+  /// The template arguments that a local class in a do-expression in the
+  /// declaration of a template (an alias template, a concept, a
+  /// requires-clause, the type of a function template) was instantiated with:
+  /// the contexts that such a class is in are not those of a specialization
+  /// that has them.
+  struct LocalClassTemplateArgs {
+    /// The levels that were substituted, the innermost first.
+    SmallVector<ArrayRef<TemplateArgument>, 2> Levels;
+    /// The number of the levels around them that are not substituted yet.
+    unsigned RetainedOuterLevels = 0;
+  };
+  llvm::DenseMap<const CXXRecordDecl *, LocalClassTemplateArgs>
+      TemplateArgsOfLocalClasses;
 };
 
 DeductionFailureInfo

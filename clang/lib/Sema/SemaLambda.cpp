@@ -1241,6 +1241,21 @@ static ResultNameDecl *findPlaceholderResultName(Scope *S) {
   return nullptr;
 }
 
+bool Sema::isInScopeOfDependentParameter(Scope *S) {
+  for (; S; S = S->getParent())
+    if (llvm::any_of(S->decls(), [](const Decl *D) {
+          const auto *Param = dyn_cast<ParmVarDecl>(D);
+          return Param && !Param->getType().isNull() &&
+                 Param->getType()->isDependentType();
+        }))
+      return true;
+  return false;
+}
+
+bool Sema::isInScopeOfPlaceholderResult(Scope *S) {
+  return findPlaceholderResultName(S) != nullptr;
+}
+
 /// Whether the lambda that \p Intro introduces copies the result name \p RND,
 /// whose type is not known yet: the closure type of such a lambda has a member
 /// of that type, and cannot be laid out (a call of it asks for that) before

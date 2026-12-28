@@ -4623,7 +4623,9 @@ public:
   /// the code of a pattern that gives names a type that is not known yet: the
   /// class is a dependent context until the code is expanded for the
   /// alternative that gives the names their types, as the local class of a
-  /// function template is until the function is instantiated.
+  /// function template is until the function is instantiated. The same is one
+  /// in the predicate of a postcondition whose result has no type yet, and one
+  /// in a do-expression in the declaration of a template.
   bool dependsOnPattern() const { return RecordDeclBits.DependsOnPattern; }
   void setDependsOnPattern(bool V = true) {
     RecordDeclBits.DependsOnPattern = V;
@@ -5557,6 +5559,16 @@ bool hasArmZT0State(const FunctionDecl *FD);
 inline bool isDoExprBodyContext(const DeclContext *DC) {
   const auto *FD = dyn_cast_or_null<FunctionDecl>(DC);
   return FD && FD->isDoExprBody();
+}
+
+/// Whether \p DC is in such a context: what it declares is in the body of a
+/// do-expression, or of a match, that is in a declaration and in no function of
+/// the program (or in the default argument of one).
+inline bool isWithinDoExprBody(const DeclContext *DC) {
+  for (; !DC->isFileContext(); DC = DC->getParent())
+    if (isDoExprBodyContext(DC))
+      return true;
+  return false;
 }
 
 } // namespace clang

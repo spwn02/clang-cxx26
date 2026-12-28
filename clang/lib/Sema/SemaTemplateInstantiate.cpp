@@ -650,6 +650,32 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
     if (MSInfo->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
       return Response::Done();
 
+  if (auto It = SemaRef.TemplateArgsOfLocalClasses.find(Rec);
+      It != SemaRef.TemplateArgsOfLocalClasses.end()) {
+    Sema::LocalClassTemplateArgs Args = It->second;
+    // A constraint is not instantiated with the class: its levels are those of
+    // the code as it was parsed, of which the class that this one is made from
+    // was given some, the outer ones, or the inner ones and none of those that
+    // were retained.
+    if (ForConstraintInstantiation)
+      for (const CXXRecordDecl *From = Rec->getInstantiatedFromMemberClass();
+           From; From = From->getInstantiatedFromMemberClass()) {
+        auto Earlier = SemaRef.TemplateArgsOfLocalClasses.find(From);
+        if (Earlier == SemaRef.TemplateArgsOfLocalClasses.end())
+          continue;
+        const Sema::LocalClassTemplateArgs &Given = Earlier->second;
+        Args.Levels.insert(Given.RetainedOuterLevels ? Args.Levels.begin()
+                                                     : Args.Levels.end(),
+                           Given.Levels.begin(), Given.Levels.end());
+      }
+    for (ArrayRef<TemplateArgument> Level : Args.Levels)
+      Result.addOuterTemplateArguments(const_cast<CXXRecordDecl *>(Rec), Level,
+                                       /*Final=*/false);
+    if (Args.RetainedOuterLevels)
+      Result.addOuterRetainedLevels(Args.RetainedOuterLevels);
+    return Response::Done();
+  }
+
   bool IsFriend = Rec->getFriendObjectKind() ||
                   (Rec->getDescribedClassTemplate() &&
                    Rec->getDescribedClassTemplate()->getFriendObjectKind());
@@ -2238,6 +2264,42 @@ namespace {
              TemplateArgs.getNumSubsitutedArgs(Params->getDepth()) ==
                  Params->size() &&
              !TemplateArgs.isAnyArgInstantiationDependent();
+    }
+
+    /// The return type or the constraint of a function template is substituted
+    /// in the context of the template, which is a dependent one: a class that a
+    /// do-expression in it declares would be as one of the template is, with
+    /// all the arguments there are.
+    DeclContext *getContextOfBodyInDeclaration(Expr *E) {
+      DeclContext *DC = SemaRef.CurContext;
+      if (!DC->isDependentContext() ||
+          TemplateArgs.getNumSubstitutedLevels() == 0 ||
+          TemplateArgs.getNumRetainedOuterLevels() ||
+          TemplateArgs.isPartialSubstitution() ||
+          TemplateArgs.isAnyArgInstantiationDependent())
+        return nullptr;
+      struct Finder : DynamicRecursiveASTVisitor {
+        std::optional<unsigned> Depth;
+        bool Found = false;
+        bool VisitDoExpr(DoExpr *E) override {
+          if (!Depth)
+            Depth = E->getTemplateDepth();
+          return true;
+        }
+        bool VisitDeclStmt(DeclStmt *S) override {
+          for (const Decl *D : S->decls())
+            if (const auto *Tag = dyn_cast<TagDecl>(D))
+              Found |= Tag->isDependentContext();
+          return !Found;
+        }
+      } Search;
+      Search.TraverseStmt(E);
+      if (!Search.Found || !Search.Depth ||
+          TransformTemplateDepth(*Search.Depth) != 0)
+        return nullptr;
+      while (DC->isDependentContext())
+        DC = DC->getParent();
+      return DC;
     }
 
     CXXRecordDecl::LambdaDependencyKind

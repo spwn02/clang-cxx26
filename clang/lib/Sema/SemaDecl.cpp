@@ -19176,6 +19176,13 @@ CreateNewDecl:
   // depend on those types, and nothing of it can be checked, laid out or
   // evaluated before. That is so before the type of the class is made (the
   // dependence of a type is the one of its declaration when it is made).
+  //
+  // The same is one in the predicate of a postcondition whose result has no
+  // type yet (the return type of the function is deduced): the contract is
+  // built again with the type. And one in the body of a do-expression in the
+  // declaration of a template (a noexcept-specifier, a requires-clause, the
+  // type that an alias template names): no template that is a context has the
+  // body, and the class has the template parameters in its members.
   bool DependsOnPattern = false;
   if (getLangOpts().CPlusPlus) {
     // What an expansion statement of the code declares is declared in the
@@ -19183,9 +19190,11 @@ CreateNewDecl:
     const DeclContext *Function = SearchDC;
     while (isa<ExpansionStmtDecl>(Function))
       Function = Function->getParent();
-    DependsOnPattern = Function->isFunctionOrMethod() &&
-                       !Function->isDependentContext() &&
-                       isInScopeOfUnexpandedPattern(S);
+    DependsOnPattern =
+        Function->isFunctionOrMethod() && !Function->isDependentContext() &&
+        (isInScopeOfUnexpandedPattern(S) || isInScopeOfPlaceholderResult(S) ||
+         (isWithinDoExprBody(Function) &&
+          (getTemplateDepth(S) != 0 || isInScopeOfDependentParameter(S))));
   }
 
   if (Kind == TagTypeKind::Enum) {

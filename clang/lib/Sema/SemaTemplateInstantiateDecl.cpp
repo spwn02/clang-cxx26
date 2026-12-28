@@ -2691,8 +2691,32 @@ Decl *TemplateDeclInstantiator::VisitExpansionStmtDecl(ExpansionStmtDecl *D) {
 /// given the names their types.
 static bool instantiationDependsOnPattern(const Sema &SemaRef, const TagDecl *D,
                                           const DeclContext *Owner) {
-  return D->dependsOnPattern() && !Owner->isDependentContext() &&
+  // (One that is in no expansion statement of the function is made of the
+  // pattern: a contract that is built again, the declaration of a template that
+  // is instantiated.)
+  const DeclContext *Function = D->getDeclContext();
+  while (isa<ExpansionStmtDecl>(Function))
+    Function = Function->getParent();
+  const DeclContext *OwnerFunction = Owner;
+  while (isa<ExpansionStmtDecl>(OwnerFunction))
+    OwnerFunction = OwnerFunction->getParent();
+  return D->dependsOnPattern() && !OwnerFunction->isDependentContext() &&
+         isa<ExpansionStmtDecl>(D->getDeclContext()) &&
+         OwnerFunction->Equals(Function) &&
          !SemaRef.CaseCodeDiags.HandlerCopies && !SemaRef.isCopyingCaseCode();
+}
+
+/// Whether a class or enumeration that is made in \p Owner, a context that is
+/// not a dependent one, has template parameters that are not substituted yet:
+/// it is in a do-expression in the declaration of a template that is a member
+/// of what is instantiated, or the arguments depend on the parameters of the
+/// template that names it (`X<U>`, with a default template argument).
+static bool isPartlySubstituted(const Sema &SemaRef, const DeclContext *Owner,
+                                const MultiLevelTemplateArgumentList &Args) {
+  return Owner->isFunctionOrMethod() && !Owner->isDependentContext() &&
+         isWithinDoExprBody(Owner) && !SemaRef.DoExprStack.empty() &&
+         (SemaRef.DoExprStack.back().TemplateDepth != 0 ||
+          Args.isAnyArgInstantiationDependent());
 }
 
 Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
@@ -2709,7 +2733,8 @@ Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
       EnumDecl::Create(SemaRef.Context, Owner, D->getBeginLoc(),
                        D->getLocation(), D->getIdentifier(), PrevDecl,
                        D->isScoped(), D->isScopedUsingClassTag(), D->isFixed());
-  if (instantiationDependsOnPattern(SemaRef, D, Owner))
+  if (instantiationDependsOnPattern(SemaRef, D, Owner) ||
+      isPartlySubstituted(SemaRef, Owner, TemplateArgs))
     Enum->setDependsOnPattern();
   if (D->isFixed()) {
     if (TypeSourceInfo *TI = D->getIntegerTypeSourceInfo()) {
@@ -3227,8 +3252,23 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
     Record = CXXRecordDecl::Create(SemaRef.Context, D->getTagKind(), Owner,
                                    D->getBeginLoc(), D->getLocation(),
                                    D->getIdentifier(), PrevDecl);
-  if (!D->isLambda() && instantiationDependsOnPattern(SemaRef, D, Owner))
+  if (!D->isLambda() && (instantiationDependsOnPattern(SemaRef, D, Owner) ||
+                         isPartlySubstituted(SemaRef, Owner, TemplateArgs)))
     Record->setDependsOnPattern();
+
+  // The members of a class in the declaration of a template are instantiated
+  // with the arguments that the class is: none of the contexts of it has them.
+  // (The function that holds the body of a do-expression in the initializer of
+  // a variable template is a specialization, and has them.)
+  const auto *Body = dyn_cast<FunctionDecl>(Owner);
+  if (!D->isLambda() && TemplateArgs.getNumSubstitutedLevels() != 0 &&
+      (D->dependsOnPattern() || (Body && Body->isDoExprBody() &&
+                                 !Body->getTemplateSpecializationArgs()))) {
+    auto &Args = SemaRef.TemplateArgsOfLocalClasses[Record];
+    for (const auto &Level : TemplateArgs)
+      Args.Levels.push_back(ArrayRef(Level.Args).copy(SemaRef.Context));
+    Args.RetainedOuterLevels = TemplateArgs.getNumRetainedOuterLevels();
+  }
 
   Record->setImplicit(D->isImplicit());
 

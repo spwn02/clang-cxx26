@@ -1042,6 +1042,11 @@ public:
   /// no longer depends on anything.
   bool isGenericLambdaFullySubstituted(const DeclContext *DC) { return false; }
 
+  /// The context that the body of \p E, a do-expression or a match, is made in,
+  /// if it is not the current one: \p E is in the declaration of a template
+  /// that is a dependent context, and all the arguments are known.
+  DeclContext *getContextOfBodyInDeclaration(Expr *E) { return nullptr; }
+
   CXXRecordDecl::LambdaDependencyKind
   ComputeLambdaDependency(LambdaScopeInfo *LSI) {
     // A lambda in a function that is not a template that copies a variable of a
@@ -16666,6 +16671,10 @@ ExprResult TreeTransform<Derived>::TransformDoExpr(DoExpr *E) {
   // body can still name the enclosing function's locals.
   LocalInstantiationScope BodyScope(SemaRef, /*CombineWithOuterScope=*/true);
 
+  std::optional<Sema::ContextRAII> DeclarationContext;
+  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
+    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
+
   SemaRef.ActOnStartDoExpr(E->getDoLoc(), QualType(), NewDepth);
   if (ExplicitTSI)
     SemaRef.ActOnDoExprExplicitType(ExplicitTSI);
@@ -20857,6 +20866,9 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   // diagnostic of one of them that another has is the same diagnostic.
   Sema::CaseCodeDiagnosticsScope CopiedCode(
       getSema(), Sema::CaseCodeDiagnosticsScope::Record);
+  std::optional<Sema::ContextRAII> DeclarationContext;
+  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
+    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   // The bindings of a test that is an expression (`match (e, case int q)`) are
   // its own, like those of a match with arms: each element of a pack expansion
@@ -21179,6 +21191,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getSema(), Sema::CaseCodeDiagnosticsScope::Record);
   LocalInstantiationScope MatchScope(getSema(),
                                      /*CombineWithOuterScope=*/true);
+  std::optional<Sema::ContextRAII> DeclarationContext;
+  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
+    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   // The subject, the patterns and the handlers hold full-expressions (the
   // hidden subject, a binding, a handler): the odr-uses that they finish are

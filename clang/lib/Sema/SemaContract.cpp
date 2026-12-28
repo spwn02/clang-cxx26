@@ -976,11 +976,13 @@ struct RebuildFunctionContracts
     // is declared in: the rebuilt lambda has a call operator of its own, and a
     // member of the class that is named in it (a member access on an object of
     // the class) is looked up in a class that is a dependent context that the
-    // rebuilt call operator is not the current instantiation of.
+    // rebuilt call operator is not the current instantiation of. And one that
+    // is declared while the type of the result is not known can be made of it
+    // ('struct L { decltype(r) v; };'), in any function.
     bool IsLocalType =
         isa<TagDecl, TypedefNameDecl>(D) &&
         D->getDeclContext()->isFunctionOrMethod() &&
-        D->getDeclContext()->isDependentContext();
+        (IsAlwaysRebuild || D->getDeclContext()->isDependentContext());
     if (!IsStaticAssert && !IsLocalType &&
         (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
          !Var->isLocalVarDecl()))
