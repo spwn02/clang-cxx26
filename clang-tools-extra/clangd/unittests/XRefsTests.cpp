@@ -2990,6 +2990,36 @@ int p2 = pick_link<2>(); // error-ok
   EXPECT_THAT(findDocumentHighlights(AST, Code.point()), IsEmpty());
 }
 
+TEST(TokenSequenceNavigation, MacroLinkAgreeingExpansions) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two delivered expansions link the use to one definition: the link is
+  // served. A template instantiated twice, and an invocation that a
+  // preprocessor macro uses twice.
+  Annotations Code((MacroLinkPrelude + R"cpp(
+#define TWICE(x) ((x) + (x))
+__macro agree_link(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  (void)mx::__link(ts[2], ts[0]);
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return agree_link!(N, $def[[a]] b $use[[a]]); }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>();
+int t = TWICE(lnk!($tdef[[a]] $tuse[[a]]));
+)cpp").str());
+  ParsedAST AST = macroLinkAST(Code);
+  for (auto [Use, Def] : {std::pair{"use", "def"}, std::pair{"tuse", "tdef"}}) {
+    SCOPED_TRACE(Use);
+    EXPECT_THAT(locateSymbolAt(AST, Code.range(Use).start, nullptr),
+                ElementsAre(sym("a", Code.range(Def), Code.range(Def))));
+    EXPECT_THAT(findDocumentHighlights(AST, Code.range(Use).start),
+                UnorderedElementsAre(
+                    highlight(Code.range(Def), DocumentHighlightKind::Text),
+                    highlight(Code.range(Use), DocumentHighlightKind::Text)));
+  }
+}
+
 TEST(TokenSequenceNavigation, MacroLinkJoinedHighlights) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";

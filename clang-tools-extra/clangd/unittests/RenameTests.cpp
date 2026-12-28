@@ -1911,6 +1911,12 @@ int a = lnk!([[na^me]] [[name]]);
   auto Keyword = rename({Code.point(), "class", AST, Path});
   ASSERT_TRUE(bool(Keyword)) << llvm::toString(Keyword.takeError());
   EXPECT_THAT(Keyword->LocalChanges, ElementsAreArray(Code.ranges()));
+  ASSERT_EQ(Keyword->GlobalChanges.count(Path), 1u);
+  const tooling::Replacements &Edits =
+      Keyword->GlobalChanges.find(Path)->second.Replacements;
+  EXPECT_EQ(Edits.size(), 2u);
+  for (const tooling::Replacement &R : Edits)
+    EXPECT_EQ(R.getReplacementText(), "class");
 }
 
 TEST(RenameTest, MacroLinkBeatsReference) {
@@ -2132,11 +2138,112 @@ int n = nest!($o[[a]] $i[[a]] $ie[[a]] $oe[[a]]);
 TEST(RenameTest, MacroLinkTruncatedRefuses) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";
-  // The invocation dropped records past the cap: the third `def` may have
-  // had one.
+  // The invocation dropped links past the cap: one of them may have joined
+  // the third `def` to the group, so the group proves nothing and the rename
+  // refuses at its first member.
   Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
 __macro many_links(token_sequence ts) { for (int i = 0; i != 4097; ++i) (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
-int m = many_links!(d^ef def $third[[def]]);
+int m = many_links!($first[[d^ef]] def def);
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  auto Result = rename({Code.point(), "title", AST, testPath(TU.Filename)});
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(llvm::toString(Result.takeError()),
+            macroRefusal(testPath(TU.Filename), Code.range("first"),
+                         "the invocation's records were truncated"));
+
+  Annotations Control(std::string(MacroLinkPrelude) + R"cpp(
+int m = lnk!([[d^ef]] [[def]] def);
+)cpp");
+  TestTU ControlTU = macroRecordTU(Control);
+  ParsedAST ControlAST = ControlTU.build();
+  auto Renamed = rename(
+      {Control.point(), "title", ControlAST, testPath(ControlTU.Filename)});
+  ASSERT_TRUE(bool(Renamed)) << llvm::toString(Renamed.takeError());
+  EXPECT_THAT(Renamed->LocalChanges, ElementsAreArray(Control.ranges()));
+}
+
+TEST(RenameTest, MacroLinkTruncatedGroupRefuses) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The cap keeps the first 4096 links. Each split macro's last link, which
+  // joins its two pairs, is dropped, so each pair looks like a whole group;
+  // but a group of a truncated invocation proves nothing. A rename started
+  // at a member refuses at its group's first member, whether the group's
+  // definition names no declaration (a) or a variable (z). Renaming the
+  // variable from a C++ use refuses at the first member that nothing else
+  // proves (the second zz); when the declaration and reference records
+  // without rename_through prove every member (yy), the join refuses at the
+  // group's first member.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+__macro split(token_sequence ts) {
+  for (int i = 0; i != 4095; ++i) (void)mx::__link(ts[1], ts[0]);
+  (void)mx::__link(ts[3], ts[2]); (void)mx::__link(ts[2], ts[0]);
+  return @@{ 0 }; }
+__macro split_vars(token_sequence ts) {
+  for (int i = 0; i != 4095; ++i) (void)mx::__link(ts[1], ts[0]);
+  (void)mx::__link(ts[3], ts[2]); (void)mx::__link(ts[2], ts[0]);
+  return @@{ int \(ts[0]) = 1; }; }
+__macro split_vars_ref(token_sequence ts) {
+  for (int i = 0; i != 4095; ++i) (void)mx::__link(ts[1], ts[0]);
+  (void)mx::__link(ts[3], ts[2]); (void)mx::__link(ts[2], ts[0]);
+  for (int i = 1; i != 4; ++i) (void)mx::__refers_to(ts[i], @@lib::target);
+  return @@{ int \(ts[0]) = 1; }; }
+int s = split!($a1[[a]] a $a3[[a]] $a4[[a]]);
+split_vars!($z1[[zz]] $z2[[zz]] zz zz);
+split_vars_ref!($y1[[yy]] yy yy yy);
+int o = $zc[[zz]] + $yc[[yy]];
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  // The rename's start, and where it refuses.
+  for (auto [Start, At] :
+       {std::pair{"a1", "a1"}, std::pair{"a4", "a3"}, std::pair{"z1", "z1"},
+        std::pair{"zc", "z2"}, std::pair{"yc", "y1"}}) {
+    SCOPED_TRACE(Start);
+    auto Result = rename({Code.range(Start).start, "renamed", AST, Path});
+    std::string Got;
+    if (Result) {
+      llvm::raw_string_ostream OS(Got);
+      OS << "(renamed";
+      for (const Range &R : Result->LocalChanges)
+        OS << " " << R;
+      OS << ")";
+    } else {
+      Got = llvm::toString(Result.takeError());
+    }
+    EXPECT_EQ(Got, macroRefusal(Path, Code.range(At),
+                                "the invocation's records were truncated"));
+  }
+
+  // Control: with every link kept, the four tokens are one group.
+  Annotations Control(std::string(MacroLinkPrelude) + R"cpp(
+__macro joined(token_sequence ts) {
+  (void)mx::__link(ts[1], ts[0]); (void)mx::__link(ts[3], ts[2]); (void)mx::__link(ts[2], ts[0]);
+  return @@{ 0 }; }
+int j = joined!([[b]] [[b]] [[b]] [[b]]);
+)cpp");
+  TestTU ControlTU = macroRecordTU(Control);
+  ParsedAST ControlAST = ControlTU.build();
+  auto Renamed = rename({Control.ranges().front().start, "title", ControlAST,
+                         testPath(ControlTU.Filename)});
+  ASSERT_TRUE(bool(Renamed)) << llvm::toString(Renamed.takeError());
+  EXPECT_THAT(Renamed->LocalChanges, ElementsAreArray(Control.ranges()));
+}
+
+TEST(RenameTest, MacroLinkGroupScansRecordingInvocation) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The outer macro links two tokens of a nested invocation, which it never
+  // expands. The group rename asks about the tokens spelled like the group
+  // in the invocation that recorded the links, the outer one: it reported an
+  // error, and nothing proves its third `name`, outside the nested
+  // invocation.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+__macro outer_err(token_sequence ts) { (void)mx::__link(ts[4], ts[3]); (void)mx::__error(ts[0], "bad"); return @@{ 0 }; }
+int n = outer_err!(lnk!(na^me name) $third[[name]]); // error-ok
 )cpp");
   TestTU TU = macroRecordTU(Code);
   ParsedAST AST = TU.build();
@@ -2144,10 +2251,13 @@ int m = many_links!(d^ef def $third[[def]]);
   ASSERT_FALSE(Result);
   EXPECT_EQ(llvm::toString(Result.takeError()),
             macroRefusal(testPath(TU.Filename), Code.range("third"),
-                         "the invocation's records were truncated"));
+                         "the invocation reported an error and the token has "
+                         "no record"));
 
+  // Control: an outer invocation that expanded proves its third `name`.
   Annotations Control(std::string(MacroLinkPrelude) + R"cpp(
-int m = lnk!([[d^ef]] [[def]] def);
+__macro outer(token_sequence ts) { (void)mx::__link(ts[4], ts[3]); return @@{ 0 }; }
+int n = outer!(lnk!([[na^me]] [[name]]) name);
 )cpp");
   TestTU ControlTU = macroRecordTU(Control);
   ParsedAST ControlAST = ControlTU.build();

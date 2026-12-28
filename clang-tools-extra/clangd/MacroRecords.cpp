@@ -85,6 +85,18 @@ bool covers(const Extent &E, unsigned Offset) {
   return E.Begin <= Offset && Offset < E.End;
 }
 
+/// The group with the shortest extent that covers Offset, or null.
+template <class Group>
+const Group *innermost(const std::vector<Group> &Groups, unsigned Offset) {
+  const Group *Best = nullptr;
+  for (const Group &G : Groups)
+    if (covers(G.Range, Offset) &&
+        (!Best ||
+         G.Range.End - G.Range.Begin < Best->Range.End - Best->Range.Begin))
+      Best = &G;
+  return Best;
+}
+
 /// The group with the shortest extent that covers Loc, or null.
 template <class Group>
 const Group *innermost(const std::vector<Group> &Groups, SourceLocation Loc,
@@ -92,13 +104,7 @@ const Group *innermost(const std::vector<Group> &Groups, SourceLocation Loc,
   std::optional<unsigned> Offset = mainFileOffset(Loc, SM);
   if (!Offset)
     return nullptr;
-  const Group *Best = nullptr;
-  for (const Group &G : Groups)
-    if (covers(G.Range, *Offset) &&
-        (!Best || G.Range.End - G.Range.Begin <
-                      Best->Range.End - Best->Range.Begin))
-      Best = &G;
-  return Best;
+  return innermost(Groups, *Offset);
 }
 
 bool isOpenBracket(tok::TokenKind K) {
@@ -210,7 +216,11 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
   // records count once) and the invocations that link it.
   std::map<Key, std::map<unsigned, std::set<Key>>> DefsByUse;
   std::map<Key, std::set<const Invocation *>> InvocationsByUse;
-  std::vector<std::pair<Key, Key>> Edges;
+  struct Edge {
+    Key Use, Def;
+    const Invocation *Recorder; // the invocation of the link's expansion
+  };
+  std::vector<Edge> Edges;
   for (const LinkRecord &L : Records) {
     auto It = ByExpansion.find(L.Expansion);
     if (It == ByExpansion.end())
@@ -221,7 +231,7 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
       continue;
     DefsByUse[KeyOf(L.Use)][L.Expansion].insert(KeyOf(L.Def));
     InvocationsByUse[KeyOf(L.Use)].insert(&I);
-    Edges.push_back({KeyOf(L.Use), KeyOf(L.Def)});
+    Edges.push_back({KeyOf(L.Use), KeyOf(L.Def), &I});
   }
 
   // Agreement: every delivered expansion of each invocation that links the
@@ -252,9 +262,9 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
 
   // Groups: the connected components of the use-definition graph.
   std::map<Key, unsigned> Node; // by extent, so in file order
-  for (const auto &[Use, Def] : Edges) {
-    Node.try_emplace(Use, 0);
-    Node.try_emplace(Def, 0);
+  for (const Edge &E : Edges) {
+    Node.try_emplace(E.Use, 0);
+    Node.try_emplace(E.Def, 0);
   }
   unsigned NodeCount = 0;
   for (auto &[K, Index] : Node)
@@ -267,9 +277,9 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
     return X;
   };
   std::set<Key> Definitions;
-  for (const auto &[Use, Def] : Edges) {
-    Parent[Find(Node[Use])] = Find(Node[Def]);
-    Definitions.insert(Def);
+  for (const Edge &E : Edges) {
+    Parent[Find(Node[E.Use])] = Find(Node[E.Def]);
+    Definitions.insert(E.Def);
   }
   std::vector<int> GroupOfRoot(NodeCount, -1);
   for (const auto &[K, Index] : Node) {
@@ -287,6 +297,27 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
   for (const auto &[Use, Def] : DefOfUse)
     if (!Def)
       LinkGroups[GroupOfRoot[Find(Node[Use])]].Disagree = true;
+  // A group's invocation: the outermost one that recorded a link of it. The
+  // invocations recording one group all hold one of its members, so they
+  // nest, and the outermost holds them all.
+  for (const Edge &E : Edges) {
+    LinkGroup &G = LinkGroups[GroupOfRoot[Find(Node[E.Use])]];
+    const Extent &R = E.Recorder->Range;
+    if (G.Invocation.End - G.Invocation.Begin < R.End - R.Begin)
+      G.Invocation = R;
+  }
+  // A link that a truncated invocation dropped has both ends in its extent:
+  // it may have joined any group with a member there to other tokens.
+  for (const Invocation &I : Invocations)
+    if (I.Truncated)
+      for (const LinkMember &M : LinkMembers)
+        if (Contains(I.Range, M.Range))
+          LinkGroups[M.Group].Truncated = true;
+  // Members are tokens, so they never overlap; if they did, the linear
+  // search would find the innermost one.
+  for (size_t I = 1; I < LinkMembers.size(); ++I)
+    if (LinkMembers[I].Range.Begin < LinkMembers[I - 1].Range.End)
+      LinkMembersDisjoint = false;
   // In an agreeing group every use has its definition.
   for (LinkMember &M : LinkMembers) {
     if (LinkGroups[M.Group].Disagree)
@@ -296,6 +327,16 @@ void MacroRecordTable::buildLinks(llvm::ArrayRef<LinkRecord> Records) {
       continue;
     M.Def = Extent{It->second->first, It->second->second};
     Links.push_back({M.Range, *M.Def});
+  }
+  // The roots: a link's definition whose member is no use, in the order of
+  // the links.
+  std::set<Key> Rooted;
+  for (const Link &L : Links) {
+    const LinkMember *M = linkMemberAtOffset(L.Def.Begin);
+    if (!M || M->Def || LinkGroups[M->Group].Disagree ||
+        !Rooted.insert(KeyOf(L.Def)).second)
+      continue;
+    LinkRoots.push_back({L.Def, M->Group});
   }
 }
 
@@ -403,9 +444,28 @@ MacroRecordTable::invocationAt(unsigned HeadOffset) const {
 }
 
 const MacroRecordTable::LinkMember *
+MacroRecordTable::linkMemberAtOffset(unsigned Offset) const {
+  if (!LinkMembersDisjoint)
+    return innermost(LinkMembers, Offset);
+  // The last member that begins at or before Offset is the only one that can
+  // cover it.
+  auto It = llvm::upper_bound(LinkMembers, Offset,
+                              [](unsigned Offset, const LinkMember &M) {
+                                return Offset < M.Range.Begin;
+                              });
+  if (It == LinkMembers.begin())
+    return nullptr;
+  --It;
+  return covers(It->Range, Offset) ? &*It : nullptr;
+}
+
+const MacroRecordTable::LinkMember *
 MacroRecordTable::linkMemberAt(SourceLocation Loc,
                                const SourceManager &SM) const {
-  return innermost(LinkMembers, Loc, SM);
+  std::optional<unsigned> Offset = mainFileOffset(Loc, SM);
+  if (!Offset)
+    return nullptr;
+  return linkMemberAtOffset(*Offset);
 }
 
 SourceLocation
@@ -460,6 +520,30 @@ MacroRecordTable::linkMember(SourceLocation Loc,
   if (const LinkMember *M = linkMemberAt(Loc, SM))
     return M->Range;
   return std::nullopt;
+}
+
+bool MacroRecordTable::linksTruncated(SourceLocation Loc,
+                                      const SourceManager &SM) const {
+  const LinkMember *M = linkMemberAt(Loc, SM);
+  return M && LinkGroups[M->Group].Truncated;
+}
+
+std::optional<MacroRecordTable::Extent>
+MacroRecordTable::linkInvocation(SourceLocation Loc,
+                                 const SourceManager &SM) const {
+  if (const LinkMember *M = linkMemberAt(Loc, SM))
+    return LinkGroups[M->Group].Invocation;
+  return std::nullopt;
+}
+
+std::vector<std::pair<MacroRecordTable::Extent,
+                      llvm::ArrayRef<MacroRecordTable::Extent>>>
+MacroRecordTable::linkRoots() const {
+  std::vector<std::pair<Extent, llvm::ArrayRef<Extent>>> Result;
+  Result.reserve(LinkRoots.size());
+  for (const auto &[Root, Group] : LinkRoots)
+    Result.push_back({Root, LinkGroups[Group].Members});
+  return Result;
 }
 
 std::optional<MacroRecordTable::Extent>
@@ -520,10 +604,16 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
     if (Records.Ref)
       continue;
     // A member of an agreeing link group is a DSL-local name (K4): its
-    // group's rename decides it, and no other rename edits it.
-    if (const LinkMember *M = linkMemberAt(Tok.location(), SM);
-        M && !LinkGroups[M->Group].Disagree)
-      continue;
+    // group's rename decides it, and no other rename edits it. A truncated
+    // group proves nothing, and the invocation that truncated it need not be
+    // the innermost one.
+    bool TruncatedMember = false;
+    if (const LinkMember *M = linkMemberAt(Tok.location(), SM)) {
+      const LinkGroup &G = LinkGroups[M->Group];
+      if (!G.Disagree && !G.Truncated)
+        continue;
+      TruncatedMember = G.Truncated;
+    }
     if (Proven(Offset))
       continue;
     // What the invocation's records say about a token they do not cover.
@@ -543,7 +633,7 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
       Result.push_back({Offset,
                         "the invocation reported an error and the token has no "
                         "record"});
-    else if (I->Truncated)
+    else if (I->Truncated || TruncatedMember)
       Result.push_back({Offset, "the invocation's records were truncated"});
   }
   return Result;

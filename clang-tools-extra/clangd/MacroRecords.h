@@ -40,7 +40,10 @@ namespace clangd {
 /// in one expansion, different ones in two, or a link that one delivered
 /// expansion records and another does not, disagree. The groups are the
 /// connected components of the use-definition graph of the kept links; one
-/// disagreeing use makes its whole group disagree.
+/// disagreeing use makes its whole group disagree. A group with a member in
+/// the extent of a truncated invocation is truncated: a link that the
+/// invocation dropped may have joined other tokens to it. It is served as any
+/// other group, but proves nothing to a rename.
 ///
 /// An invocation's statuses are those of remark_macro_invocation: 0 expanded,
 /// 1 located error and the body returned (its records are delivered), 2 any
@@ -140,6 +143,18 @@ public:
   /// The member (a definition or a use, agreeing or not) covering Loc.
   std::optional<Extent> linkMember(SourceLocation Loc,
                                    const SourceManager &SM) const;
+  /// True when Loc covers a member of a truncated group (agreeing or not).
+  bool linksTruncated(SourceLocation Loc, const SourceManager &SM) const;
+  /// The extent of the invocation that recorded the links of the group
+  /// covering Loc (agreeing or not): of the invocations whose expansions
+  /// recorded them, the outermost, which holds the others when nested
+  /// invocations link one group.
+  std::optional<Extent> linkInvocation(SourceLocation Loc,
+                                       const SourceManager &SM) const;
+  /// Every agreeing group that has a root (its definition that is no use; a
+  /// cycle has none): the root, and the group's members in file order. In
+  /// the order links() first names each root as a definition.
+  std::vector<std::pair<Extent, llvm::ArrayRef<Extent>>> linkRoots() const;
   /// The cursor variants of the five members above. They try the spelled
   /// token on the cursor's right, then the one on its left, as
   /// referenceTouching does; the first token a member (agreeing or not)
@@ -163,11 +178,14 @@ public:
   /// spelled like an identifier; the tokens are identifiers, or keywords (a
   /// DSL-local name can be spelled like one). The innermost extent decides. A
   /// token is proven when an agreeing reference record covers it, when a
-  /// member of an agreeing link group covers it (the group's rename decides
-  /// it), when Proven(its offset) holds, or when its invocation expanded
-  /// (status 0, statuses 3 ignored) and kept all its records. A token covered
-  /// by disagreeing reference records is never proven; disagreeing links
-  /// prove nothing.
+  /// member of an agreeing group that is not truncated covers it (the group's
+  /// rename decides it), when Proven(its offset) holds, or when its
+  /// invocation expanded (status 0, statuses 3 ignored) and kept all its
+  /// records. A token covered by disagreeing reference records is never
+  /// proven; disagreeing links prove nothing. A member of a truncated group
+  /// that nothing else proves is refused as truncated even when its
+  /// innermost invocation kept all its records: the truncated invocation can
+  /// be an outer one.
   std::vector<Unproven>
   unprovenOccurrences(llvm::StringRef Name,
                       llvm::ArrayRef<syntax::Token> Spelled,
@@ -204,10 +222,13 @@ private:
     bool IsDefinition = false;
   };
   /// A connected component of the use-definition graph of the kept links.
-  /// It disagrees as a whole when one of its uses does.
+  /// It disagrees as a whole when one of its uses does. Invocation is the
+  /// outermost extent of the invocations that recorded its links.
   struct LinkGroup {
     llvm::SmallVector<Extent, 4> Members; // in file order
+    Extent Invocation = {0, 0};
     bool Disagree = false;
+    bool Truncated = false;
   };
   /// A link record with both ends in the main file.
   struct LinkRecord {
@@ -215,12 +236,14 @@ private:
     Extent Def;
     unsigned Expansion;
   };
-  /// Builds Links, LinkMembers and LinkGroups from the link records, once
-  /// Invocations is built.
+  /// Builds Links, LinkMembers, LinkGroups and LinkRoots from the link
+  /// records, once Invocations is built.
   void buildLinks(llvm::ArrayRef<LinkRecord> Records);
   /// The member at Loc (the innermost one), or null.
   const LinkMember *linkMemberAt(SourceLocation Loc,
                                  const SourceManager &SM) const;
+  /// The member covering a main-file offset (the innermost one), or null.
+  const LinkMember *linkMemberAtOffset(unsigned Offset) const;
   /// The location the cursor variants ask about (see link(Loc, TB)); an
   /// invalid location when tokens touch the cursor and no member covers any.
   SourceLocation linkTouching(SourceLocation Loc,
@@ -232,6 +255,11 @@ private:
   std::vector<Link> Links;                // agreeing, by Use.Begin
   std::vector<LinkMember> LinkMembers;    // by extent
   std::vector<LinkGroup> LinkGroups;
+  /// The roots of linkRoots(), each with its group's index.
+  std::vector<std::pair<Extent, unsigned>> LinkRoots;
+  /// True when no two members overlap (each is one token), so that the member
+  /// covering an offset can be found by binary search.
+  bool LinkMembersDisjoint = true;
 };
 
 /// The range of a main-file extent.

@@ -888,8 +888,8 @@ private:
 // the location of any decl's declaration or reference in the AST (edited
 // when the decl is the renamed one), a quote token whose expansions resolve
 // it to one symbol, an agreeing reference record, a member of an agreeing
-// link group (the join decides it), or an invocation that expanded and kept
-// its records. Not considered: a token in an inactive
+// link group that is not truncated (the join decides it), or an invocation
+// that expanded and kept its records. Not considered: a token in an inactive
 // preprocessor region (the rest of the rename ignores inactive code too),
 // and, for a function-local symbol, a token outside its function, unless it
 // is in a directive (a #define can be expanded inside the function).
@@ -1034,7 +1034,9 @@ checkLinkMembersRenamed(ParsedAST &AST, MacroTokenProof &AnySymbol,
 // must be spelled as RenameDecl and refer to no other declaration
 // (checkLinkMembersRenamed). An edit of a member of a disagreeing group, or
 // of one that is only a use while no definition of its group is edited,
-// refuses the rename: the rename would split the group.
+// refuses the rename: the rename would split the group. So does an edit of
+// a member of a truncated group, at the group's first member: a link that
+// its invocation dropped may have joined other tokens to it.
 static llvm::Error joinMacroLinks(ParsedAST &AST, const NamedDecl &RenameDecl,
                                   llvm::StringRef MainFilePath,
                                   std::vector<SourceLocation> &Locs) {
@@ -1058,6 +1060,11 @@ static llvm::Error joinMacroLinks(ParsedAST &AST, const NamedDecl &RenameDecl,
     if (Records.linksDisagree(Loc, SM))
       return macroRenameError(MainFilePath, extentOccurrence(SM, *Member),
                               "the links at the token disagree");
+    if (Records.linksTruncated(Loc, SM))
+      return macroRenameError(
+          MainFilePath,
+          extentOccurrence(SM, Records.linkGroup(Loc, SM).front()),
+          "the invocation's records were truncated");
     if (!Records.isLinkDefinition(Loc, SM)) {
       EditedUses.push_back(Loc);
       continue;
@@ -1436,19 +1443,21 @@ static bool mayBeValidIdentifier(llvm::StringRef Ident, bool AllowColon) {
 /// A rename started on a member of an agreeing link group whose definition
 /// names no C++ declaration: edits every member, main file only.
 ///
-/// The group is a DSL-local name (K4), which no index knows. Every member
-/// must be spelled as the one at Loc, and none may refer to a C++
-/// declaration, which the group's rename leaves alone. The new name only has
-/// to look like an identifier: the DSL decides what a name may be, so a C++
-/// keyword is accepted. In the innermost invocation containing the group, a
-/// token spelled like the group that nothing proves refuses the rename, as
-/// for an entity rename (the group's members prove themselves); a token
-/// outside it is no concern of the group.
+/// The group is a DSL-local name (K4), which no index knows. A truncated
+/// group proves nothing and refuses. Every member must be spelled as the one
+/// at Loc, and none may refer to a C++ declaration, which the group's rename
+/// leaves alone. The new name only has to look like an identifier: the DSL
+/// decides what a name may be, so a C++ keyword is accepted. In the
+/// invocation that recorded the group's links, a token spelled like the
+/// group that nothing proves refuses the rename, as for an entity rename
+/// (the group's members prove themselves); a token outside it is no concern
+/// of the group.
 static llvm::Expected<RenameResult>
 renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
                      llvm::ArrayRef<MacroRecordTable::Extent> Group,
                      llvm::StringRef NewName, llvm::StringRef MainFilePath) {
   const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
   FileID Main = SM.getMainFileID();
   llvm::StringRef Code = SM.getBufferData(Main);
   unsigned CursorOffset = SM.getFileOffset(Loc);
@@ -1458,6 +1467,9 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
       });
   if (Cursor == Group.end())
     return makeError(ReasonToReject::NoSymbolFound);
+  if (Records.linksTruncated(Loc, SM))
+    return macroRenameError(MainFilePath, extentOccurrence(SM, Group.front()),
+                            "the invocation's records were truncated");
   llvm::StringRef OldName = Code.slice(Cursor->Begin, Cursor->End);
   for (const MacroRecordTable::Extent &M : Group)
     if (Code.slice(M.Begin, M.End) != OldName)
@@ -1475,32 +1487,21 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
   if (!mayBeValidIdentifier(NewName, /*AllowColon=*/false))
     return makeError(InvalidName{InvalidName::BadIdentifier, NewName.str()});
 
-  // The innermost invocation containing every member (the members' own
-  // stretch if the scan finds none).
-  unsigned First = Group.front().Begin, Last = Group.front().End;
-  for (const MacroRecordTable::Extent &M : Group) {
-    First = std::min(First, M.Begin);
-    Last = std::max(Last, M.End);
-  }
-  llvm::ArrayRef<syntax::Token> Spelled = AST.getTokens().spelledTokens(Main);
-  std::optional<std::pair<unsigned, unsigned>> Invocation;
-  for (const std::pair<unsigned, unsigned> &E :
-       macroInvocationExtents(Spelled, SM))
-    if (E.first <= First && Last <= E.second &&
-        (!Invocation ||
-         E.second - E.first < Invocation->second - Invocation->first))
-      Invocation = E;
+  // The invocation that recorded the group's links (an outer one, when its
+  // links join tokens of a nested invocation).
+  std::optional<MacroRecordTable::Extent> Invocation =
+      Records.linkInvocation(Loc, SM);
   if (!Invocation)
-    Invocation = {First, Last};
+    return makeError(ReasonToReject::NoSymbolFound);
+  llvm::ArrayRef<syntax::Token> Spelled = AST.getTokens().spelledTokens(Main);
   auto Outside = [&](unsigned Offset) {
-    return Offset < Invocation->first || Offset >= Invocation->second;
+    return Offset < Invocation->Begin || Offset >= Invocation->End;
   };
   auto Proven = [&](unsigned Offset) {
     return Outside(Offset) || AnySymbol(Offset);
   };
   std::vector<MacroRecordTable::Unproven> Unproven =
-      AST.getMacroRecordTable().unprovenOccurrences(OldName, Spelled, SM,
-                                                    Proven);
+      Records.unprovenOccurrences(OldName, Spelled, SM, Proven);
   // Disagreeing records refuse before Proven is asked.
   llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
     return Outside(U.Offset) || AnySymbol.inactive(U.Offset);
@@ -2153,6 +2154,12 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
                               "the links at the token disagree");
     llvm::SmallVector<MacroRecordTable::Extent, 4> Group =
         MacroRecords.linkGroup(MemberLoc, SM);
+    // A truncated group proves nothing, whichever rename it would be: a link
+    // that its invocation dropped may have joined other tokens to it.
+    if (MacroRecords.linksTruncated(MemberLoc, SM))
+      return macroRenameError(RInputs.MainFilePath,
+                              extentOccurrence(SM, Group.front()),
+                              "the invocation's records were truncated");
     // A group whose root names a declaration is that declaration's: the
     // rename is the one started at the root, and the join edits the token.
     const NamedDecl *Linked = nullptr;

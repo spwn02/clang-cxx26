@@ -418,6 +418,154 @@ int k = lnk!($kd[[d]] $ku[[u]]);
   }
 }
 
+TEST(MacroRecords, LinksAgree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // Two delivered expansions of one invocation that link the use to one
+  // definition agree: a template instantiated twice, and an invocation in a
+  // preprocessor macro argument that the macro uses twice.
+  Annotations Test((LinkPrelude + R"cpp(
+#define TWICE(x) ((x) + (x))
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+__macro agree_link(int n, token_sequence ts) {
+  (void)std::meta::expand_at_instantiation();
+  (void)mx::__link(ts[2], ts[0]);
+  return @@{ 1 };
+}
+template <int N> int pick_link() { return $inv[[agree_link!(N, $d[[a]] b $u[[a]])]]; }
+int p1 = pick_link<1>();
+int p2 = pick_link<2>();
+int t = TWICE($tinv[[lnk!($td[[a]] $tu[[a]])]]);
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  const MacroRecordTable::Invocation *Dep =
+      Table.invocationAt(offsets(Test, "inv").first);
+  ASSERT_NE(Dep, nullptr);
+  EXPECT_THAT(Dep->Statuses, ElementsAre(3u, 0u, 0u));
+  const MacroRecordTable::Invocation *Twice =
+      Table.invocationAt(offsets(Test, "tinv").first);
+  ASSERT_NE(Twice, nullptr);
+  EXPECT_EQ(offsets(Twice->Range), offsets(Test, "tinv"));
+  EXPECT_THAT(Twice->Statuses, ElementsAre(0u, 0u));
+  ASSERT_EQ(Table.links().size(), 2u);
+  EXPECT_EQ(offsets(Table.links()[0].Use), offsets(Test, "u"));
+  EXPECT_EQ(offsets(Table.links()[0].Def), offsets(Test, "d"));
+  EXPECT_EQ(offsets(Table.links()[1].Use), offsets(Test, "tu"));
+  EXPECT_EQ(offsets(Table.links()[1].Def), offsets(Test, "td"));
+  auto At = [&](llvm::StringRef Name) {
+    return SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+  };
+  for (auto [Use, Def] : {std::pair{"u", "d"}, std::pair{"tu", "td"}}) {
+    SCOPED_TRACE(Use);
+    EXPECT_FALSE(Table.linksDisagree(At(Use), SM));
+    EXPECT_EQ(offsets(Table.link(At(Use), SM)), offsets(Test, Def));
+    EXPECT_TRUE(Table.isLinkDefinition(At(Def), SM));
+    EXPECT_THAT(offsets(Table.linkGroup(At(Use), SM)),
+                ElementsAre(offsets(Test, Def), offsets(Test, Use)));
+  }
+}
+
+TEST(MacroRecords, LinkTwoDefinitionsInOneExpansionDisagree) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // One expansion links the use to two definitions: it means neither.
+  Annotations Test((LinkPrelude + R"cpp(
+__macro two_defs(token_sequence ts) { (void)mx::__link(ts[2], ts[0]); (void)mx::__link(ts[2], ts[1]); return @@{ 0 }; }
+int d = $inv[[two_defs!($d1[[a]] $d2[[b]] $u[[a]])]];
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  const MacroRecordTable::Invocation *Inv =
+      Table.invocationAt(offsets(Test, "inv").first);
+  ASSERT_NE(Inv, nullptr);
+  EXPECT_THAT(Inv->Statuses, ElementsAre(0u));
+  for (llvm::StringRef Name : {"u", "d1", "d2"}) {
+    SCOPED_TRACE(Name);
+    SourceLocation Loc =
+        SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+    EXPECT_TRUE(Table.linksDisagree(Loc, SM));
+    EXPECT_EQ(offsets(Table.link(Loc, SM)), std::nullopt);
+    EXPECT_THAT(Table.linkGroup(Loc, SM), IsEmpty());
+    EXPECT_FALSE(Table.isLinkDefinition(Loc, SM));
+  }
+  EXPECT_THAT(Table.links(), IsEmpty());
+}
+
+TEST(MacroRecords, LinkTruncatedGroup) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // split's last link, which joins its two pairs, is past the cap: each pair
+  // is a group, and both are truncated. So is a group with a member in the
+  // extent of a truncated invocation, whoever recorded its links: trunc
+  // dropped a link between wrap's two `a`. The links are still served. A
+  // group's invocation is the one that recorded its links: outer's, not the
+  // nested invocation (never expanded) that holds its tokens.
+  Annotations Test((LinkPrelude + R"cpp(
+__macro lnk(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ 0 }; }
+__macro split(token_sequence ts) {
+  for (int i = 0; i != 4095; ++i) (void)mx::__link(ts[1], ts[0]);
+  (void)mx::__link(ts[3], ts[2]); (void)mx::__link(ts[2], ts[0]);
+  return @@{ 0 }; }
+__macro trunc(token_sequence ts) {
+  for (int i = 0; i != 4096; ++i) (void)mx::__link(ts[3], ts[2]);
+  (void)mx::__link(ts[1], ts[0]);
+  return @@{ 0 }; }
+__macro wrap(token_sequence ts) { (void)mx::__link(ts[4], ts[3]); return @@{ \(ts) }; }
+__macro outer(token_sequence ts) { (void)mx::__link(ts[4], ts[3]); return @@{ 0 }; }
+int s = $sinv[[split!($a1[[a]] $a2[[a]] $a3[[a]] $a4[[a]])]];
+int w = $winv[[wrap!($tinv[[trunc!($w1[[a]] $w2[[a]] $c1[[c]] $c2[[c]])]])]];
+int o = $oinv[[outer!(lnk!($o1[[a]] $o2[[a]]) a)]];
+int k = $kinv[[lnk!($k1[[a]] $k2[[a]])]];
+)cpp").str());
+  TestTU TU = TestTU::withCode(withReflectionOperator(Test.code()));
+  useRealLibcxx(TU);
+  ParsedAST AST = TU.build();
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Table = AST.getMacroRecordTable();
+  auto At = [&](llvm::StringRef Name) {
+    return SM.getComposedLoc(SM.getMainFileID(), offsets(Test, Name).first);
+  };
+  auto Truncated = [&](llvm::StringRef Name) {
+    const MacroRecordTable::Invocation *I =
+        Table.invocationAt(offsets(Test, Name).first);
+    return I && I->Truncated;
+  };
+  EXPECT_TRUE(Truncated("sinv"));
+  EXPECT_TRUE(Truncated("tinv"));
+  EXPECT_FALSE(Truncated("winv"));
+  EXPECT_FALSE(Truncated("oinv"));
+  EXPECT_FALSE(Truncated("kinv"));
+  // Use, definition, the recording invocation, truncated.
+  for (auto [Use, Def, Invocation, IsTruncated] :
+       {std::tuple{"a2", "a1", "sinv", true},
+        std::tuple{"a4", "a3", "sinv", true},
+        std::tuple{"w2", "w1", "winv", true},
+        std::tuple{"c2", "c1", "tinv", true},
+        std::tuple{"o2", "o1", "oinv", false},
+        std::tuple{"k2", "k1", "kinv", false}}) {
+    SCOPED_TRACE(Use);
+    EXPECT_FALSE(Table.linksDisagree(At(Use), SM));
+    EXPECT_EQ(offsets(Table.link(At(Use), SM)), offsets(Test, Def));
+    EXPECT_THAT(offsets(Table.linkGroup(At(Use), SM)),
+                ElementsAre(offsets(Test, Def), offsets(Test, Use)));
+    for (llvm::StringRef Member : {Def, Use}) {
+      EXPECT_EQ(Table.linksTruncated(At(Member), SM), IsTruncated) << Member;
+      EXPECT_EQ(offsets(Table.linkInvocation(At(Member), SM)),
+                offsets(Test, Invocation))
+          << Member;
+    }
+  }
+  EXPECT_FALSE(Table.linksTruncated(At("kinv"), SM));
+  EXPECT_EQ(offsets(Table.linkInvocation(At("kinv"), SM)), std::nullopt);
+}
+
 TEST(MacroRecords, HoverTexts) {
   if (!realLibcxxAvailable())
     GTEST_SKIP() << "libc++ headers of this tree are unavailable";

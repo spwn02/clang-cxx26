@@ -1653,12 +1653,13 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
       Result = recordOrASTHighlights(AST, RootLoc);
   }
   // Members are highlighted as text, where nothing else is.
+  llvm::DenseSet<Range> Highlighted;
+  for (const DocumentHighlight &DH : Result)
+    Highlighted.insert(DH.range);
   auto AddMembers = [&](llvm::ArrayRef<MacroRecordTable::Extent> Members) {
     for (const MacroRecordTable::Extent &M : Members) {
       Range R = extentRange(M, SM);
-      if (llvm::any_of(Result, [&](const DocumentHighlight &Existing) {
-            return Existing.range == R;
-          }))
+      if (!Highlighted.insert(R).second)
         continue;
       DocumentHighlight DH;
       DH.range = R;
@@ -1668,20 +1669,9 @@ std::vector<DocumentHighlight> findDocumentHighlights(ParsedAST &AST,
   };
   // Every agreeing group whose root is highlighted comes along, so that a
   // linked use and a C++ use highlight the same set.
-  llvm::SmallVector<Range, 4> Roots;
-  for (const MacroRecordTable::Link &L : MacroRecords.links()) {
-    SourceLocation DefLoc = extentBegin(L.Def, SM);
-    if (MacroRecords.link(DefLoc, SM))
-      continue;
-    Range R = extentRange(L.Def, SM);
-    if (llvm::is_contained(Roots, R) ||
-        llvm::none_of(Result, [&](const DocumentHighlight &Existing) {
-          return Existing.range == R;
-        }))
-      continue;
-    Roots.push_back(R);
-    AddMembers(MacroRecords.linkGroup(DefLoc, SM));
-  }
+  for (const auto &[Root, Members] : MacroRecords.linkRoots())
+    if (Highlighted.count(extentRange(Root, SM)))
+      AddMembers(Members);
   AddMembers(Group);
   return Result;
 }
