@@ -27,6 +27,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtVisitor.h"
 #include "llvm/ADT/FoldingSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 using namespace clang;
 
 namespace {
@@ -176,6 +177,10 @@ namespace {
     /// order). The ODR hash names a declaration by its name and has no use
     /// for it.
     virtual void VisitDeclaredParameter(const ParmVarDecl *) {}
+
+    /// Note that the code (InCode) declares \p D, before anything that names it
+    /// is visited.
+    virtual void VisitLocalOfCode(const Decl *D) {}
 
     /// The type that a parameter of a requires-expression is declared with, for
     /// the ODR hash: it has the position of a parameter only, where the profile
@@ -433,6 +438,11 @@ namespace {
     /// The index of each local that the profiled statement declares, in the
     /// order it was met (structural profile).
     llvm::DenseMap<const Decl *, unsigned> DeclaredLocals;
+    /// The variables that the code of the profiled statement declares, whatever
+    /// function they are in: the exception specification of a member function
+    /// is parsed in the context of the function when the class is complete, and
+    /// the one of its definition, which is written the same, is not.
+    llvm::SmallPtrSet<const Decl *, 8> LocalsOfCode;
     /// The hash of each type that is named by what it holds (VisitType).
     llvm::DenseMap<const void *, unsigned> TypeHashes;
 
@@ -454,6 +464,11 @@ namespace {
       ID.AddInteger(SC);
     }
 
+    void VisitLocalOfCode(const Decl *D) override {
+      if (const auto *Var = dyn_cast<VarDecl>(D); Var && Var->isLocalVarDecl())
+        LocalsOfCode.insert(Var->getCanonicalDecl());
+    }
+
     void VisitDecl(const Decl *D) override {
       ID.AddInteger(D ? D->getKind() : 0);
 
@@ -473,7 +488,9 @@ namespace {
           ID.AddPointer(Label->getDeclName().getAsOpaquePtr());
           return;
         }
-        if (Var && !isa<ParmVarDecl>(Var) && isDeclaredByDoExprBody(Var)) {
+        if (Var && !isa<ParmVarDecl>(Var) &&
+            (isDeclaredByDoExprBody(Var) ||
+             LocalsOfCode.contains(Var->getCanonicalDecl()))) {
           auto [Pos, IsNew] = DeclaredLocals.try_emplace(
               D->getCanonicalDecl(), DeclaredLocals.size());
           ID.AddInteger(Pos->second);
@@ -1053,11 +1070,14 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
     // (A declaration that is named by the order it is declared in, see
     // VisitDecl(), is profiled where it is declared: what names it later is
     // told apart from the declaration that comes after it by the order.)
+    if (InCode)
+      VisitLocalOfCode(
+          static_cast<const DeclarationPattern *>(P)->getDeclaration());
     if (Structural ||
-        (Canonical && isDoExprBodyContext(
-                          static_cast<const DeclarationPattern *>(P)
-                              ->getDeclaration()
-                              ->getDeclContext())))
+        (Canonical && (InCode || isDoExprBodyContext(
+                                     static_cast<const DeclarationPattern *>(P)
+                                         ->getDeclaration()
+                                         ->getDeclContext()))))
       VisitDecl(static_cast<const DeclarationPattern *>(P)->getDeclaration());
     if (tellsWholeCode())
       if (const auto *Var = dyn_cast<VarDecl>(
@@ -1073,6 +1093,11 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
   case MatchPattern::OrPatternClass: {
     const auto *OP = static_cast<const OrPattern *>(P);
     ID.AddInteger(OP->alternatives().size());
+    // (What the code names is a variable that stands for the ones that the
+    // alternatives declare.)
+    if (InCode)
+      for (const VarDecl *Binding : OP->bindings())
+        VisitLocalOfCode(Binding);
     for (const MatchPattern *Alternative : OP->alternatives())
       VisitMatchPattern(Alternative);
     return;
@@ -1294,6 +1319,9 @@ void StmtProfiler::VisitDeclStmt(const DeclStmt *S) {
       VisitDeclaration(D);
     return;
   }
+  if (InCode)
+    for (const auto *D : S->decls())
+      VisitLocalOfCode(D);
   VisitStmt(S);
   for (const auto *D : S->decls()) {
     if (InCode)
