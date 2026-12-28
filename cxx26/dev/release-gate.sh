@@ -35,8 +35,8 @@ jobs="${JOBS:-$(nproc)}"
 # GATE_STD selects the line being gated: c++26 (default, branch cxx26, draft n5050) or c++29 (branch cxx29, draft n5054).
 gate_std="${GATE_STD:-c++26}"
 case "$gate_std" in
-  c++26) default_stds="c++26 c++23 c++20 c++17 c++14 c++11 c++03"; default_tag="n5050"; module_stds="c++23 c++26"; gate_name="cxx26" ;;
-  c++29) default_stds="c++29 c++26 c++23 c++20 c++17 c++14 c++11 c++03"; default_tag="n5054"; module_stds="c++23 c++26 c++29"; gate_name="cxx29" ;;
+  c++26) default_stds="c++26 c++23 c++20 c++17 c++14 c++11 c++03"; default_tag="n5050"; module_stds="c++23 c++26"; audit_stds="c++26"; gate_name="cxx26" ;;
+  c++29) default_stds="c++29 c++26 c++23 c++20 c++17 c++14 c++11 c++03"; default_tag="n5054"; module_stds="c++23 c++26 c++29"; audit_stds="c++26 c++29"; gate_name="cxx29" ;;
   *) echo "GATE_STD must be c++26 or c++29 (got $gate_std)" >&2; exit 2 ;;
 esac
 stds="${STDS:-$default_stds}"
@@ -132,12 +132,13 @@ step_audit() {
   fi
   local inc="$lcx/libcxx/test-suite-install/include/c++/v1" extra=()
   for d in "$lcx"/libcxx/test-suite-install/include/*/c++/v1; do [[ -d "$d" ]] && extra+=(--extra-include "$d"); done
-  local flags
-  for flags in ""; do
-    run "audit [${flags:-default}]" "$out/audit-${flags:-default}.log" python3 -I libcxx/utils/vocabulary_audit.py \
-      --draft "$draft_dir" --sd6 libcxx/utils/sd6_lib_macros.txt --allow libcxx/utils/vocabulary_allowlist.txt \
+  # Every mode of the line that is being gated: the C++29 names are seen with --std c++29 only.
+  local flags audit_std
+  for flags in ""; do for audit_std in $audit_stds; do
+    run "audit [$audit_std${flags:+ $flags}]" "$out/audit-$audit_std${flags:+-$flags}.log" python3 -I libcxx/utils/vocabulary_audit.py \
+      --std "$audit_std" --draft "$draft_dir" --sd6 libcxx/utils/sd6_lib_macros.txt --allow libcxx/utils/vocabulary_allowlist.txt \
       --clang "$llvm_dir/bin/clang++" --include "$inc" ${extra[@]+"${extra[@]}"} "--flags=$flags"
-  done
+  done; done
   # Overload sets: no function, member function or constructor accepts a number of arguments that no declaration
   # of the draft with that name does, and no declaration the draft specifies unconditionally noexcept lacks noexcept.
   run "audit overloads" "$out/audit-overloads.log" python3 -I libcxx/utils/overload_audit.py \

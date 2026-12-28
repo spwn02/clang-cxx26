@@ -63,3 +63,96 @@ name std::contracts::controls           # P4451R2 (adopted at Busios for C++26 a
 name std::contracts::controls::enforced # P4451R2, #545: the always-enforced contract label
 name std::get_scheduler_allocator       # P4453R1 (C++29), #547
 name std::get_scheduler_allocator_t     # P4453R1 (C++29), #547
+
+# Names of the staged C++29 papers that the n5054 draft (the one that `--std c++29` is run with) does not have.
+name std::alternative_info       # P2688R6 (pattern matching), #413
+name std::alternative_traits     # P2688R6 (pattern matching), #413
+name std::constexpr_error_str    # P2758R5 (messages at compile time)
+name std::constexpr_print_str    # P2758R5 (messages at compile time)
+name std::constexpr_warning_str  # P2758R5 (messages at compile time)
+name std::optional::get_ptr      # P4189R0, #553
+name std::is_noreturn            # P3549R1 (the bottom type)
+name std::is_noreturn_v          # P3549R1 (the bottom type)
+name std::noreturn_t             # P3549R1 (the bottom type)
+macro __cpp_lib_ranges_slice     # P3216R5, #552
+# P4380R1 (token sequence injection), names that the paper specifies or uses.
+name std::meta::argument_list_for
+name std::meta::argument_list_options
+name std::meta::as_lvalue
+name std::meta::clone_naming
+name std::meta::declaration_of
+name std::meta::forwarding_call_for
+name std::meta::is_binary_operation
+name std::meta::is_constant_expression
+name std::meta::is_declaration_spec
+name std::meta::list_builder
+name std::meta::macro_expansion_context
+name std::meta::make_noexcept
+name std::meta::make_override
+name std::meta::operands_of
+name std::meta::clone_naming::parameter_prefix
+name std::meta::punctuator_of
+name std::meta::queue_injection
+name std::meta::source_text_of
+name std::meta::str_lit
+name std::meta::stringize
+name std::meta::token_sequence::subseq
+name std::meta::template_argument_list_for
+name std::meta::template_list_options
+name std::meta::template_parameter_list_for
+name std::meta::clone_naming::template_parameter_prefix
+name std::meta::token_kind
+name std::meta::token_kind_of
+name std::meta::token_sequence
+name std::meta::tokenize
+# P4380R1: the enumerators of std::meta::punctuator. The paper leaves the list open (`enum class punctuator { /* ... */ };`)
+# and names some of them; the library has one for each punctuator of the language.
+name std::meta::punctuator::ampersand
+name std::meta::punctuator::ampersand_ampersand
+name std::meta::punctuator::ampersand_equals
+name std::meta::punctuator::arrow_star
+name std::meta::punctuator::caret_caret
+name std::meta::punctuator::caret_equals
+name std::meta::punctuator::colon
+name std::meta::punctuator::colon_colon
+name std::meta::punctuator::equals
+name std::meta::punctuator::equals_equals
+name std::meta::punctuator::exclamation
+name std::meta::punctuator::exclamation_equals
+name std::meta::punctuator::greater_equals
+name std::meta::punctuator::greater_greater
+name std::meta::punctuator::greater_greater_equals
+name std::meta::punctuator::left_brace
+name std::meta::punctuator::left_paren
+name std::meta::punctuator::left_splice
+name std::meta::punctuator::left_square
+name std::meta::punctuator::less_equals
+name std::meta::punctuator::less_less
+name std::meta::punctuator::less_less_equals
+name std::meta::punctuator::minus_equals
+name std::meta::punctuator::minus_minus
+name std::meta::punctuator::percent
+name std::meta::punctuator::percent_equals
+name std::meta::punctuator::period_star
+name std::meta::punctuator::pipe
+name std::meta::punctuator::pipe_equals
+name std::meta::punctuator::pipe_pipe
+name std::meta::punctuator::plus_equals
+name std::meta::punctuator::plus_plus
+name std::meta::punctuator::question
+name std::meta::punctuator::right_brace
+name std::meta::punctuator::right_paren
+name std::meta::punctuator::right_splice
+name std::meta::punctuator::right_square
+name std::meta::punctuator::semicolon
+name std::meta::punctuator::slash
+name std::meta::punctuator::slash_equals
+name std::meta::punctuator::spaceship
+name std::meta::punctuator::star
+name std::meta::punctuator::star_equals
+name std::meta::punctuator::tilde
+# P4380: names of the prototype of the author of the paper that are not in the text of R1.
+name std::meta::expand_at_instantiation  # ends the evaluation of a macro until the template is instantiated
+name std::meta::report_tokens            # prints tokens as a warning, for debugging
+name std::meta::test_expression          # parses tokens as an expression without diagnostics
+name std::meta::tokens_of                # the tokens of a sequence; older than token_sequence being a range
