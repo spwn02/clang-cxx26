@@ -1651,9 +1651,28 @@ static const Expr *SubstituteConstraintExpressionWithoutSatisfaction(
   // this may happen while we're comparing two templates' constraint
   // equivalence.
   std::optional<LocalInstantiationScope> ScopeForParameters;
+  // The constraint of a member template of a class template specialization
+  // names the parameters of the template that it was instantiated from. They
+  // have another depth than those of a declaration of the member of the
+  // specialization. (The substitution renumbers a type parameter; any other
+  // parameter is a declaration that it has to know.)
+  if (const auto *Template =
+          dyn_cast_or_null<RedeclarableTemplateDecl>(DeclInfo.getDecl());
+      Template && Template->getInstantiatedFromMemberTemplate()) {
+    while (const auto *From = Template->getInstantiatedFromMemberTemplate())
+      Template = From;
+    TemplateParameterList *Params = Template->getTemplateParameters();
+    ScopeForParameters.emplace(S, /*CombineWithOuterScope=*/true);
+    // (They are known where the template itself is instantiated.)
+    if (!ScopeForParameters->getInstantiationOfIfExists(Params->getParam(0)) &&
+        !S.SubstTemplateParams(Params, S.CurContext, MLTAL,
+                               /*EvaluateConstraints=*/false))
+      return nullptr;
+  }
   if (const NamedDecl *ND = DeclInfo.getDecl();
       ND && ND->isFunctionOrFunctionTemplate()) {
-    ScopeForParameters.emplace(S, /*CombineWithOuterScope=*/true);
+    if (!ScopeForParameters)
+      ScopeForParameters.emplace(S, /*CombineWithOuterScope=*/true);
     const FunctionDecl *FD = ND->getAsFunction();
     if (FunctionTemplateDecl *Template = FD->getDescribedFunctionTemplate();
         Template && Template->getInstantiatedFromMemberTemplate())
