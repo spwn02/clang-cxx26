@@ -826,13 +826,53 @@ bool onDirectiveLine(llvm::StringRef Code, unsigned Offset) {
   return Code.substr(Start).ltrim(" \t\f\v").starts_with("#");
 }
 
+// The proofs of the rename rule for identifiers in macro invocations that
+// hold whatever is renamed, by main-file offset: a token in an inactive
+// preprocessor region (the rest of the rename ignores inactive code too), a
+// quote token whose expansions resolve it to one symbol, and the location of
+// any decl's declaration or reference in the AST. Those locations are
+// collected once, when first asked.
+class MacroTokenProof {
+public:
+  explicit MacroTokenProof(ParsedAST &AST) : AST(AST) {}
+
+  bool inactive(unsigned Offset) const {
+    const std::vector<Range> &Skipped = AST.getMacros().SkippedRanges;
+    if (Skipped.empty())
+      return false;
+    const SourceManager &SM = AST.getSourceManager();
+    Position P =
+        offsetToPosition(SM.getBufferData(SM.getMainFileID()), Offset);
+    return llvm::any_of(Skipped, [&](const Range &R) { return R.contains(P); });
+  }
+
+  bool operator()(unsigned Offset) {
+    if (inactive(Offset))
+      return true;
+    const SourceManager &SM = AST.getSourceManager();
+    SourceLocation Loc = SM.getComposedLoc(SM.getMainFileID(), Offset);
+    if (const QuoteTokenTable::Resolution *R =
+            AST.getQuoteTokenTable().lookup(Loc, SM);
+        R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
+      return true;
+    if (!Referenced)
+      Referenced = referencedTokenOffsets(AST);
+    return Referenced->contains(Offset);
+  }
+
+private:
+  ParsedAST &AST;
+  std::optional<llvm::DenseSet<unsigned>> Referenced;
+};
+
 // The rename rule for identifiers in macro invocations of the main file: a
 // token spelled like the renamed symbol that nothing proves to be another
 // symbol's, or to be left alone by the macro, refuses the rename. Proven:
 // the location of any decl's declaration or reference in the AST (edited
 // when the decl is the renamed one), a quote token whose expansions resolve
-// it to one symbol, an agreeing reference record, or an invocation that
-// expanded and kept its records. Not considered: a token in an inactive
+// it to one symbol, an agreeing reference record, a member of an agreeing
+// link group (the join decides it), or an invocation that expanded and kept
+// its records. Not considered: a token in an inactive
 // preprocessor region (the rest of the rename ignores inactive code too),
 // and, for a function-local symbol, a token outside its function, unless it
 // is in a directive (a #define can be expanded inside the function).
@@ -843,31 +883,16 @@ llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
   if (!Identifier)
     return llvm::Error::success();
   const SourceManager &SM = AST.getSourceManager();
-  const QuoteTokenTable &QuoteTokens = AST.getQuoteTokenTable();
   llvm::StringRef Code = SM.getBufferData(SM.getMainFileID());
-  const std::vector<Range> &Skipped = AST.getMacros().SkippedRanges;
   std::optional<std::pair<unsigned, unsigned>> Scope =
       localSymbolScope(RenameDecl, SM);
-  auto Ignored = [&](unsigned Offset) {
-    if (Scope && (Offset < Scope->first || Offset > Scope->second) &&
-        !onDirectiveLine(Code, Offset))
-      return true;
-    if (Skipped.empty())
-      return false;
-    Position P = offsetToPosition(Code, Offset);
-    return llvm::any_of(Skipped, [&](const Range &R) { return R.contains(P); });
+  auto OutsideScope = [&](unsigned Offset) {
+    return Scope && (Offset < Scope->first || Offset > Scope->second) &&
+           !onDirectiveLine(Code, Offset);
   };
-  std::optional<llvm::DenseSet<unsigned>> Referenced;
+  MacroTokenProof AnySymbol(AST);
   auto Proven = [&](unsigned Offset) {
-    if (Ignored(Offset))
-      return true;
-    SourceLocation Loc = SM.getComposedLoc(SM.getMainFileID(), Offset);
-    if (const QuoteTokenTable::Resolution *R = QuoteTokens.lookup(Loc, SM);
-        R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
-      return true;
-    if (!Referenced)
-      Referenced = referencedTokenOffsets(AST);
-    return Referenced->contains(Offset);
+    return OutsideScope(Offset) || AnySymbol(Offset);
   };
   std::vector<MacroRecordTable::Unproven> Unproven =
       AST.getMacroRecordTable().unprovenOccurrences(
@@ -875,7 +900,7 @@ llvm::Error checkMacroInvocationTokens(ParsedAST &AST,
           AST.getTokens().spelledTokens(SM.getMainFileID()), SM, Proven);
   // Disagreeing records refuse before Proven is asked.
   llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
-    return Ignored(U.Offset);
+    return OutsideScope(U.Offset) || AnySymbol.inactive(U.Offset);
   });
   if (Unproven.empty())
     return llvm::Error::success();
@@ -927,6 +952,81 @@ llvm::Error applyMacroReferences(ParsedAST &AST, const NamedDecl &RenameDecl,
   });
   Kept.erase(llvm::unique(Kept), Kept.end());
   Locs = std::move(Kept);
+  return llvm::Error::success();
+}
+
+// The root of an agreeing link group (K4): its member that is a definition
+// and no use, the first in file order, as XRefs.cpp's linkRoot finds it. A
+// cycle has none.
+std::optional<MacroRecordTable::Extent>
+linkGroupRoot(const MacroRecordTable &Records,
+              llvm::ArrayRef<MacroRecordTable::Extent> Group,
+              const SourceManager &SM) {
+  for (const MacroRecordTable::Extent &M : Group)
+    if (!Records.link(SM.getComposedLoc(SM.getMainFileID(), M.Begin), SM))
+      return M;
+  return std::nullopt;
+}
+
+// Link records (K4) join the uses of a DSL-local name to the rename of the
+// declaration its definition names. After an entity rename's main-file
+// locations are computed (applyMacroReferences): an edit of a member that is
+// a definition of an agreeing group adds every member of the group, which
+// must be spelled OldName. An edit of a member of a disagreeing group, or of
+// one that is only a use while no definition of its group is edited, refuses
+// the rename: the rename would split the group.
+static llvm::Error joinMacroLinks(ParsedAST &AST, llvm::StringRef OldName,
+                                  llvm::StringRef MainFilePath,
+                                  std::vector<SourceLocation> &Locs) {
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  FileID Main = SM.getMainFileID();
+  llvm::StringRef Code = SM.getBufferData(Main);
+  // The groups that an edited definition joins, by their first member.
+  llvm::SmallSet<unsigned, 4> Joined;
+  std::vector<SourceLocation> Added, EditedUses;
+  for (SourceLocation Loc : Locs) {
+    // An edit is a member when it is the member's token.
+    std::optional<MacroRecordTable::Extent> Member =
+        Records.linkMember(Loc, SM);
+    if (!Member || SM.getFileOffset(Loc) != Member->Begin ||
+        !recordedToken(AST, *Member))
+      continue;
+    if (Records.linksDisagree(Loc, SM))
+      return macroRenameError(MainFilePath, extentOccurrence(SM, *Member),
+                              "the links at the token disagree");
+    if (!Records.isLinkDefinition(Loc, SM)) {
+      EditedUses.push_back(Loc);
+      continue;
+    }
+    llvm::SmallVector<MacroRecordTable::Extent, 4> Group =
+        Records.linkGroup(Loc, SM);
+    if (!Joined.insert(Group.front().Begin).second)
+      continue;
+    for (const MacroRecordTable::Extent &M : Group) {
+      if (Code.slice(M.Begin, M.End) != OldName)
+        return macroRenameError(MainFilePath, extentOccurrence(SM, M),
+                                "the linked tokens are spelled differently");
+      Added.push_back(SM.getComposedLoc(Main, M.Begin));
+    }
+  }
+  for (SourceLocation Use : EditedUses) {
+    if (Joined.count(Records.linkGroup(Use, SM).front().Begin))
+      continue;
+    if (std::optional<MacroRecordTable::Extent> Def = Records.link(Use, SM)) {
+      QuoteTokenOccurrence Linked = extentOccurrence(SM, *Def);
+      return macroRenameError(
+          MainFilePath, quoteOccurrence(SM, Use),
+          llvm::formatv("the token is linked to {0}:{1}, which is not renamed",
+                        Linked.Line, Linked.Column)
+              .str());
+    }
+  }
+  llvm::append_range(Locs, Added);
+  llvm::sort(Locs, [](SourceLocation L, SourceLocation R) {
+    return L.getRawEncoding() < R.getRawEncoding();
+  });
+  Locs.erase(llvm::unique(Locs), Locs.end());
   return llvm::Error::success();
 }
 
@@ -1267,6 +1367,97 @@ static bool mayBeValidIdentifier(llvm::StringRef Ident, bool AllowColon) {
   return true;
 }
 
+/// A rename started on a member of an agreeing link group whose definition
+/// names no C++ declaration: edits every member, main file only.
+///
+/// The group is a DSL-local name (K4), which no index knows. Every member
+/// must be spelled as the one at Loc. The new name only has to look like an
+/// identifier: the DSL decides what a name may be, so a C++ keyword is
+/// accepted. In the innermost invocation containing the group, a token
+/// spelled like the group that nothing proves refuses the rename, as for an
+/// entity rename (the group's members prove themselves); a token outside it
+/// is no concern of the group.
+static llvm::Expected<RenameResult>
+renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
+                     llvm::ArrayRef<MacroRecordTable::Extent> Group,
+                     llvm::StringRef NewName, llvm::StringRef MainFilePath) {
+  const SourceManager &SM = AST.getSourceManager();
+  FileID Main = SM.getMainFileID();
+  llvm::StringRef Code = SM.getBufferData(Main);
+  unsigned CursorOffset = SM.getFileOffset(Loc);
+  const MacroRecordTable::Extent *Cursor =
+      llvm::find_if(Group, [&](const MacroRecordTable::Extent &M) {
+        return M.Begin <= CursorOffset && CursorOffset < M.End;
+      });
+  if (Cursor == Group.end())
+    return makeError(ReasonToReject::NoSymbolFound);
+  llvm::StringRef OldName = Code.slice(Cursor->Begin, Cursor->End);
+  for (const MacroRecordTable::Extent &M : Group)
+    if (Code.slice(M.Begin, M.End) != OldName)
+      return macroRenameError(MainFilePath, extentOccurrence(SM, M),
+                              "the linked tokens are spelled differently");
+  if (NewName == OldName)
+    return makeError(ReasonToReject::SameName);
+  if (!mayBeValidIdentifier(NewName, /*AllowColon=*/false))
+    return makeError(InvalidName{InvalidName::BadIdentifier, NewName.str()});
+
+  // The innermost invocation containing every member (the members' own
+  // stretch if the scan finds none).
+  unsigned First = Group.front().Begin, Last = Group.front().End;
+  for (const MacroRecordTable::Extent &M : Group) {
+    First = std::min(First, M.Begin);
+    Last = std::max(Last, M.End);
+  }
+  llvm::ArrayRef<syntax::Token> Spelled = AST.getTokens().spelledTokens(Main);
+  std::optional<std::pair<unsigned, unsigned>> Invocation;
+  for (const std::pair<unsigned, unsigned> &E :
+       macroInvocationExtents(Spelled, SM))
+    if (E.first <= First && Last <= E.second &&
+        (!Invocation ||
+         E.second - E.first < Invocation->second - Invocation->first))
+      Invocation = E;
+  if (!Invocation)
+    Invocation = {First, Last};
+  auto Outside = [&](unsigned Offset) {
+    return Offset < Invocation->first || Offset >= Invocation->second;
+  };
+  MacroTokenProof AnySymbol(AST);
+  auto Proven = [&](unsigned Offset) {
+    return Outside(Offset) || AnySymbol(Offset);
+  };
+  std::vector<MacroRecordTable::Unproven> Unproven =
+      AST.getMacroRecordTable().unprovenOccurrences(OldName, Spelled, SM,
+                                                    Proven);
+  // Disagreeing records refuse before Proven is asked.
+  llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
+    return Outside(U.Offset) || AnySymbol.inactive(U.Offset);
+  });
+  if (!Unproven.empty())
+    return macroRenameError(
+        MainFilePath,
+        quoteOccurrence(SM, SM.getComposedLoc(Main, Unproven.front().Offset)),
+        Unproven.front().Reason);
+
+  tooling::Replacements Replacements;
+  for (const MacroRecordTable::Extent &M : Group)
+    if (auto Err = Replacements.add(tooling::Replacement(
+            SM,
+            CharSourceRange::getCharRange(SM.getComposedLoc(Main, M.Begin),
+                                          SM.getComposedLoc(Main, M.End)),
+            NewName)))
+      return std::move(Err);
+  RenameResult Result;
+  Result.Target = extentRange(*Cursor, SM);
+  Result.Placeholder = OldName.str();
+  Edit MainFileEdits(Code, std::move(Replacements));
+  for (const TextEdit &TE : MainFileEdits.asTextEdits())
+    Result.LocalChanges.push_back(TE.range);
+  // No other file can name the group: the main file's edits are complete.
+  Result.GlobalChanges =
+      FileEdits({std::make_pair(MainFilePath, std::move(MainFileEdits))});
+  return Result;
+}
+
 std::string getName(const NamedDecl &RenameDecl) {
   if (const auto *MD = dyn_cast<ObjCMethodDecl>(&RenameDecl))
     return MD->getSelector().getAsString();
@@ -1549,6 +1740,9 @@ renameWithinFile(ParsedAST &AST, const NamedDecl &RenameDecl,
       Locs.push_back(*RenameLoc);
   llvm::append_range(Locs, QuoteEdits);
   if (auto Err = applyMacroReferences(AST, RenameDecl, MainFilePath, Locs))
+    return std::move(Err);
+  if (auto Err = joinMacroLinks(AST, RenameDecl.getDeclName().getAsString(),
+                                MainFilePath, Locs))
     return std::move(Err);
   if (const auto *MD = dyn_cast<ObjCMethodDecl>(&RenameDecl)) {
     // The custom ObjC selector logic doesn't handle the zero arg selector
@@ -1860,11 +2054,52 @@ llvm::Expected<RenameResult> rename(const RenameInputs &RInputs) {
     return Loc.takeError();
   Range CurrentIdentifier;
   llvm::DenseSet<const NamedDecl *> DeclsUnderCursor;
+  const MacroRecordTable &MacroRecords = AST.getMacroRecordTable();
+  // A macro's link records (K4) come first: the token is a definition or a
+  // use of a DSL-local name.
+  std::optional<MacroRecordTable::Extent> LinkMember =
+      MacroRecords.linkMember(*Loc, AST.getTokens());
   // A macro's reference record at the token (K3) says what the token means;
   // this also covers a token that is no identifier, such as `for`.
   MacroRecordTable::ReferenceLookup Recorded =
-      AST.getMacroRecordTable().referenceTouching(*Loc, AST.getTokens());
-  if (Recorded.Disagree || Recorded.Ref) {
+      LinkMember ? MacroRecordTable::ReferenceLookup()
+                 : MacroRecords.referenceTouching(*Loc, AST.getTokens());
+  if (LinkMember) {
+    SourceLocation MemberLoc =
+        SM.getComposedLoc(SM.getMainFileID(), LinkMember->Begin);
+    if (MacroRecords.linksDisagree(MemberLoc, SM))
+      return macroRenameError(RInputs.MainFilePath,
+                              extentOccurrence(SM, *LinkMember),
+                              "the links at the token disagree");
+    llvm::SmallVector<MacroRecordTable::Extent, 4> Group =
+        MacroRecords.linkGroup(MemberLoc, SM);
+    // A group whose root names a declaration is that declaration's: the
+    // rename is the one started at the root, and the join edits the token.
+    const NamedDecl *Linked = nullptr;
+    if (std::optional<MacroRecordTable::Extent> Root =
+            linkGroupRoot(MacroRecords, Group, SM)) {
+      SourceLocation RootLoc =
+          SM.getComposedLoc(SM.getMainFileID(), Root->Begin);
+      // A reference record at the root that renames its entity through the
+      // token, but cannot, names no declaration (linkedDeclaration), and the
+      // token is no DSL-local name either: K3's refusal.
+      MacroRecordTable::ReferenceLookup RootRecord =
+          MacroRecords.referenceAt(RootLoc, SM);
+      if (RootRecord.Ref && RootRecord.Ref->RenameThrough)
+        if (std::optional<std::string> Refusal = renameThroughRefusal(
+                AST, RootRecord.Ref->Range,
+                RootRecord.Ref->Entity->getDeclName().getAsString()))
+          return macroRenameError(RInputs.MainFilePath,
+                                  extentOccurrence(SM, RootRecord.Range),
+                                  *Refusal);
+      Linked = linkedDeclaration(AST, RootLoc);
+    }
+    if (!Linked)
+      return renameMacroLinkGroup(AST, MemberLoc, Group, RInputs.NewName,
+                                  RInputs.MainFilePath);
+    CurrentIdentifier = extentRange(*LinkMember, SM);
+    DeclsUnderCursor.insert(canonicalRenameDecl(Linked));
+  } else if (Recorded.Disagree || Recorded.Ref) {
     QuoteTokenOccurrence Occurrence = extentOccurrence(SM, Recorded.Range);
     if (Recorded.Disagree)
       return macroRenameError(RInputs.MainFilePath, Occurrence,

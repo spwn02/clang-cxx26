@@ -137,7 +137,10 @@ public:
   bool linksDisagree(SourceLocation Loc, const SourceManager &SM) const;
   /// True when Loc covers the definition of an agreeing link.
   bool isLinkDefinition(SourceLocation Loc, const SourceManager &SM) const;
-  /// The cursor variants of the four members above. They try the spelled
+  /// The member (a definition or a use, agreeing or not) covering Loc.
+  std::optional<Extent> linkMember(SourceLocation Loc,
+                                   const SourceManager &SM) const;
+  /// The cursor variants of the five members above. They try the spelled
   /// token on the cursor's right, then the one on its left, as
   /// referenceTouching does; the first token a member (agreeing or not)
   /// covers decides. With no token touching the cursor, Loc itself.
@@ -148,18 +151,23 @@ public:
   bool linksDisagree(SourceLocation Loc, const syntax::TokenBuffer &TB) const;
   bool isLinkDefinition(SourceLocation Loc,
                         const syntax::TokenBuffer &TB) const;
+  std::optional<Extent> linkMember(SourceLocation Loc,
+                                   const syntax::TokenBuffer &TB) const;
   struct Unproven {
     unsigned Offset;
     std::string Reason;
   };
-  /// The identifier tokens spelled Name inside invocation extents (Spelled
-  /// is the main file's spelled tokens, scanned by macroInvocationExtents)
-  /// that a rename of Name cannot prove, in file order, each with the reason.
-  /// The innermost extent decides. A token is proven when an agreeing
-  /// reference record covers it, when Proven(its offset) holds, or when its
-  /// invocation expanded (status 0, statuses 3 ignored) and kept all its
-  /// records. A token covered by disagreeing reference records is never
-  /// proven.
+  /// The tokens spelled Name inside invocation extents (Spelled is the main
+  /// file's spelled tokens, scanned by macroInvocationExtents) that a rename
+  /// of Name cannot prove, in file order, each with the reason. Name is
+  /// spelled like an identifier; the tokens are identifiers, or keywords (a
+  /// DSL-local name can be spelled like one). The innermost extent decides. A
+  /// token is proven when an agreeing reference record covers it, when a
+  /// member of an agreeing link group covers it (the group's rename decides
+  /// it), when Proven(its offset) holds, or when its invocation expanded
+  /// (status 0, statuses 3 ignored) and kept all its records. A token covered
+  /// by disagreeing reference records is never proven; disagreeing links
+  /// prove nothing.
   std::vector<Unproven>
   unprovenOccurrences(llvm::StringRef Name,
                       llvm::ArrayRef<syntax::Token> Spelled,

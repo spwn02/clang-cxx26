@@ -455,6 +455,14 @@ bool MacroRecordTable::isLinkDefinition(SourceLocation Loc,
 }
 
 std::optional<MacroRecordTable::Extent>
+MacroRecordTable::linkMember(SourceLocation Loc,
+                             const SourceManager &SM) const {
+  if (const LinkMember *M = linkMemberAt(Loc, SM))
+    return M->Range;
+  return std::nullopt;
+}
+
+std::optional<MacroRecordTable::Extent>
 MacroRecordTable::link(SourceLocation Loc,
                        const syntax::TokenBuffer &TB) const {
   return link(linkTouching(Loc, TB), TB.sourceManager());
@@ -476,6 +484,12 @@ bool MacroRecordTable::isLinkDefinition(SourceLocation Loc,
   return isLinkDefinition(linkTouching(Loc, TB), TB.sourceManager());
 }
 
+std::optional<MacroRecordTable::Extent>
+MacroRecordTable::linkMember(SourceLocation Loc,
+                             const syntax::TokenBuffer &TB) const {
+  return linkMember(linkTouching(Loc, TB), TB.sourceManager());
+}
+
 std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
     llvm::StringRef Name, llvm::ArrayRef<syntax::Token> Spelled,
     const SourceManager &SM,
@@ -483,7 +497,8 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
   std::vector<Unproven> Result;
   std::optional<std::vector<std::pair<unsigned, unsigned>>> Extents;
   for (const syntax::Token &Tok : Spelled) {
-    if ((Tok.kind() != tok::identifier && Tok.kind() != tok::raw_identifier) ||
+    if ((!tok::isAnyIdentifier(Tok.kind()) &&
+         !tok::getKeywordSpelling(Tok.kind())) ||
         Tok.text(SM) != Name)
       continue;
     if (!Extents)
@@ -502,7 +517,14 @@ std::vector<MacroRecordTable::Unproven> MacroRecordTable::unprovenOccurrences(
       Result.push_back({Offset, "the records at the token disagree"});
       continue;
     }
-    if (Records.Ref || Proven(Offset))
+    if (Records.Ref)
+      continue;
+    // A member of an agreeing link group is a DSL-local name (K4): its
+    // group's rename decides it, and no other rename edits it.
+    if (const LinkMember *M = linkMemberAt(Tok.location(), SM);
+        M && !LinkGroups[M->Group].Disagree)
+      continue;
+    if (Proven(Offset))
       continue;
     // What the invocation's records say about a token they do not cover.
     const Invocation *I = invocationAt(Innermost->first);
