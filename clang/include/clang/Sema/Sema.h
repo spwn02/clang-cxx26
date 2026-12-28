@@ -7623,7 +7623,15 @@ public:
     /// see the KNOWN BUG comment above HandleImmediateInvocations in
     /// SemaExpr.cpp for why both need this context to remain
     /// ImmediateFunctionContext but need opposite bailout behavior from it.
-    bool IsSynthesizedConstexprVarInitContext = false;
+    bool IsSynthesizedConstexprVarInitContext : 1 = false;
+
+    /// Whether the immediate invocations in a default argument or a default
+    /// member initializer are evaluated where they are written, and not where
+    /// the initializer is used: those in code that is not made again for the
+    /// use (see EnsureImmediateInvocationInDefaultArgs), like the body of a
+    /// member function of a local class, and the subject and the patterns of a
+    /// match, which the variables of the patterns are initialized with.
+    bool EvaluatesImmediateInvocationsWhereWritten : 1 = false;
 
     /// True iff this record was pushed by BuildCXXDefaultInitExpr rebuilding
     /// a default member initializer that CWG2631 treats as its own,
@@ -9290,9 +9298,42 @@ public:
   bool isCheckingDefaultArgumentOrInitializer() const {
     const ExpressionEvaluationContextRecord &Ctx = currentEvaluationContext();
     return (Ctx.Context ==
-            ExpressionEvaluationContext::PotentiallyEvaluatedIfUsed) ||
+                ExpressionEvaluationContext::PotentiallyEvaluatedIfUsed &&
+            !Ctx.EvaluatesImmediateInvocationsWhereWritten) ||
            Ctx.IsCurrentlyCheckingDefaultArgumentOrInitializer;
   }
+
+  /// Whether the immediate invocations of the code that is analyzed while this
+  /// is alive are evaluated where they are written (see
+  /// ExpressionEvaluationContextRecord).
+  class ImmediateInvocationsWhereWrittenRAII {
+    Sema &S;
+    size_t Record;
+    bool Saved;
+
+  public:
+    explicit ImmediateInvocationsWhereWrittenRAII(Sema &S, bool Value = true)
+        : S(S), Record(S.ExprEvalContexts.size() - 1),
+          Saved(S.ExprEvalContexts.back()
+                    .EvaluatesImmediateInvocationsWhereWritten) {
+      S.ExprEvalContexts.back().EvaluatesImmediateInvocationsWhereWritten =
+          Value;
+    }
+    ~ImmediateInvocationsWhereWrittenRAII() {
+      S.ExprEvalContexts[Record].EvaluatesImmediateInvocationsWhereWritten =
+          Saved;
+    }
+    ImmediateInvocationsWhereWrittenRAII(
+        const ImmediateInvocationsWhereWrittenRAII &) = delete;
+    ImmediateInvocationsWhereWrittenRAII &
+    operator=(const ImmediateInvocationsWhereWrittenRAII &) = delete;
+  };
+
+  /// The immediate invocations of the current context are those of the
+  /// expression that the context is a part of: they can be subexpressions of
+  /// an immediate invocation, which is not known before the expression is
+  /// complete.
+  void leaveImmediateInvocationsToParentContext();
 
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
   InnermostDeclarationWithDelayedImmediateInvocations() const {

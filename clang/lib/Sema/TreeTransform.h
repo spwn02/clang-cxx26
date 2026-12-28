@@ -20919,6 +20919,13 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
     DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
+  // The immediate invocations in the subject, the pattern and the guard are
+  // evaluated here, in a default argument as well, and those in the code that
+  // follows where that of the statement are.
+  const bool RestWhereWritten = getSema()
+                                    .currentEvaluationContext()
+                                    .EvaluatesImmediateInvocationsWhereWritten;
+  Sema::ImmediateInvocationsWhereWrittenRAII WhereWritten(getSema());
   // The bindings of a test that is an expression (`match (e, case int q)`) are
   // its own, like those of a match with arms: each element of a pack expansion
   // that the test is the operand of makes its own, and a scope shared by them
@@ -21105,10 +21112,13 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
         }
       }
 
+      std::optional<Sema::ImmediateInvocationsWhereWrittenRAII> InRest;
+      InRest.emplace(getSema(), RestWhereWritten);
       CaseConditionTransformResult TransformedContinuation =
           getDerived().TransformCaseConditionChain(
               Continuation, Handler, Increment, SelectConstexprHandler,
               CandidatePrefix);
+      InRest.reset();
       if (TransformedContinuation.Invalid) {
         // What the code of this candidate gets wrong is not what the code of
         // the other candidates gets wrong (a member that the type of one of the
@@ -21249,11 +21259,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // theirs, and those of the expression that the match is an operand of are
   // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
   // and not odr-used, in a lambda without a capture).
-  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
-  if (!getSema().ExprEvalContexts.back().isUnevaluated())
-    MatchEvaluation.emplace(getSema(),
-                            getSema().ExprEvalContexts.back().Context,
-                            Sema::ReuseLambdaContextDecl);
+  EnterMatchEvaluationContext MatchEvaluation(getSema());
   StmtResult Init = getDerived().TransformStmt(E->getInitStmt());
   if (Init.isInvalid())
     return ExprError();
@@ -21657,6 +21663,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // ActOnMatchExprHandler: the conversion is made inside the full-expression
     // of the handler, and the temporaries of the handler are destroyed after
     // it (the member of a temporary that is read for the result).
+    InHandlerOfMatch InHandler(getSema());
     StmtResult Handler = getDerived().TransformCaseHandler(
         Case.Handler,
         !E->isStatement() && !DeferHandlerChecking && !SelectionUndecided &&

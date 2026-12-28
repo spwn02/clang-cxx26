@@ -4321,6 +4321,7 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
   assert(Tok.is(tok::kw_case) && "not a case condition");
   SourceLocation CaseLoc = ConsumeToken();
   ParseScope MatchTestScope(this, Scope::DeclScope);
+  Sema::ImmediateInvocationsWhereWrittenRAII WhereWritten(Actions);
   ActionResult<MatchPattern *> ParsedPattern =
       ParsePattern(/*AllowPackExpansion=*/false, /*StopAtEqual=*/true);
   if (ParsedPattern.isInvalid())
@@ -4618,14 +4619,7 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   // The variables of the match belong to it, not to the namespace or the class
   // it is written in.
   Sema::MatchBodyContextRAII MatchBody(Actions, MatchLoc);
-  // The subject, the patterns and the handlers hold full-expressions of their
-  // own. What the expression that the match is an operand of has to clean up
-  // (the temporaries in front of the match), and the odr-uses in it, are not
-  // finished by them (see TreeTransform::TransformMatchSelectExpr).
-  std::optional<EnterExpressionEvaluationContext> MatchEvaluation;
-  if (!Actions.currentEvaluationContext().isUnevaluated())
-    MatchEvaluation.emplace(Actions, Actions.currentEvaluationContext().Context,
-                            Sema::ReuseLambdaContextDecl);
+  EnterMatchEvaluationContext MatchEvaluation(Actions);
   bool IsConstexpr = TryConsumeToken(tok::kw_constexpr);
 
   // The statements in the init-statement and in the subjects are transformed by
@@ -5109,6 +5103,7 @@ ExprResult Parser::ParseMatchTestExpression() {
   SourceLocation MatchLoc = ConsumeToken();
   ParseScope MatchTestScope(this, Scope::DeclScope);
   Sema::MatchBodyContextRAII MatchBody(Actions, MatchLoc);
+  Sema::ImmediateInvocationsWhereWrittenRAII WhereWritten(Actions);
   BalancedDelimiterTracker Parens(*this, tok::l_paren);
   if (Parens.expectAndConsume())
     return ExprError();
@@ -5502,6 +5497,7 @@ StmtResult Parser::ParseMatchHandler(TypeLoc OrigResultType, QualType &RetTy,
                                      bool IsStatement,
                                      SourceLocation &NotReturnLoc,
                                      bool DeferSemanticChecking) {
+  InHandlerOfMatch InHandler(Actions);
   if (IsStatement)
     return ParseStatement();
 

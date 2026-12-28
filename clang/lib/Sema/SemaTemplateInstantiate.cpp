@@ -6592,6 +6592,12 @@ ExprResult Sema::ExpandDeferredMatchSelectExpr(MatchSelectExpr *E) {
   Ctx.Entity = cast<Decl>(CurContext);
   ScopedCodeSynthesisContext SynthesisContext(*this, Ctx);
   LocalInstantiationScope Scope(*this);
+  // The current context is the one that the match was entered with, and the
+  // match enters one of its own again: its handlers belong to the expression
+  // around both.
+  std::optional<InHandlerOfMatch> HandlersAreOutside;
+  if (!currentEvaluationContext().isUnevaluated())
+    HandlersAreOutside.emplace(*this);
   MultiLevelTemplateArgumentList TemplateArgs;
   TemplateInstantiator Instantiator(*this, TemplateArgs, E->getMatchLoc(),
                                     DeclarationName());
@@ -6663,6 +6669,13 @@ bool Sema::ExpandMatchCondition(ConditionResult &Condition, SourceLocation Loc,
   assert(
       (Kind == ConditionKind::Boolean || Kind == ConditionKind::ConstexprIf) &&
       "unsupported case-condition kind");
+  // (A condition that is expanded is not made again where a default argument
+  // is used, see EnsureImmediateInvocationInDefaultArgs: the immediate
+  // invocations in it and in the handler are evaluated here.)
+  std::optional<EnterExpressionEvaluationContext> Expansion;
+  if (isCheckingDefaultArgumentOrInitializer())
+    Expansion.emplace(*this, ExpressionEvaluationContext::PotentiallyEvaluated,
+                      ReuseLambdaContextDecl);
   CodeSynthesisContext Ctx;
   Ctx.Kind = CodeSynthesisContext::PatternMatchingExpansion;
   Ctx.PointOfInstantiation = Loc;

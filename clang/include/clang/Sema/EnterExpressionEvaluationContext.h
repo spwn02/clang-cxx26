@@ -64,6 +64,53 @@ public:
   }
 };
 
+/// RAII object that enters the context of a match. The subject, the patterns
+/// and the handlers hold full-expressions of their own: what the expression
+/// that the match is an operand of has to clean up (the temporaries in front of
+/// the match), and the odr-uses in it, are not finished by them. The immediate
+/// invocations are those of the enclosing expression.
+///
+/// In a default argument or a default member initializer the subject and the
+/// patterns are not made again where it is used: a handler is, see
+/// InHandlerOfMatch.
+class EnterMatchEvaluationContext {
+  Sema &Actions;
+  bool Entered;
+
+public:
+  explicit EnterMatchEvaluationContext(Sema &Actions)
+      : Actions(Actions),
+        Entered(!Actions.currentEvaluationContext().isUnevaluated()) {
+    if (!Entered)
+      return;
+    Actions.PushExpressionEvaluationContext(
+        Actions.currentEvaluationContext().Context,
+        Sema::ReuseLambdaContextDecl);
+    Actions.currentEvaluationContext()
+        .EvaluatesImmediateInvocationsWhereWritten = true;
+  }
+  ~EnterMatchEvaluationContext() {
+    if (!Entered)
+      return;
+    Actions.leaveImmediateInvocationsToParentContext();
+    Actions.PopExpressionEvaluationContext();
+  }
+  EnterMatchEvaluationContext(const EnterMatchEvaluationContext &) = delete;
+  EnterMatchEvaluationContext &
+  operator=(const EnterMatchEvaluationContext &) = delete;
+};
+
+/// RAII object for the handler of a match (see EnterMatchEvaluationContext):
+/// what its value depends on is evaluated where that of the match is.
+class InHandlerOfMatch {
+  Sema::ImmediateInvocationsWhereWrittenRAII WhereWritten;
+
+public:
+  explicit InHandlerOfMatch(Sema &Actions)
+      : WhereWritten(Actions, Actions.parentEvaluationContext()
+                                  .EvaluatesImmediateInvocationsWhereWritten) {}
+};
+
 /// RAII object that enters a new function expression evaluation context.
 class EnterExpressionEvaluationContextForFunction {
   Sema &Actions;

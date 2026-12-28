@@ -5799,6 +5799,7 @@ struct ImmediateCallVisitor : DynamicRecursiveASTVisitor {
   const ASTContext &Context;
   ImmediateCallVisitor(const ASTContext &Ctx) : Context(Ctx) {
     ShouldVisitImplicitCode = true;
+    ShouldVisitCaseConditionInstantiations = true;
   }
 
   bool HasImmediateCalls = false;
@@ -5862,6 +5863,191 @@ struct EnsureImmediateInvocationInDefaultArgs
   // FIXME: Immediate calls in capture initializers should be transformed.
   ExprResult TransformLambdaExpr(LambdaExpr *E) { return E; }
   ExprResult TransformBlockExpr(BlockExpr *E) { return E; }
+
+  // The declarations in the body of a do-expression are not made again: they
+  // are in the function that holds the body, and what is made (the variable
+  // that holds the subject of a match, and those of its patterns) is declared
+  // there too, not in the function that uses the default argument.
+  DeclContext *getContextOfBodyInDeclaration(Expr *E) {
+    const VarDecl *Subject = nullptr;
+    if (const auto *Test = dyn_cast<MatchTestExpr>(E))
+      Subject = Test->getHoldingVar();
+    else if (const auto *Select = dyn_cast<MatchSelectExpr>(E))
+      Subject = Select->getHoldingVar();
+    if (Subject && isDoExprBodyContext(Subject->getDeclContext()))
+      return const_cast<DeclContext *>(Subject->getDeclContext());
+    return getHiddenBodyOf(E);
+  }
+
+  // The variables that the patterns of a match and of a case condition declare
+  // are not made again either: the subject, the patterns and the guards are
+  // complete (the immediate invocations in them are evaluated where they are
+  // written), and the handlers, which name the variables, are transformed.
+  ExprResult TransformMatchSelectExpr(MatchSelectExpr *E) {
+    SmallVector<MatchCaseInstantiation, 8> Arms(E->getCaseInstantiations());
+    bool Changed = false;
+    {
+      std::optional<Sema::ContextRAII> DeclarationContext;
+      if (DeclContext *DC = getContextOfBodyInDeclaration(E))
+        DeclarationContext.emplace(SemaRef, DC, /*NewThisContext=*/false);
+      Sema::MatchBodyContextRAII MatchBody(SemaRef, E->getMatchLoc());
+      EnterMatchEvaluationContext MatchEvaluation(SemaRef);
+      InHandlerOfMatch InHandler(SemaRef);
+      QualType ResultType = E->getType();
+      if (E->isLValue())
+        ResultType = SemaRef.Context.getLValueReferenceType(ResultType);
+      else if (E->isXValue())
+        ResultType = SemaRef.Context.getRValueReferenceType(ResultType);
+      for (MatchCaseInstantiation &Arm : Arms) {
+        ImmediateCallVisitor Visitor(SemaRef.Context);
+        Visitor.TraverseStmt(Arm.Handler);
+        if (!Visitor.HasImmediateCalls)
+          continue;
+        auto *Value = dyn_cast<Expr>(Arm.Handler);
+        bool IsResult = Value && !E->isStatement() && !Arm.isNonReturning();
+        StmtResult Handler = TransformStmt(
+            Arm.Handler, IsResult ? StmtDiscardKind::ConvertedByCaller
+                                  : StmtDiscardKind::NotDiscarded);
+        if (Handler.isUsable() && IsResult)
+          Handler = SemaRef.ActOnMatchExprHandler(
+              E->getOrigResultType(), ResultType, cast<Expr>(Handler.get()));
+        else if (Handler.isUsable() && Value && !E->isStatement())
+          Handler = SemaRef.ActOnExprStmt(cast<Expr>(Handler.get()),
+                                          /*DiscardedValue=*/true);
+        if (Handler.isInvalid())
+          return ExprError();
+        Arm.Handler = Handler.get();
+        Changed = true;
+      }
+    }
+    if (Changed)
+      E = MatchSelectExpr::Create(
+          SemaRef.Context, E->getInitStmt(), E->getHoldingVar(),
+          E->getSubject(), E->getMatchLoc(), E->isConstexpr(), E->isStatement(),
+          E->hasSubjectProduct(), E->isFullyCovered(), E->getOrigResultType(),
+          E->getType(), E->getPreamble(), E->getCases(), Arms, E->getBraces());
+    SemaRef.noteSubjectCleanups(E);
+    return SemaRef.MaybeBindToTemporary(E);
+  }
+
+  ExprResult TransformMatchTestExpr(MatchTestExpr *E) {
+    SemaRef.Cleanup.setExprNeedsCleanups(true);
+    return E;
+  }
+  ExprResult TransformCaseConditionExpr(CaseConditionExpr *E) { return E; }
+
+  // A case condition, with the code that follows it: the rest of the condition,
+  // the handler and the increment of the statement.
+  ExprResult
+  TransformMatchTestExpr(MatchTestExpr *E, Stmt *Handler, Expr *Increment,
+                         bool SelectConstexprHandler = false,
+                         ArrayRef<CaseConditionElement> Continuation = {},
+                         Stmt **SelectedHandler = nullptr,
+                         Expr **SelectedIncrement = nullptr,
+                         Expr *ConstexprPrefix = nullptr) {
+    if (!SelectedHandler)
+      return E;
+    CaseConditionTransformResult Rest{nullptr, nullptr, nullptr, false};
+    if (E->getInstantiations().size() == 1 &&
+        E->getInstantiations().front().Condition)
+      Rest = TransformCaseConditionChain(
+          E->getInstantiations().front().Condition, Handler, Increment,
+          /*SelectConstexprHandler=*/false);
+    else
+      Rest = TransformCaseConditionChain(Continuation, Handler, Increment,
+                                         /*SelectConstexprHandler=*/false,
+                                         /*ConstexprPrefix=*/nullptr);
+    if (Rest.Invalid)
+      return ExprError();
+    *SelectedHandler = Rest.Handler;
+    if (SelectedIncrement)
+      *SelectedIncrement = Rest.Increment;
+    MatchTestInstantiation Instantiation{E->getPattern(),
+                                         E->getIfLoc(),
+                                         E->getGuard(),
+                                         E->getPatternInstantiation(),
+                                         E->isPatternIrrefutable(),
+                                         Rest.Condition,
+                                         Rest.Handler,
+                                         Rest.Increment};
+    return SemaRef.ActOnCaseConditionExpr(
+        E->getHoldingVar(), E->getSubject(), E->getMatchLoc(), E->getPattern(),
+        E->getPatternInstantiation(), E->isPatternIrrefutable(),
+        /*NeedsCaseInstantiation=*/false, ArrayRef(Instantiation),
+        /*HasSemanticInstantiations=*/true);
+  }
+
+  // The handler of a case condition that is expanded is that of the expansions,
+  // which are complete (see Sema::ExpandMatchCondition).
+  CaseConditionTransformResult
+  transformCaseCondition(Expr *Condition, Stmt *Handler, Expr *Increment) {
+    if (hasExpandedCaseConditionHandler(Condition, Handler))
+      return {Condition, Handler, Increment, false};
+    CaseConditionTransformResult Result = TransformCaseConditionChain(
+        Condition, Handler, Increment, /*SelectConstexprHandler=*/false);
+    if (Result.Invalid)
+      return Result;
+    Sema::ConditionResult Checked = SemaRef.ActOnCondition(
+        nullptr, Condition->getBeginLoc(), Result.Condition,
+        Sema::ConditionKind::Boolean, /*MissingOK=*/false);
+    if (Checked.isInvalid())
+      return {nullptr, nullptr, nullptr, true};
+    Result.Condition = Checked.get().second;
+    return Result;
+  }
+
+  StmtResult TransformIfStmt(IfStmt *S) {
+    if (!MatchTestExpr::containsCaseCondition(S->getCond()))
+      return TreeTransform::TransformIfStmt(S);
+    StmtResult Init = TransformStmt(S->getInit());
+    if (Init.isInvalid())
+      return StmtError();
+    // (A constexpr condition has selected its handler.)
+    CaseConditionTransformResult Condition{S->getCond(), S->getThen(), nullptr,
+                                           false};
+    if (!S->isConstexpr())
+      Condition = transformCaseCondition(S->getCond(), S->getThen(), nullptr);
+    else if (StmtResult Then = TransformStmt(S->getThen()); Then.isInvalid())
+      Condition.Invalid = true;
+    else
+      Condition.Handler = Then.get();
+    if (Condition.Invalid)
+      return StmtError();
+    StmtResult Else = TransformStmt(S->getElse());
+    if (Else.isInvalid())
+      return StmtError();
+    return IfStmt::Create(
+        SemaRef.Context, S->getIfLoc(), S->getStatementKind(), Init.get(),
+        S->getConditionVariable(), Condition.Condition, S->getLParenLoc(),
+        S->getRParenLoc(), Condition.Handler, S->getElseLoc(), Else.get());
+  }
+  StmtResult TransformWhileStmt(WhileStmt *S) {
+    if (!MatchTestExpr::containsCaseCondition(S->getCond()))
+      return TreeTransform::TransformWhileStmt(S);
+    CaseConditionTransformResult Condition =
+        transformCaseCondition(S->getCond(), S->getBody(), nullptr);
+    if (Condition.Invalid)
+      return StmtError();
+    return WhileStmt::Create(SemaRef.Context, S->getConditionVariable(),
+                             Condition.Condition, Condition.Handler,
+                             S->getWhileLoc(), S->getLParenLoc(),
+                             S->getRParenLoc());
+  }
+  StmtResult TransformForStmt(ForStmt *S) {
+    if (!MatchTestExpr::containsCaseCondition(S->getCond()))
+      return TreeTransform::TransformForStmt(S);
+    StmtResult Init = TransformStmt(S->getInit());
+    if (Init.isInvalid())
+      return StmtError();
+    CaseConditionTransformResult Condition =
+        transformCaseCondition(S->getCond(), S->getBody(), S->getInc());
+    if (Condition.Invalid)
+      return StmtError();
+    return new (SemaRef.Context) ForStmt(
+        SemaRef.Context, Init.get(), Condition.Condition,
+        S->getConditionVariable(), Condition.Increment, Condition.Handler,
+        S->getForLoc(), S->getLParenLoc(), S->getRParenLoc());
+  }
 
   // Make sure we don't rebuild the this pointer as it would
   // cause it to incorrectly point it to the outermost class
@@ -20312,7 +20498,23 @@ Sema::PushExpressionEvaluationContext(
     ExpressionEvaluationContext NewContext, ReuseLambdaContextDecl_t,
     ExpressionEvaluationContextRecord::ExpressionKind ExprContext) {
   Decl *ClosureContextDecl = ExprEvalContexts.back().ManglingContextDecl;
+  bool WhereWritten =
+      ExprEvalContexts.back().EvaluatesImmediateInvocationsWhereWritten;
   PushExpressionEvaluationContext(NewContext, ClosureContextDecl, ExprContext);
+  ExprEvalContexts.back().EvaluatesImmediateInvocationsWhereWritten =
+      WhereWritten;
+}
+
+void Sema::leaveImmediateInvocationsToParentContext() {
+  ExpressionEvaluationContextRecord &Current = currentEvaluationContext();
+  ExpressionEvaluationContextRecord &Parent = parentEvaluationContext();
+  Parent.ImmediateInvocationCandidates.append(
+      Current.ImmediateInvocationCandidates);
+  Parent.ReferenceToConsteval.insert_range(Current.ReferenceToConsteval);
+  Parent.ConstevalOnly.insert_range(Current.ConstevalOnly);
+  Current.ImmediateInvocationCandidates.clear();
+  Current.ReferenceToConsteval.clear();
+  Current.ConstevalOnly.clear();
 }
 
 void Sema::PushExpressionEvaluationContextForFunction(
@@ -20714,6 +20916,49 @@ static void RemoveNestedImmediateInvocation(
       RemoveConstevalOnly(E);
       return E;
     }
+    /// The code of \p E, a match or a do-expression, names the variables that
+    /// it declares, which are not made again: the immediate invocations in it
+    /// are removed from the candidates, and stay in the code, which is
+    /// evaluated with the immediate invocation that it is a part of.
+    ExprResult removeInCode(Expr *E) {
+      struct Remove : DynamicRecursiveASTVisitor {
+        ComplexRemove &Transform;
+        explicit Remove(ComplexRemove &Transform) : Transform(Transform) {
+          ShouldVisitImplicitCode = true;
+          ShouldVisitCaseConditionInstantiations = true;
+        }
+        bool TraverseLambdaExpr(LambdaExpr *L) override {
+          Transform.RemoveConstevalOnly(L);
+          return true;
+        }
+        bool VisitExpr(Expr *E) override {
+          Transform.RemoveConstevalOnly(E);
+          return true;
+        }
+        bool VisitConstantExpr(ConstantExpr *E) override {
+          if (E->isImmediateInvocation())
+            Transform.RemoveImmediateInvocation(E);
+          return true;
+        }
+        bool VisitDeclRefExpr(DeclRefExpr *E) override {
+          Transform.RefConsteval.erase(E);
+          return true;
+        }
+      } Visitor(*this);
+      Visitor.TraverseStmt(E);
+      return SemaRef.MaybeBindToTemporary(E);
+    }
+    ExprResult TransformMatchSelectExpr(MatchSelectExpr *E) {
+      return removeInCode(E);
+    }
+    using Base::TransformMatchTestExpr;
+    ExprResult TransformMatchTestExpr(MatchTestExpr *E) {
+      return removeInCode(E);
+    }
+    ExprResult TransformCaseConditionExpr(CaseConditionExpr *E) {
+      return removeInCode(E);
+    }
+    ExprResult TransformDoExpr(DoExpr *E) { return removeInCode(E); }
     bool AlwaysRebuild() { return false; }
     bool ReplacingOriginal() { return true; }
     bool AllowSkippingCXXConstructExpr() {
@@ -21254,10 +21499,11 @@ HandleImmediateInvocations(Sema &SemaRef,
       llvm::SmallPtrSetImpl<Expr *> &ConstevalOnly;
       Expr *RootExpr;
       SimpleRemove(llvm::SmallPtrSetImpl<DeclRefExpr *> &RefConsteval,
-                   llvm::SmallPtrSetImpl<Expr *> &ConstevalOnly,
-                   Expr *RootExpr)
+                   llvm::SmallPtrSetImpl<Expr *> &ConstevalOnly, Expr *RootExpr)
           : RefConsteval(RefConsteval), ConstevalOnly(ConstevalOnly),
-            RootExpr(RootExpr) {}
+            RootExpr(RootExpr) {
+        ShouldVisitCaseConditionInstantiations = true;
+      }
       void RemoveConstevalOnly(Expr *E) {
         if (RootExpr != E)
           ConstevalOnly.erase(E);
