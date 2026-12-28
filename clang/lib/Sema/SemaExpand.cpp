@@ -185,7 +185,11 @@ bool tryMakeCXXIterableExpansionSelectExpr(
     // behavior is relied on by prvalue reflection ranges. In particular,
     // this also avoids instantiating a copy for non-copyable tuple-like
     // ranges, where this function is tried before destructuring (issue #181).
-    QualType CopyQT = Range->getType().withConst();
+    // The object that a prvalue initializes has the type of the range: only the
+    // variable of a constexpr expansion variable is const.
+    QualType CopyQT = Range->getType();
+    if (ExpansionVar->isConstexpr())
+      CopyQT = CopyQT.withConst();
     // 'void' can't be copy-constructed OR referenced (deducing 'auto&&'
     // against it is its own hard error, "cannot form a reference to
     // 'void'"), so it must use the plain by-value spelling regardless of the
@@ -318,6 +322,13 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
     Ctx = Sema::ExpressionEvaluationContext::ImmediateFunctionContext;
   EnterExpressionEvaluationContext ExprEvalCtx(S, Ctx);
 
+  // The structured binding is declared once, in front of the instantiations, in
+  // what the statement is in. (In the context of the statement, a dependent
+  // one, the functions that the binding calls would not be instantiated.)
+  llvm::SaveAndRestore<DeclContext *> EnclosingContext(S.CurContext);
+  if (isa<ExpansionStmtDecl>(S.CurContext))
+    S.CurContext = S.CurContext->getParent();
+
   UnsignedOrNone Arity = S.GetDecompositionElementCount(Range->getType(),
                                                         Range->getBeginLoc());
   if (!Arity) {
@@ -330,19 +341,17 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
     return ExprError();
   }
 
+  // [stmt.expand]p5: the bindings are those of `auto &&[u0, ...] = range`,
+  // whatever the expansion variable is declared as: the range is not copied,
+  // and the bindings of an lvalue name its elements. A constexpr expansion
+  // variable that is not a reference reads the elements of a constant, which
+  // are the same in a copy; the reference would have to refer to an object that
+  // a constant expression can refer to.
   QualType QT = S.Context.getAutoDeductType();
-  if (ExpansionVar->getType()->isReferenceType())
-    // 'SpelledAsLValue' must track the expansion variable's own declared
-    // reference kind: 'auto&' needs a hidden binding of lvalue-reference
-    // type, but 'auto&&' needs an rvalue-reference (forwarding) type. This
-    // was previously hardcoded to 'true' unconditionally, which is
-    // indistinguishable from 'auto&' for any consumer of the resulting
-    // reference type -- in particular, it forced every hidden binding built
-    // here to be a plain lvalue reference even when the user wrote 'auto&&',
-    // so binding to a genuine prvalue range (e.g. 'template for (auto&&
-    // elem : SomeTuple{})') hard-errored with "non-const lvalue reference
-    // ... cannot bind to a temporary" instead of correctly binding via
-    // rvalue-reference/forwarding semantics (see issue #181).
+  if (!ExpansionVar->isConstexpr())
+    QT = S.BuildReferenceType(QT, /*SpelledAsLValue=*/false,
+                              Range->getBeginLoc(), DeclarationName());
+  else if (ExpansionVar->getType()->isReferenceType())
     QT = S.BuildReferenceType(
         QT, !ExpansionVar->getType()->isRValueReferenceType(),
         Range->getBeginLoc(), DeclarationName());
@@ -632,11 +641,28 @@ Sema::BuildCXXDestructurableExpansionSelectExpr(DecompositionDecl *DD,
   unsigned I = ER.Val.getInt().getZExtValue();
   assert(I < DD->bindings().size());
 
-  MarkAnyDeclReferenced(Idx->getBeginLoc(), DD, true);
-  if (auto *BD = DD->bindings()[I]; auto *HVD = BD->getHoldingVar())
-    return HVD->getInit();
-  else
-    return BD->getBinding();
+  SourceLocation Loc = Idx->getBeginLoc();
+  MarkAnyDeclReferenced(Loc, DD, true);
+  BindingDecl *BD = DD->bindings()[I];
+  VarDecl *HoldingVar = BD->getHoldingVar();
+  // The variable that holds the element of a tuple-like constant is not
+  // constexpr: the constant expression that initializes it is evaluated again.
+  if (HoldingVar && DD->isConstexpr())
+    return HoldingVar->getInit();
+  if (HoldingVar)
+    MarkAnyDeclReferenced(Loc, HoldingVar, true);
+
+  // [stmt.expand]p5: the element is `u` if the range is an lvalue, and
+  // `static_cast<decltype(u) &&>(u)` otherwise.
+  Expr *Element = BD->getBinding();
+  if (!DD->getType()->isRValueReferenceType() || !Element->isLValue() ||
+      BD->getType()->isLValueReferenceType())
+    return Element;
+  if (Element->refersToBitField())
+    return DefaultLvalueConversion(Element);
+  return ImplicitCastExpr::Create(Context, Element->getType(), CK_NoOp, Element,
+                                  /*BasePath=*/nullptr, VK_XValue,
+                                  FPOptionsOverride());
 }
 
 ExprResult

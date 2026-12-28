@@ -708,7 +708,13 @@ void Sema::ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,
   //     CXXRecordDecl, and a declaration in the body would be built as a
   //     member of the class -- which is wrong, and asserts outright for a
   //     const variable or a local class (AccessDeclContextCheck).
-  if (!CurContext->isFunctionOrMethod()) {
+  //     The body of an expansion statement holds such declarations, and is a
+  //     part of the function that the statement is in: a function of its own
+  //     would have to capture the variables of that one.
+  const DeclContext *BodyContext = CurContext;
+  while (isa<ExpansionStmtDecl>(BodyContext))
+    BodyContext = BodyContext->getParent();
+  if (!BodyContext->isFunctionOrMethod()) {
     FunctionDecl *SyntheticFD = buildHiddenBodyContext(*this, DoLoc);
     Entry.SavedContext = CurContext;
     CurContext = SyntheticFD;

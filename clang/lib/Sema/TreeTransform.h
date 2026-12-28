@@ -10869,6 +10869,11 @@ TreeTransform<Derived>::TransformCXXIterableExpansionStmt(
       while (const auto *WithCleanups = dyn_cast<ExprWithCleanups>(Init))
         Init = WithCleanups->getSubExpr();
 
+      // (Declared in what the statement is in, see
+      // TransformExpansionInitStatement.)
+      llvm::SaveAndRestore<DeclContext *> EnclosingContext(SemaRef.CurContext);
+      if (isa<ExpansionStmtDecl>(SemaRef.CurContext))
+        SemaRef.CurContext = SemaRef.CurContext->getParent();
       if (auto *Select = cast<CXXIterableExpansionSelectExpr>(Init)) {
         auto *New = getDerived().TransformDefinition(Select->getBeginLoc(),
                                                      Select->getRangeVar());
@@ -10933,6 +10938,11 @@ TreeTransform<Derived>::TransformCXXDestructurableExpansionStmt(
     while (const auto *WithCleanups = dyn_cast<ExprWithCleanups>(Init))
       Init = WithCleanups->getSubExpr();
 
+    // (Declared in what the statement is in, see
+    // TransformExpansionInitStatement.)
+    llvm::SaveAndRestore<DeclContext *> EnclosingContext(SemaRef.CurContext);
+    if (isa<ExpansionStmtDecl>(SemaRef.CurContext))
+      SemaRef.CurContext = SemaRef.CurContext->getParent();
     if (auto *Select = cast<CXXDestructurableExpansionSelectExpr>(Init)) {
       auto *New = getDerived().TransformDefinition(
           Select->getBeginLoc(), Select->getDecompositionDecl());
