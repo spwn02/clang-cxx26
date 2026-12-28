@@ -3867,6 +3867,9 @@ void ASTRecordWriter::FlushStmts() {
 
     Writer->SubStmtEntries.clear();
     Writer->ParentStmts.clear();
+    // An expression that a declaration has twice (the size of an array in the
+    // type of a parameter) is written twice, with the do-expression in it.
+    Writer->ClearSwitchCaseIDs();
   }
 
   StmtsToEmit.clear();

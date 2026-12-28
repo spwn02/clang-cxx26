@@ -55,6 +55,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Bitstream/BitstreamReader.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -3703,6 +3704,11 @@ Stmt *ASTReader::ReadStmtFromStream(ModuleFile &F) {
   const size_t FirstPendingVarType = PendingDeducedVarTypes.size();
   ReadingKindTracker ReadingKind(Read_Stmt, *this);
   llvm::BitstreamCursor &Cursor = F.DeclsCursor;
+
+  // The cases of the switch statements are numbered in each statement that is
+  // written on its own.
+  SwitchCaseMapTy SwitchCases;
+  llvm::SaveAndRestore SavedSwitchCases(CurrSwitchCaseStmts, &SwitchCases);
 
   // Map of offset to previously deserialized stmt. The offset points
   // just after the stmt record.
