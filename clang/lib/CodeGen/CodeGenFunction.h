@@ -1053,6 +1053,35 @@ public:
   void EmitConditionTemporaryCleanups(
       ArrayRef<EHScopeStack::stable_iterator> Cleanups);
 
+  /// The cleanups of the subjects of the case conditions (C++29, P2688) in the
+  /// condition of an if statement. A subject survives through the controlled
+  /// statement, including the else branch, where the cleanup scopes of the
+  /// condition have ended: an edge on which the condition fails leaves the
+  /// cleanups of the subjects that exist there to a cleanup of the statement.
+  struct IfSubjectCleanups {
+    struct Entry {
+      /// A copy of the cleanup.
+      SmallVector<uint64_t, 16> Cleanup;
+      bool IsEHCleanup;
+      /// Whether the cleanup in the scope of the condition is active.
+      Address Active;
+      /// Whether the cleanup is left to the statement.
+      Address Deferred;
+    };
+    /// In the order in which the subjects are created.
+    SmallVector<Entry, 2> Entries;
+    /// The entries of the subjects that exist where code is being emitted.
+    SmallVector<unsigned, 4> Live;
+  };
+  /// Adds the cleanups that were pushed since \p OldDepth, for a subject.
+  void CaptureSubjectCleanups(EHScopeStack::stable_iterator OldDepth,
+                              llvm::Instruction *InitIP,
+                              IfSubjectCleanups &Subjects);
+  /// Leaves the cleanups of the live subjects to the statement.
+  void DeferSubjectCleanups(const IfSubjectCleanups &Subjects);
+  /// Pushes the cleanup of the statement.
+  void PushIfSubjectCleanups(CleanupKind Kind, IfSubjectCleanups &Subjects);
+
   /// DeactivateCleanupBlock - Deactivates the given cleanup block.
   /// The block cannot be reactivated.  Pops it if it's the top of the
   /// stack.
@@ -5393,16 +5422,18 @@ public:
   void EmitMatchTestDispatch(
       const MatchTestExpr &S, JumpDest SuccessDest,
       llvm::function_ref<void(const MatchTestInstantiation &)> EmitSuccess,
-      JumpDest FailureDest, llvm::function_ref<void()> EmitFailure);
+      JumpDest FailureDest, llvm::function_ref<void()> EmitFailure,
+      IfSubjectCleanups *Subjects = nullptr);
   void EmitCaseConditionChain(
       const Expr *Condition,
       llvm::function_ref<void(const MatchTestInstantiation *)> EmitSuccess,
-      JumpDest FailureDest);
+      JumpDest FailureDest, IfSubjectCleanups *Subjects = nullptr);
   void EmitCaseConditionChainImpl(
       const Expr *Condition,
       llvm::function_ref<void(const MatchTestInstantiation *)> EmitSuccess,
       JumpDest FailureDest,
-      SmallVectorImpl<EHScopeStack::stable_iterator> &TemporaryCleanups);
+      SmallVectorImpl<EHScopeStack::stable_iterator> &TemporaryCleanups,
+      IfSubjectCleanups *Subjects);
   void EmitSelectedMatchTestInstantiation(
       const MatchTestExpr &S, const MatchTestInstantiation &Instantiation,
       llvm::function_ref<void()> EmitSuccess);

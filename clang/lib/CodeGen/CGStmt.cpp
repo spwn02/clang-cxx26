@@ -46,7 +46,7 @@ using namespace CodeGen;
 void CodeGenFunction::EmitCaseConditionChain(
     const Expr *Condition,
     llvm::function_ref<void(const MatchTestInstantiation *)> EmitSuccess,
-    JumpDest FailureDest) {
+    JumpDest FailureDest, IfSubjectCleanups *Subjects) {
   RunCleanupsScope ConditionScope(*this);
   SmallVector<EHScopeStack::stable_iterator, 4> TemporaryCleanups;
   EmitCaseConditionChainImpl(
@@ -55,14 +55,15 @@ void CodeGenFunction::EmitCaseConditionChain(
         EmitConditionTemporaryCleanups(TemporaryCleanups);
         EmitSuccess(Instantiation);
       },
-      FailureDest, TemporaryCleanups);
+      FailureDest, TemporaryCleanups, Subjects);
 }
 
 void CodeGenFunction::EmitCaseConditionChainImpl(
     const Expr *Condition,
     llvm::function_ref<void(const MatchTestInstantiation *)> EmitSuccess,
     JumpDest FailureDest,
-    SmallVectorImpl<EHScopeStack::stable_iterator> &TemporaryCleanups) {
+    SmallVectorImpl<EHScopeStack::stable_iterator> &TemporaryCleanups,
+    IfSubjectCleanups *Subjects) {
   unsigned OldSize = TemporaryCleanups.size();
   llvm::scope_exit RestoreCleanups([&] { TemporaryCleanups.resize(OldSize); });
   Condition = MatchTestExpr::getConditionSubExpr(Condition);
@@ -78,9 +79,9 @@ void CodeGenFunction::EmitCaseConditionChainImpl(
                 EmitSuccess(RightInstantiation ? RightInstantiation
                                                : LeftInstantiation);
               },
-              FailureDest, TemporaryCleanups);
+              FailureDest, TemporaryCleanups, Subjects);
         },
-        FailureDest, TemporaryCleanups);
+        FailureDest, TemporaryCleanups, Subjects);
     return;
   }
 
@@ -96,12 +97,17 @@ void CodeGenFunction::EmitCaseConditionChainImpl(
                   EmitSuccess(NestedInstantiation ? NestedInstantiation
                                                   : &Instantiation);
                 },
-                FailureDest, TemporaryCleanups);
+                FailureDest, TemporaryCleanups, Subjects);
           } else {
             EmitSuccess(&Instantiation);
           }
         },
-        FailureDest, [] {});
+        FailureDest,
+        [&] {
+          if (Subjects)
+            DeferSubjectCleanups(*Subjects);
+        },
+        Subjects);
     return;
   }
 
@@ -114,10 +120,57 @@ void CodeGenFunction::EmitCaseConditionChainImpl(
   CaptureConditionTemporaryCleanups(OldDepth, InitIP, TemporaryCleanups);
 
   EmitBlock(Failed);
+  if (Subjects)
+    DeferSubjectCleanups(*Subjects);
   EmitBranchThroughCleanup(FailureDest);
 
   EmitBlock(Passed);
   EmitSuccess(nullptr);
+}
+
+/// The kind of the cleanups of the temporaries that hold the subjects of the
+/// case conditions in \p Condition, or none if there is nothing to clean up:
+/// destructors, and the end of the storage of a temporary.
+static std::optional<CleanupKind>
+getSubjectCleanupKind(const CodeGenFunction &CGF, const Expr *Condition) {
+  std::optional<CleanupKind> Kind;
+  auto VisitType = [&](QualType Type) {
+    if (Type.isDestructedType())
+      Kind = NormalAndEHCleanup;
+    else if (!Kind && CGF.CGM.getCodeGenOpts().OptimizationLevel != 0)
+      Kind = NormalCleanup;
+  };
+  auto VisitInit = [&](const Stmt *S, auto &Self) -> void {
+    if (S == nullptr || isa<LambdaExpr>(S))
+      return;
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(S);
+        Temporary && Temporary->getExtendingDecl())
+      VisitType(Temporary->getType());
+    for (const Stmt *Child : S->children())
+      Self(Child, Self);
+  };
+  auto Visit = [&](const Expr *E, auto &Self) -> void {
+    E = MatchTestExpr::getConditionSubExpr(E);
+    if (const auto *And = dyn_cast_or_null<BinaryOperator>(E);
+        And && And->getOpcode() == BO_LAnd) {
+      Self(And->getLHS(), Self);
+      Self(And->getRHS(), Self);
+    }
+    const auto *Match = dyn_cast_or_null<CaseConditionExpr>(E);
+    if (Match == nullptr)
+      return;
+    if (const VarDecl *HoldingVar = Match->getHoldingVar()) {
+      if (!HoldingVar->getType()->isReferenceType())
+        VisitType(HoldingVar->getType());
+      VisitInit(HoldingVar->getInit(), VisitInit);
+    }
+    for (const MatchTestInstantiation &Instantiation :
+         Match->getInstantiations())
+      if (const Expr *Rest = Instantiation.Condition)
+        Self(Rest, Self);
+  };
+  Visit(Condition, Visit);
+  return Kind;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1019,6 +1072,15 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
       }
     }
 
+    // The subjects live to the end of the else branch.
+    IfSubjectCleanups Subjects;
+    RunCleanupsScope SubjectsScope(*this);
+    std::optional<CleanupKind> SubjectCleanupKind;
+    if (Else)
+      SubjectCleanupKind = getSubjectCleanupKind(*this, S.getCond());
+    if (SubjectCleanupKind)
+      PushIfSubjectCleanups(*SubjectCleanupKind, Subjects);
+
     JumpDest Cont = getJumpDestInCurrentScope("if.end");
     JumpDest Failed = Else ? getJumpDestInCurrentScope("if.else") : Cont;
     EmitCaseConditionChain(
@@ -1031,7 +1093,7 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
           if (HaveInsertPoint())
             EmitBranchThroughCleanup(Cont);
         },
-        Failed);
+        Failed, SubjectCleanupKind ? &Subjects : nullptr);
 
     if (Else) {
       EmitBlock(Failed.getBlock(), true);

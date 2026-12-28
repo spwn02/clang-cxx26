@@ -640,6 +640,72 @@ void CodeGenFunction::EmitConditionTemporaryCleanups(
   }
 }
 
+void CodeGenFunction::CaptureSubjectCleanups(
+    EHScopeStack::stable_iterator OldDepth, llvm::Instruction *InitIP,
+    IfSubjectCleanups &Subjects) {
+  SmallVector<EHScopeStack::stable_iterator, 4> Cleanups;
+  CaptureConditionTemporaryCleanups(OldDepth, InitIP, Cleanups);
+  for (EHScopeStack::stable_iterator I : Cleanups) {
+    EHCleanupScope &Cleanup = cast<EHCleanupScope>(*EHStack.find(I));
+    size_t Size = Cleanup.getCleanupSize();
+    Address Deferred = CreateTempAlloca(Builder.getInt1Ty(), CharUnits::One(),
+                                        "subject.cleanup.deferred");
+    IfSubjectCleanups::Entry Entry{
+        SmallVector<uint64_t, 16>((Size + sizeof(uint64_t) - 1) /
+                                  sizeof(uint64_t)),
+        Cleanup.isEHCleanup(), Cleanup.getActiveFlag(), Deferred};
+    memcpy(Entry.Cleanup.data(), Cleanup.getCleanupBuffer(), Size);
+    // The flag is set only between an edge on which the condition fails and the
+    // cleanup, which clears it: a jump into the else branch, which does not run
+    // the condition, has nothing to clean up.
+    {
+      llvm::IRBuilderBase::InsertPointGuard Guard(Builder);
+      Builder.SetInsertPoint(AllocaInsertPt);
+      Builder.CreateStore(Builder.getFalse(), Deferred);
+    }
+    Subjects.Live.push_back(Subjects.Entries.size());
+    Subjects.Entries.push_back(std::move(Entry));
+  }
+}
+
+void CodeGenFunction::DeferSubjectCleanups(const IfSubjectCleanups &Subjects) {
+  if (!HaveInsertPoint())
+    return;
+  for (unsigned Index : Subjects.Live) {
+    const IfSubjectCleanups::Entry &Entry = Subjects.Entries[Index];
+    Builder.CreateStore(Builder.CreateLoad(Entry.Active), Entry.Deferred);
+    Builder.CreateStore(Builder.getFalse(), Entry.Active);
+  }
+}
+
+namespace {
+struct EmitIfSubjectCleanups final : EHScopeStack::Cleanup {
+  CodeGenFunction::IfSubjectCleanups *Subjects;
+  explicit EmitIfSubjectCleanups(CodeGenFunction::IfSubjectCleanups *Subjects)
+      : Subjects(Subjects) {}
+
+  void Emit(CodeGenFunction &CGF, Flags F) override {
+    for (CodeGenFunction::IfSubjectCleanups::Entry &Entry :
+         llvm::reverse(Subjects->Entries)) {
+      if (F.isForEHCleanup() && !Entry.IsEHCleanup)
+        continue;
+      Flags EntryFlags = F;
+      EntryFlags.setIsNormalCleanupKind();
+      if (Entry.IsEHCleanup)
+        EntryFlags.setIsEHCleanupKind();
+      EmitCleanup(
+          CGF, reinterpret_cast<EHScopeStack::Cleanup *>(Entry.Cleanup.data()),
+          EntryFlags, Entry.Deferred, /*ClearActiveFlag=*/true);
+    }
+  }
+};
+} // namespace
+
+void CodeGenFunction::PushIfSubjectCleanups(CleanupKind Kind,
+                                            IfSubjectCleanups &Subjects) {
+  EHStack.pushCleanup<EmitIfSubjectCleanups>(Kind, &Subjects);
+}
+
 static void ForwardPrebranchedFallthrough(llvm::BasicBlock *Exit,
                                           llvm::BasicBlock *From,
                                           llvm::BasicBlock *To) {

@@ -3139,12 +3139,22 @@ void CodeGenFunction::EmitMatchCandidate(
 void CodeGenFunction::EmitMatchTestDispatch(
     const MatchTestExpr &S, JumpDest SuccessDest,
     llvm::function_ref<void(const MatchTestInstantiation &)> EmitSuccess,
-    JumpDest FailureDest, llvm::function_ref<void()> EmitFailure) {
+    JumpDest FailureDest, llvm::function_ref<void()> EmitFailure,
+    IfSubjectCleanups *Subjects) {
   bool IsCondition = isa<CaseConditionExpr>(S);
   std::optional<RunCleanupsScope> MatchScope;
   if (IsCondition)
     MatchScope.emplace(*this);
-  EmitMatchTestSubject(S);
+  const size_t NumLiveSubjects = Subjects ? Subjects->Live.size() : 0;
+  if (Subjects) {
+    EHScopeStack::stable_iterator OldDepth = EHStack.stable_begin();
+    llvm::Instruction *InitIP =
+        Builder.CreateFlagLoad(llvm::Constant::getNullValue(Int8PtrTy));
+    EmitMatchTestSubject(S);
+    CaptureSubjectCleanups(OldDepth, InitIP, *Subjects);
+  } else {
+    EmitMatchTestSubject(S);
+  }
 
   MatchTestInstantiation DirectInstantiation = S.getDirectInstantiation();
   ArrayRef<MatchTestInstantiation> Instantiations = S.getInstantiations();
@@ -3187,6 +3197,8 @@ void CodeGenFunction::EmitMatchTestDispatch(
     else
       EmitBranch(FailureDest.getBlock());
   }
+  if (Subjects)
+    Subjects->Live.resize(NumLiveSubjects);
 }
 
 RValue CodeGenFunction::EmitMatchTestExpr(const MatchTestExpr &S) {
@@ -3333,10 +3345,19 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   // just like switch does. Is this already handled in Sema?
   llvm::ArrayRef<MatchCaseInstantiation> Cases = S.getCaseInstantiations();
 
-  // The hidden subject holder belongs to the selection. This is also the
-  // condition-variable scope when a deferred match condition contains its
-  // controlled statement as a handler.
-  RunCleanupsScope MatchScope(*this);
+  // The hidden subject holder of a match statement belongs to the statement.
+  // (This is also the condition-variable scope when a deferred match condition
+  // contains its controlled statement as a handler.) That of a match expression
+  // lives to the end of the full-expression that contains the match: the result
+  // can refer to the subject. It is emitted in the surrounding cleanup scope,
+  // with the conditional state of the match: a match in an operand of `?:`,
+  // `&&` or `||` that is not evaluated has no subject to destroy.
+  std::optional<RunCleanupsScope> MatchScope;
+  std::optional<LifetimeExtendedCleanupScope> SubjectScope;
+  if (S.isStatement())
+    MatchScope.emplace(*this);
+  else
+    SubjectScope.emplace(*this);
 
   if (const Stmt *Init = S.getInitStmt()) {
     EmitStmt(Init);
@@ -3347,6 +3368,10 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
     EmitVarDecl(*HoldingVar);
   else if (S.getSubject()->getType()->isVoidType())
     EmitIgnoredExpr(S.getSubject());
+
+  SubjectScope.reset();
+  if (!MatchScope)
+    MatchScope.emplace(*this);
 
   bool IgnoreResult = S.getType()->isVoidType();
   bool IsReference = S.isGLValue();
@@ -3889,7 +3914,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   // the cleanup that ends the scope reloads the value it carries out.
   if (IsReference) {
     llvm::Value *Reference = Builder.CreateLoad(MatchResAddr);
-    MatchScope.ForceCleanup({&Reference});
+    MatchScope->ForceCleanup({&Reference});
     return RValue::get(Reference);
   }
 
@@ -3897,13 +3922,13 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   case TEK_Scalar: {
     llvm::Value *Result = EmitLoadOfScalar(
         MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc());
-    MatchScope.ForceCleanup({&Result});
+    MatchScope->ForceCleanup({&Result});
     return RValue::get(Result);
   }
   case TEK_Complex: {
     ComplexPairTy Result = EmitLoadOfComplex(
         MakeAddrLValue(MatchResAddr, S.getType()), S.getExprLoc());
-    MatchScope.ForceCleanup({&Result.first, &Result.second});
+    MatchScope->ForceCleanup({&Result.first, &Result.second});
     return RValue::getComplex(Result);
   }
   case TEK_Aggregate:

@@ -676,15 +676,18 @@ void JumpScopeChecker::BuildScopeInformation(Stmt *S,
 
   case Stmt::MatchSelectExprClass: {
     auto *ME = cast<MatchSelectExpr>(S);
+    // The variables of the init-statement are not in the scope of what follows
+    // the match (the body of a switch statement on it).
+    unsigned MatchScope = ParentScope;
     if (Stmt *Init = ME->getInitStmt())
-      BuildScopeInformation(Init, ParentScope);
+      BuildScopeInformation(Init, MatchScope);
     BuildScopeInformation(ME->getHoldingVar() && ME->getHoldingVar()->hasInit()
                               ? ME->getHoldingVar()->getInit()
                               : ME->getSubject(),
-                          ParentScope);
+                          MatchScope);
     auto BuildArm = [&](const MatchGuard &Guard, Stmt *Handler,
                         unsigned CopyGroup) {
-      unsigned CaseScope = ParentScope;
+      unsigned CaseScope = MatchScope;
       if (Guard.Init)
         BuildScopeInformation(Guard.Init, CaseScope);
       if (Guard.ConditionVariable)

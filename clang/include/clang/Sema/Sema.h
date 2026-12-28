@@ -12236,6 +12236,9 @@ public:
                             Stmt *&Handler, Expr *&Increment,
                             ConditionKind Kind);
   class MatchUsefulnessContext;
+  /// The objects that hold the subject of the match expression \p E live to the
+  /// end of the full-expression that contains it, which has to destroy them.
+  void noteSubjectCleanups(const MatchSelectExpr *E);
   ExprResult ActOnMatchSelectExpr(
       Stmt *InitStmt, VarDecl *HoldingVar, Expr *Subject,
       SourceLocation MatchLoc, bool IsConstexpr, bool IsStatement,

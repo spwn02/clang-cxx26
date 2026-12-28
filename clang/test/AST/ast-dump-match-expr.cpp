@@ -32,15 +32,16 @@ void test_match_dump(int x, int *p) {
   // CHECK-NEXT:   `-IntegerLiteral 0x{{[^ ]*}} <col:48> 'int' 0
 
   4 + match (x) { case _ => 0; };
-  // CHECK:      BinaryOperator 0x{{[^ ]*}} <line:[[@LINE-1]]:3, col:32> 'int' '+'
-  // CHECK-NEXT: |-IntegerLiteral 0x{{[^ ]*}} <col:3> 'int' 4
-  // CHECK-NEXT: `-MatchSelectExpr 0x{{[^ ]*}} <col:7, col:32> 'int'
-  // CHECK-NEXT:   |-VarDecl 0x{{[^ ]*}} <col:14> col:14 implicit referenced 'int &' cinit
-  // CHECK-NEXT:   | `-DeclRefExpr 0x{{[^ ]*}} <col:14> 'int' lvalue ParmVar 0x{{[^ ]*}} 'x' 'int'
-  // CHECK-NEXT:   |-DeclRefExpr 0x{{[^ ]*}} <col:14> 'int' lvalue Var 0x{{[^ ]*}} <col:14> 'int &' non_odr_use_constant
-  // CHECK-NEXT:   `-
-  // CHECK-NEXT:     |-WildcardPattern 0x{{[^ ]*}} <col:24>
-  // CHECK-NEXT:     `-IntegerLiteral 0x{{[^ ]*}} <col:29> 'int' 0
+  // CHECK:      ExprWithCleanups 0x{{[^ ]*}} <line:[[@LINE-1]]:3, col:32> 'int'
+  // CHECK-NEXT: `-BinaryOperator 0x{{[^ ]*}} <col:3, col:32> 'int' '+'
+  // CHECK-NEXT:   |-IntegerLiteral 0x{{[^ ]*}} <col:3> 'int' 4
+  // CHECK-NEXT:   `-MatchSelectExpr 0x{{[^ ]*}} <col:7, col:32> 'int'
+  // CHECK-NEXT:     |-VarDecl 0x{{[^ ]*}} <col:14> col:14 implicit referenced 'int &' cinit
+  // CHECK-NEXT:     | `-DeclRefExpr 0x{{[^ ]*}} <col:14> 'int' lvalue ParmVar 0x{{[^ ]*}} 'x' 'int'
+  // CHECK-NEXT:     |-DeclRefExpr 0x{{[^ ]*}} <col:14> 'int' lvalue Var 0x{{[^ ]*}} <col:14> 'int &' non_odr_use_constant
+  // CHECK-NEXT:     `-
+  // CHECK-NEXT:       |-WildcardPattern 0x{{[^ ]*}} <col:24>
+  // CHECK-NEXT:       `-IntegerLiteral 0x{{[^ ]*}} <col:29> 'int' 0
 
   match (x) { case int value => value; }
   // CHECK:      MatchSelectExpr 0x{{[^ ]*}} <line:[[@LINE-1]]:3, col:40> 'void' statement

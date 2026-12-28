@@ -12,7 +12,8 @@
 //   destroyed when it was discarded.
 // - The temporaries of the full-expression that the match is an operand of are
 //   destroyed at the end of it: outside of a template the first handler ended
-//   it, and they were destroyed at the end of the block.
+//   it, and they were destroyed at the end of the block. The subject of the
+//   match, and the temporaries in it, belong to that full-expression too.
 // - The conditions after `and` and the handler are different full-expressions.
 
 #include <stdio.h>
@@ -104,7 +105,7 @@ int main() {
   EXPECT(two, "+1 g1,2 -1 h9 ");
   EXPECT(condition, "+1 -1 h4 ");
   EXPECT(loop, "+0 -0 h0 +1 -1 ");
-  EXPECT(subject, "+2 h2 -2 h2 h9 ");
+  EXPECT(subject, "+2 h2 h2 -2 h9 ");
   EXPECT(test, "+1 +5 -5 g1,1 -1 h9 ");
   EXPECT(after_and, "+5 -5 +5 h5 -5 h9 ");
   EXPECT(two_after_and, "+5 +8 -8 -5 +5 h9 -5 ");

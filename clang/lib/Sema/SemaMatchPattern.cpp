@@ -1767,6 +1767,13 @@ static void diagnoseArmsAfterIrrefutableArm(Sema &S,
   }
 }
 
+void Sema::noteSubjectCleanups(const MatchSelectExpr *E) {
+  // As for a temporary object: a trivially destructible one has its storage
+  // to end there.
+  if (!E->isStatement() && (E->getInitStmt() || E->getHoldingVar()))
+    Cleanup.setExprNeedsCleanups(true);
+}
+
 ExprResult Sema::ActOnMatchSelectExpr(
     Stmt *InitStmt, VarDecl *HoldingVar, Expr *Subject, SourceLocation MatchLoc,
     bool IsConstexpr, bool IsStatement, TypeLoc OrigResultType, QualType RetTy,
@@ -1837,11 +1844,13 @@ ExprResult Sema::ActOnMatchSelectExpr(
   // the result of a call and of a do-expression: it is destroyed at the end of
   // the full-expression, by the CXXBindTemporaryExpr, and not in the handler
   // that makes it.
-  return MaybeBindToTemporary(MatchSelectExpr::Create(
+  auto *E = MatchSelectExpr::Create(
       Context, InitStmt, HoldingVar, Subject, MatchLoc, IsConstexpr,
       IsStatement, isMatchSubjectProductType(Subject->getType()),
       IsFullyCovered, OrigResultType, RetTy, Preamble, SourceCases,
-      CaseInstantiations, Braces));
+      CaseInstantiations, Braces);
+  noteSubjectCleanups(E);
+  return MaybeBindToTemporary(E);
 }
 
 ArrayRef<const Attr *> Sema::ActOnMatchCaseAttributes(
