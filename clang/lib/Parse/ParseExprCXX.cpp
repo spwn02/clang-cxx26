@@ -1437,14 +1437,23 @@ static void DiagnoseStaticSpecifierRestrictions(Parser &P,
 
 /// The depth of the template parameters of a template that is declared in the
 /// declarator of a function, as far as the 'auto' of the parameters that were
-/// parsed tells: those of `auto f(auto x) -> decltype(...)` are the template
-/// parameters of a level, which no template-head has opened.
+/// parsed tells: those of `auto f(auto x) -> decltype(...)`, or of
+/// `[](auto x, decltype(...) y) {}`, are the template parameters of a level,
+/// which no template-head has opened.
 static unsigned getDepthInsideAbbreviatedTemplate(const Sema &Actions) {
   unsigned Depth = 0;
   for (const InventedTemplateParameterInfo &Info :
        Actions.getInventedParameterInfos())
     if (Info.TemplateParams.size() > Info.NumExplicitTemplateParams)
       Depth = std::max(Depth, Info.AutoTemplateParameterDepth + 1);
+  // The parameters of a generic lambda, in the type or the default argument of
+  // a later one of them.
+  if (!Actions.FunctionScopes.empty())
+    if (const auto *LSI =
+            dyn_cast<sema::LambdaScopeInfo>(Actions.FunctionScopes.back());
+        LSI && !LSI->AfterParameterList &&
+        LSI->TemplateParams.size() > LSI->NumExplicitTemplateParams)
+      Depth = std::max(Depth, LSI->AutoTemplateParameterDepth + 1);
   return Depth;
 }
 

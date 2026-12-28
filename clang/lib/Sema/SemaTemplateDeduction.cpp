@@ -3136,7 +3136,11 @@ static TemplateDeductionResult ConvertDeducedTemplateArguments(
         if (Rec->isLambda())
           if (auto *Method = dyn_cast<CXXMethodDecl>(Rec->getDeclContext())) {
             ThisContext = Method->getParent();
-            ThisTypeQuals = Method->getMethodQualifiers();
+            // (The call operator of the lambda that is being transformed has no
+            // type while the types of its parameters, which can call a lambda,
+            // are transformed.)
+            if (!Method->getType().isNull())
+              ThisTypeQuals = Method->getMethodQualifiers();
           }
 
       Sema::CXXThisScopeRAII ThisScope(S, ThisContext, ThisTypeQuals,

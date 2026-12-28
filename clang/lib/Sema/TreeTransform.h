@@ -18198,6 +18198,32 @@ TreeTransform<Derived>::TransformCXXTemporaryObjectExpr(
 template<typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
+  // A lambda-expression in the type of a parameter of another one is parsed
+  // before the call operator of that one is made, and what encloses it is what
+  // encloses the other. It is so in the copy as well: a closure type that is
+  // local to the call operator that its own signature has the type in has no
+  // name (the mangling of the signature asks for the encoding of the call
+  // operator, in the middle of it), and the template parameters of a generic
+  // lambda that is not substituted yet are no level of what encloses it.
+  std::optional<Sema::ContextRAII> ParameterContext;
+  auto WrittenInCallOperator = [&](const CXXMethodDecl *CallOperator) {
+    // (The call operator that is being made is where the original is.)
+    for (const DeclContext *Outer = E->getLambdaClass()->getDeclContext();
+         Outer; Outer = Outer->getParent())
+      if (isLambdaCallOperator(Outer) &&
+          cast<CXXMethodDecl>(Outer)->getLocation() ==
+              CallOperator->getLocation())
+        return true;
+    return false;
+  };
+  if (const auto *CallOperator = dyn_cast<CXXMethodDecl>(getSema().CurContext);
+      CallOperator && CallOperator->getParent()->isLambda() &&
+      CallOperator->getType().isNull() && !WrittenInCallOperator(CallOperator))
+    ParameterContext.emplace(
+        getSema(),
+        const_cast<DeclContext *>(CallOperator->getParent()->getDeclContext()),
+        /*NewThisContext=*/false);
+
   // Transform any init-capture expressions before entering the scope of the
   // lambda body, because they are not semantically within that scope.
   typedef std::pair<ExprResult, QualType> InitCaptureInfoTy;
@@ -18339,14 +18365,8 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // function template: the call was resolved while the lambda that encloses it
   // was made, with no argument deduced for 'y').
   //
-  // A lambda-expression in a parameter of the generic lambda is left as it
-  // was: it is parsed before the call operator that it is in is made (its
-  // declaration context is the function that encloses the lambda), and the
-  // template parameters of it are not one level inside those of the call
-  // operator. The closure type of it that is dependent is in the signature of
-  // the call operator that it is local to, and the mangling of the signature
-  // (numbering the lambda that encloses it) asks for the encoding of that call
-  // operator in the middle of it.
+  // A lambda-expression in a parameter of the generic lambda is not in it (see
+  // above).
   const auto *GenericLambda = dyn_cast_or_null<CXXRecordDecl>(DC->getParent());
   const auto *EnclosingCallOperator = dyn_cast<CXXMethodDecl>(DC);
   const auto *OldContext =
