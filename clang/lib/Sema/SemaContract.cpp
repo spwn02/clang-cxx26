@@ -1064,6 +1064,71 @@ struct RebuildFunctionContracts
     }
   }
 
+  /// A parameter of the call operator of a lambda-expression of the predicate
+  /// is one of the context that the new call operator is made in, for the rest
+  /// of the declarator of the lambda ('[&](int y) -> decltype(y) { ... }'). The
+  /// base transformation keeps the parameter that it does not change, and
+  /// declares the one that it changes in the context of the parameter that it
+  /// is made from: a use of it in the trailing return type named a parameter
+  /// of the lambda that was parsed, which none of the contexts of the use
+  /// encloses, and the walk of the capture of it looked for that context in the
+  /// scopes of the lambdas, past the outermost one.
+  ParmVarDecl *TransformFunctionTypeParam(ParmVarDecl *OldParm,
+                                          int IndexAdjustment,
+                                          UnsignedOrNone NumExpansions,
+                                          bool ExpectParameterPack) {
+    ParmVarDecl *New = Inherited::TransformFunctionTypeParam(
+        OldParm, IndexAdjustment, NumExpansions, ExpectParameterPack);
+    if (!New || !isLambdaCallOperator(getSema().CurContext))
+      return New;
+    if (New != OldParm) {
+      New->setOwningFunction(getSema().CurContext);
+      return New;
+    }
+    ParmVarDecl *Copy = ParmVarDecl::Create(
+        getSema().Context, getSema().CurContext, OldParm->getInnerLocStart(),
+        OldParm->getLocation(), OldParm->getIdentifier(), OldParm->getType(),
+        OldParm->getTypeSourceInfo(), OldParm->getStorageClass(),
+        /*DefArg=*/nullptr);
+    Copy->setScopeInfo(OldParm->getFunctionScopeDepth(),
+                       OldParm->getFunctionScopeIndex());
+    if (OldParm->hasUninstantiatedDefaultArg())
+      Copy->setUninstantiatedDefaultArg(OldParm->getUninstantiatedDefaultArg());
+    else if (OldParm->hasDefaultArg())
+      Copy->setDefaultArg(OldParm->getDefaultArg());
+    if (OldParm->hasAttrs())
+      Copy->setAttrs(OldParm->getAttrs());
+    getDerived().transformedLocalDecl(OldParm, {Copy});
+    return Copy;
+  }
+
+  /// The call operator that a lambda-expression is made again with has the
+  /// constexpr specifier of the old one, which is also what was inferred for a
+  /// lambda that is complete (a closure type that is not dependent): the
+  /// lambda that is made in a function that is a template (the declaration of
+  /// a function that repeats the specifier of the first declaration of it, in
+  /// the body of a template or as a friend) is told from the written one by
+  /// the keyword only, as the one that is parsed there is (the inference is
+  /// for a closure type that is not dependent). The keyword of a lambda that
+  /// does not capture is what the function that it converts to has (see
+  /// ODRHash::AddFunctionSpecifiers).
+  ExprResult TransformLambdaExpr(LambdaExpr *E) {
+    ExprResult Result = Inherited::TransformLambdaExpr(E);
+    auto *New = dyn_cast_if_present<LambdaExpr>(Result.get());
+    if (!New || !New->getLambdaClass()->isDependentContext() ||
+        E->getLambdaClass()->isDependentContext())
+      return Result;
+    CXXMethodDecl *NewCall = New->getCallOperator();
+    if (NewCall &&
+        NewCall->getConstexprKind() == ConstexprSpecKind::Constexpr) {
+      const CXXMethodDecl *Invoker =
+          E->getLambdaClass()->getLambdaStaticInvoker();
+      if (!Invoker || !Invoker->isConstexpr())
+        NewCall->setConstexprKind(ConstexprSpecKind::Unspecified);
+    }
+    return Result;
+  }
+
   /// What is transformed is also what the declarations of the predicate that
   /// are declared by substitution (above) refer to.
   void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> New) {

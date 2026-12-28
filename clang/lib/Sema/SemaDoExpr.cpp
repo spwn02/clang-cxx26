@@ -576,11 +576,18 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
   // noexcept-specifier or in any other expression that is evaluated when the
   // template is declared, when nothing in it depends on the parameters, is
   // selected there, which it cannot be when it is left to the instantiation.)
+  // The same is a contract specifier of a function template, which is parsed
+  // before the function is made, and is not evaluated where it is written
+  // either: a local class that it declares ('struct L { T v; }') has the
+  // template parameters in its members, and the layout of it was asked for
+  // (by a call of a member) where it was in a context that is not a dependent
+  // one.
   if (!Params && !S.inTemplateInstantiation() && S.getCurScope() &&
       !S.CurContext->isDependentContext() &&
       S.getTemplateDepth(S.getCurScope()) != 0 &&
-      isa_and_nonnull<ParmVarDecl>(
-          S.currentEvaluationContext().ManglingContextDecl))
+      (isa_and_nonnull<ParmVarDecl>(
+           S.currentEvaluationContext().ManglingContextDecl) ||
+       S.getCurrentContractEntry()))
     Params = TemplateParameterList::Create(Context, Loc, Loc, {}, Loc,
                                            /*RequiresClause=*/nullptr);
   if (Params) {

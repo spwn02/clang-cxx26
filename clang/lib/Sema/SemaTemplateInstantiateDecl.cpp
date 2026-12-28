@@ -5162,6 +5162,16 @@ Decl *TemplateDeclInstantiator::VisitResultNameDecl(ResultNameDecl *D) {
                                        D->getLocation(), D->getDeclName());
   if (NewType.isNull())
     NewType = D->getType();
+  // The result of a function whose return type is deduced by the body, which
+  // is instantiated before the specifier, is the type that was deduced: it is
+  // not made with the placeholder and then made again with the type (see
+  // Sema::RebuildContractsWithPlaceholderReturnType). What the predicate
+  // declares with the result ('struct L { decltype(r) v; }') would be made
+  // with a member of which the type is not known.
+  if (NewType->isUndeducedType())
+    if (const auto *Fn = dyn_cast<FunctionDecl>(SemaRef.CurContext);
+        Fn && !Fn->getReturnType()->isUndeducedType())
+      NewType = Fn->getReturnType();
 
   ResultNameDecl *NewRND =
       SemaRef.ActOnResultNameDeclarator(ContractKind::Post, nullptr, NewType,

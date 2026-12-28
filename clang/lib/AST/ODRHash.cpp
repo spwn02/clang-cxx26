@@ -15,6 +15,7 @@
 #include "clang/AST/ODRHash.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclVisitor.h"
 #include "clang/AST/NestedNameSpecifier.h"
@@ -22,10 +23,23 @@
 #include "clang/AST/TypeVisitor.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace clang;
+
+namespace {
+/// Set while the return type of the call operator of a lambda-expression is
+/// hashed with the code of the lambda (ODRHash::setHashLambdaBodies): a return
+/// type that is deduced is hashed as the placeholder that is written. The
+/// lambda in a function that is a template (or declared in one) has its return
+/// type deduced when it is instantiated, the same lambda in a function that is
+/// not has it deduced where it is written: it is the same text (the body, that
+/// the type is deduced from, is hashed on its own).
+thread_local bool HashDeducedTypeAsWritten = false;
+} // namespace
 
 void ODRHash::AddStmt(const Stmt *S) {
   assert(S && "Expecting non-null pointer.");
@@ -822,7 +836,13 @@ void ODRHash::AddFunctionDecl(const FunctionDecl *Function,
 
   AddDecl(Function);
 
-  AddQualType(Function->getReturnType());
+  {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    llvm::SaveAndRestore<bool> AsWritten(HashDeducedTypeAsWritten,
+                                         HashLambdaBodies && Method &&
+                                             isLambdaCallOperator(Method));
+    AddQualType(Function->getReturnType());
+  }
 
   ID.AddInteger(Function->param_size());
   for (auto *Param : Function->parameters())
@@ -907,6 +927,28 @@ void ODRHash::AddAttributes(const Decl *D) {
     ID.AddInteger(0);
 }
 
+/// The constexpr specifier of a function as it is written. The call operator
+/// of a lambda-expression is made constexpr when it can be, where the closure
+/// type is not dependent, and the same text has none until it is instantiated
+/// in a function that is a template: the keyword is what is told apart. A
+/// lambda that does not capture has it written when the function that is
+/// declared for it to convert to a pointer to function (the invoker) is
+/// constexpr: it is declared with the closure type, before the call operator
+/// is found to be constexpr, and is only for one that is written so. One that
+/// captures has no invoker, and its keyword cannot be told from what is
+/// inferred (the same text is the same, as it has been).
+static ConstexprSpecKind getWrittenConstexprKind(const FunctionDecl *Function) {
+  ConstexprSpecKind Kind = Function->getConstexprKind();
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  if (Kind != ConstexprSpecKind::Constexpr || !Method ||
+      !isLambdaCallOperator(Method) ||
+      Method->getParent()->isDependentContext())
+    return Kind;
+  const CXXMethodDecl *Invoker = Method->getParent()->getLambdaStaticInvoker();
+  return Invoker && Invoker->isConstexpr() ? ConstexprSpecKind::Constexpr
+                                           : ConstexprSpecKind::Unspecified;
+}
+
 void ODRHash::AddFunctionSpecifiers(const FunctionDecl *Function) {
   AddBoolean(Function->isVariadic());
   // What the exception specification and the constexpr-ness of a destructor or
@@ -917,7 +959,7 @@ void ODRHash::AddFunctionSpecifiers(const FunctionDecl *Function) {
       isa<CXXDestructorDecl>(Function) || Function->isDefaulted();
   AddBoolean(WorkedOut);
   if (!WorkedOut) {
-    ID.AddInteger(llvm::to_underlying(Function->getConstexprKind()));
+    ID.AddInteger(llvm::to_underlying(getWrittenConstexprKind(Function)));
     if (const auto *FPT = Function->getType()->getAs<FunctionProtoType>()) {
       ID.AddInteger(FPT->getExceptionSpecType());
       if (const Expr *Noexcept = FPT->getNoexceptExpr())
@@ -1001,6 +1043,45 @@ void ODRHash::AddObjCProtocolDecl(const ObjCProtocolDecl *P) {
   }
 }
 
+namespace {
+/// The specializations that a hash has met while the type or the declaration
+/// that is being added to it is hashed, with the number of the occurrence that
+/// each of them was met first by (see ODRHash::AddDecl). It is the state of
+/// the one outermost call (a type that is hashed after another one is not
+/// told by what was met in that), kept here and not in the hash so that the
+/// members of ODRHash that everything that hashes is built with stay what
+/// they are.
+struct SpecializationMemo {
+  const ODRHash *Owner = nullptr;
+  llvm::DenseMap<const void *, unsigned> Index;
+};
+
+thread_local SpecializationMemo *ActiveSpecializationMemo = nullptr;
+
+/// The memo of the call that is running for \p Hash: the one of the outermost
+/// call of it (the arguments of a specialization are hashed by calls that are
+/// inside it), or a new one where there is none or it is of another hash (a
+/// statement in a type is hashed by a hash of its own).
+class SpecializationMemoScope {
+  SpecializationMemo Own;
+  SpecializationMemo *Saved = ActiveSpecializationMemo;
+  SpecializationMemo *Current;
+
+public:
+  explicit SpecializationMemoScope(const ODRHash *Hash) {
+    if (Saved && Saved->Owner == Hash) {
+      Current = Saved;
+      return;
+    }
+    Own.Owner = Hash;
+    Current = &Own;
+    ActiveSpecializationMemo = &Own;
+  }
+  ~SpecializationMemoScope() { ActiveSpecializationMemo = Saved; }
+  llvm::DenseMap<const void *, unsigned> &get() { return Current->Index; }
+};
+} // namespace
+
 void ODRHash::AddDecl(const Decl *D) {
   assert(D && "Expecting non-null pointer.");
   D = D->getCanonicalDecl();
@@ -1028,6 +1109,22 @@ void ODRHash::AddDecl(const Decl *D) {
   else if (auto *FD = dyn_cast<FunctionDecl>(D))
     if (FD->getTemplateSpecializationArgs())
       Args = FD->getTemplateSpecializationArgs()->asArray();
+
+  if (Args.empty())
+    return;
+
+  // A specialization is the argument of each of the types that are built on it
+  // ('W<W<X, X>, W<X, X>>' is the type that has W<X, X> twice, and the type of
+  // which that is one of two arguments has it four times): hashing the
+  // arguments each time takes a time that doubles with each level of such a
+  // type. The specialization that has been hashed already is told by the
+  // number of its first occurrence in the hash that is being made, and
+  // is hashed once, so that the time it takes is that of the distinct types.
+  SpecializationMemoScope Scope(this);
+  auto [Pos, IsNew] = Scope.get().try_emplace(D, Scope.get().size());
+  ID.AddInteger(IsNew ? 0 : Pos->second + 1);
+  if (!IsNew)
+    return;
 
   for (auto &TA : Args)
     AddTemplateArgument(TA);
@@ -1191,7 +1288,7 @@ public:
   }
 
   void VisitDeducedType(const DeducedType *T) {
-    AddQualType(T->getDeducedType());
+    AddQualType(HashDeducedTypeAsWritten ? QualType() : T->getDeducedType());
     VisitType(T);
   }
 
@@ -1376,6 +1473,13 @@ public:
   }
 
   void VisitTemplateSpecializationType(const TemplateSpecializationType *T) {
+    // The arguments of a specialization that is made of the same type twice
+    // are the same type twice, and are hashed once (see ODRHash::AddDecl).
+    SpecializationMemoScope Scope(&Hash);
+    auto [Pos, IsNew] = Scope.get().try_emplace(T, Scope.get().size());
+    ID.AddInteger(IsNew ? 0 : Pos->second + 1);
+    if (!IsNew)
+      return;
     ID.AddInteger(T->template_arguments().size());
     for (const auto &TA : T->template_arguments()) {
       Hash.AddTemplateArgument(TA);

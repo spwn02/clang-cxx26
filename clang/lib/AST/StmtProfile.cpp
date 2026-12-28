@@ -133,23 +133,78 @@ namespace {
 
     /// Visit a single template argument.
     void VisitTemplateArgument(const TemplateArgument &Arg);
+
+    /// Whether the canonical type of \p T is not what two declarations of a
+    /// predicate that spell the type the same name the same type by (see
+    /// hasSameContractPredicate): the type of an expression that depends on a
+    /// parameter of the lambda that the predicate holds ('decltype(a)'; the
+    /// canonical type of a dependent one is made for the expression where it is
+    /// written, and the parameters that the expression names are of the
+    /// declaration they are in), or a type that the predicate declares (a local
+    /// class or enumeration: each declaration declares one of its own).
+    ///
+    /// The answer is the type's, and is asked for it again and again (for each
+    /// use of it in the predicate, and by each type that has it among the
+    /// arguments of its template): it is kept, so that types that have each
+    /// other as the arguments ('W<W<X, X>, W<X, X>>') are looked at once each.
+    bool typeHasStructureOfItsOwn(QualType T);
+
+    /// Whether the template argument \p Arg is, or holds, a type that the code
+    /// of the predicate declares (typeHasStructureOfItsOwn), or the closure
+    /// type of a lambda-expression of it.
+    bool argumentIsTypeOfPredicateCode(const TemplateArgument &Arg);
+
+    /// Whether \p S is, or holds, an expression of a type that the code of the
+    /// predicate declares (typeHasStructureOfItsOwn): what it names is not
+    /// looked up where the function is a template and the specifier is parsed
+    /// with it, and what is not looked up is not part of the profile that is
+    /// the same for the declarations that are parsed before the function is
+    /// made. (Kept for each statement as well: an expression that is a chain
+    /// of operators asks it of each operator, for all that is under it.)
+    bool mentionsTypeOfPredicateCode(const Stmt *S);
+
+  private:
+    /// The answers of typeHasStructureOfItsOwn, by the type (not by what
+    /// qualifies it), and of mentionsTypeOfPredicateCode, by the statement.
+    llvm::DenseMap<const Type *, bool> TypeStructure;
+    llvm::DenseMap<const Stmt *, bool> StmtMentionsLocalType;
   };
 
-  /// Whether the canonical type of \p T is not what two declarations of a
-  /// predicate that spell the type the same name the same type by (see
-  /// hasSameContractPredicate): the type of an expression that depends on a
-  /// parameter of the lambda that the predicate holds ('decltype(a)'; the
-  /// canonical type of a dependent one is made for the expression where it is
-  /// written, and the parameters that the expression names are of the
-  /// declaration they are in), or a type that the predicate declares (a local
-  /// class or enumeration: each declaration declares one of its own).
-  bool argumentIsTypeOfPredicateCode(const TemplateArgument &Arg);
-
-  bool typeHasStructureOfItsOwn(QualType T) {
+  bool StmtProfiler::typeHasStructureOfItsOwn(QualType T) {
+    if (T.isNull())
+      return false;
     if (T->hasUnnamedOrLocalType())
       return true;
+    if (auto Known = TypeStructure.find(T.getTypePtr());
+        Known != TypeStructure.end())
+      return Known->second;
     struct Finder : RecursiveASTVisitor<Finder> {
+      StmtProfiler &Profiler;
       bool Found = false;
+      explicit Finder(StmtProfiler &Profiler) : Profiler(Profiler) {}
+      // The answer of each type that is met on the way is kept (and asked
+      // again where it is met again): a type that has a type twice as its
+      // arguments ('W<W<X, X>, W<X, X>>', as the type of an expression in a
+      // template is, where the arguments are written) is walked once for each
+      // way that leads to it otherwise, and the walk doubles with each level.
+      bool TraverseType(QualType Ty, bool TraverseQualifier = true) {
+        // (Not the walk that leaves the qualifier out: it is the answer for
+        // the type without it.)
+        if (Ty.isNull() || !TraverseQualifier)
+          return RecursiveASTVisitor::TraverseType(Ty, TraverseQualifier);
+        auto Known = Profiler.TypeStructure.find(Ty.getTypePtr());
+        if (Known != Profiler.TypeStructure.end()) {
+          Found |= Known->second;
+          return !Found;
+        }
+        bool Outer = Found;
+        Found = false;
+        RecursiveASTVisitor::TraverseType(Ty, TraverseQualifier);
+        // (A walk that is cut short has found one.)
+        Profiler.TypeStructure.try_emplace(Ty.getTypePtr(), Found);
+        Found |= Outer;
+        return !Found;
+      }
       bool VisitDecltypeType(DecltypeType *) { return Found = true, false; }
       bool VisitTypeOfExprType(TypeOfExprType *) { return Found = true, false; }
       // A specialization of a class template on a type that the predicate
@@ -160,20 +215,31 @@ namespace {
       bool VisitRecordType(RecordType *RT) {
         if (const auto *Spec =
                 dyn_cast<ClassTemplateSpecializationDecl>(RT->getDecl()))
-          if (llvm::any_of(Spec->getTemplateArgs().asArray(),
-                           argumentIsTypeOfPredicateCode))
-            Found = true;
+          for (const TemplateArgument &Arg : Spec->getTemplateArgs().asArray())
+            if (Profiler.argumentIsTypeOfPredicateCode(Arg)) {
+              Found = true;
+              break;
+            }
         return !Found;
       }
-    } F;
+      // The same where the type is not made yet: in a template, a local class
+      // is a member of the current instantiation, and 'W<L>' is a type that is
+      // made of it when the template is instantiated.
+      bool VisitTemplateSpecializationType(TemplateSpecializationType *TST) {
+        for (const TemplateArgument &Arg : TST->template_arguments())
+          if (Profiler.argumentIsTypeOfPredicateCode(Arg)) {
+            Found = true;
+            break;
+          }
+        return !Found;
+      }
+    } F(*this);
     F.TraverseType(T);
     return F.Found;
   }
 
-  /// Whether the template argument \p Arg is, or holds, a type that the code of
-  /// the predicate declares (typeHasStructureOfItsOwn), or the closure type of
-  /// a lambda-expression of it.
-  bool argumentIsTypeOfPredicateCode(const TemplateArgument &Arg) {
+  bool
+  StmtProfiler::argumentIsTypeOfPredicateCode(const TemplateArgument &Arg) {
     switch (Arg.getKind()) {
     case TemplateArgument::Type: {
       QualType T = Arg.getAsType();
@@ -183,7 +249,10 @@ namespace {
     case TemplateArgument::Integral:
       return typeHasStructureOfItsOwn(Arg.getIntegralType());
     case TemplateArgument::Pack:
-      return llvm::any_of(Arg.pack_elements(), argumentIsTypeOfPredicateCode);
+      for (const TemplateArgument &Element : Arg.pack_elements())
+        if (argumentIsTypeOfPredicateCode(Element))
+          return true;
+      return false;
     default:
       return false;
     }
@@ -197,22 +266,48 @@ namespace {
     return Class && Class->isLambda();
   }
 
-  /// Whether \p S is, or holds, an expression of a type that the code of the
-  /// predicate declares (typeHasStructureOfItsOwn): what it names is not looked
-  /// up where the function is a template and the specifier is parsed with it,
-  /// and what is not looked up is not part of the profile that is the same for
-  /// the declarations that are parsed before the function is made.
-  bool mentionsTypeOfPredicateCode(const Stmt *S) {
+  bool StmtProfiler::mentionsTypeOfPredicateCode(const Stmt *S) {
+    if (!S)
+      return false;
+    if (auto Known = StmtMentionsLocalType.find(S);
+        Known != StmtMentionsLocalType.end())
+      return Known->second;
+
+    // One walk answers it for every statement under \p S: a statement
+    // mentions such a type if an expression of it, or of a statement under it,
+    // is of one, so the answer of a statement is known when the walk leaves it
+    // (and the walk of a statement that is above one that is known does not
+    // enter it again).
     struct Finder : RecursiveASTVisitor<Finder> {
-      bool Found = false;
-      bool VisitExpr(Expr *E) {
-        if (typeHasStructureOfItsOwn(E->getType()))
-          Found = true;
-        return !Found;
+      StmtProfiler &Profiler;
+      SmallVector<bool, 16> Mentions;
+      explicit Finder(StmtProfiler &Profiler) : Profiler(Profiler) {}
+      bool dataTraverseStmtPre(Stmt *S) {
+        if (auto Known = Profiler.StmtMentionsLocalType.find(S);
+            Known != Profiler.StmtMentionsLocalType.end()) {
+          if (Known->second && !Mentions.empty())
+            Mentions.back() = true;
+          return false;
+        }
+        Mentions.push_back(false);
+        return true;
       }
-    } F;
+      bool dataTraverseStmtPost(Stmt *S) {
+        bool Mentioned = Mentions.pop_back_val();
+        Profiler.StmtMentionsLocalType.try_emplace(S, Mentioned);
+        if (Mentioned && !Mentions.empty())
+          Mentions.back() = true;
+        return true;
+      }
+      bool VisitExpr(Expr *E) {
+        if (!Mentions.empty() &&
+            Profiler.typeHasStructureOfItsOwn(E->getType()))
+          Mentions.back() = true;
+        return true;
+      }
+    } F(*this);
     F.TraverseStmt(const_cast<Stmt *>(S));
-    return F.Found;
+    return StmtMentionsLocalType.lookup(S);
   }
 
   /// Whether \p D is declared in the code of a lambda or of a do-expression
@@ -250,6 +345,8 @@ namespace {
     /// The index of each local that the profiled statement declares, in the
     /// order it was met (structural profile).
     llvm::DenseMap<const Decl *, unsigned> DeclaredLocals;
+    /// The hash of each type that is named by what it holds (VisitType).
+    llvm::DenseMap<const void *, unsigned> TypeHashes;
 
   public:
     StmtProfilerWithPointers(llvm::FoldingSetNodeID &ID,
@@ -434,7 +531,9 @@ namespace {
               Pattern = Fn->getInstantiatedFromMemberFunction();
             llvm::append_range(Args, Parent->getTemplateArgs().asArray());
           }
-          if (Pattern && llvm::any_of(Args, argumentIsTypeOfPredicateCode)) {
+          if (Pattern && llvm::any_of(Args, [&](const TemplateArgument &Arg) {
+                return argumentIsTypeOfPredicateCode(Arg);
+              })) {
             ID.AddPointer(Pattern->getCanonicalDecl());
             ID.AddInteger(Args.size());
             for (const TemplateArgument &Arg : Args)
@@ -534,9 +633,16 @@ namespace {
           return;
         }
         if (typeHasStructureOfItsOwn(T)) {
-          ODRHash TypeHash;
-          TypeHash.AddQualType(T);
-          ID.AddInteger(TypeHash.CalculateHash());
+          // What the hash of the type holds is the type's: a type that is used
+          // again (as the argument of each type that is built on it) is hashed
+          // once.
+          auto [Known, IsNew] = TypeHashes.try_emplace(T.getAsOpaquePtr(), 0);
+          if (IsNew) {
+            ODRHash TypeHash;
+            TypeHash.AddQualType(T);
+            Known->second = TypeHash.CalculateHash();
+          }
+          ID.AddInteger(Known->second);
           return;
         }
       }
@@ -2777,6 +2883,16 @@ void StmtProfiler::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *S) {
       // makes the call one that is not made yet where the specifier is parsed
       // with a function that is a template, and then the operator is no part
       // of what is written.
+      //
+      // The call of a lambda-expression that is written as the object of the
+      // call ('[&] { ... }()') is no such choice: the function is the one of
+      // the lambda. It is the same text where the closure type is dependent (a
+      // function that is a template, or declared in one) and where it is not,
+      // and the call is a call (CallExpr) of the lambda in the first and the
+      // operator call in the second: the call has nothing to tell.
+      if (S->getOperator() == OO_Call &&
+          isa<LambdaExpr>(S->getArg(0)->IgnoreImplicit()))
+        return;
       const FunctionDecl *Callee = S->getDirectCallee();
       bool Resolved = Callee && !S->isTypeDependent() &&
                       !mentionsTypeOfPredicateCode(S);
@@ -3025,6 +3141,13 @@ StmtProfiler::VisitLambdaExpr(const LambdaExpr *S) {
     Hasher.setHashLambdaBodies();
     Hasher.setWrittenRange(getWrittenRange());
     for (auto *SubDecl : Lambda->decls()) {
+      // The members that the compiler declares (the destructor, the conversion
+      // to a pointer to function and its function) are not written, and are
+      // declared when they are needed: the lambda of a function that is a
+      // template has none of them until it is instantiated, and one that is
+      // not has them as soon as it is used.
+      if (SubDecl->isImplicit())
+        continue;
       FunctionDecl *Call = nullptr;
       if (auto *FTD = dyn_cast<FunctionTemplateDecl>(SubDecl)) {
         Call = FTD->getTemplatedDecl();

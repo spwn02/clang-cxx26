@@ -11,8 +11,13 @@
 int parameter(const int q) pre(do { struct L { int get() const { return q; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'q' declared in enclosing context}}
 int result(const int q) post(r : do { struct L { int get() const { return r; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'r' declared in enclosing context}}
 
-template <class T> int in_template(const T q) pre(do { struct L { int get() const { return q; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'q' declared in enclosing context}}
-template <class T> int in_template_result(const T q) post(r : do { struct L { int get() const { return r; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'r' declared in enclosing context}}
+// (In a function template the use is diagnosed where the template is
+// instantiated, as in the body of a function that is a template: the do-expression
+// of the specifier is in the template, whether it declares what depends on its
+// parameters or not.)
+template <class T> int in_template(const T q) pre(do { struct L { int get() const { return q; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'q' declared in enclosing function 'in_template<int>'}}
+template <class T> int in_template_result(const T q) post(r : do { struct L { int get() const { return r; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'r' declared in enclosing function 'in_template_result<int>'}}
+int instantiate() { return in_template(1) + in_template_result(1); }
 
 struct S {
   int in_class(const int q) pre(do { struct L { int get() const { return q; } }; do_return L{}.get() > 0; }) { return q; } // expected-error {{reference to local variable 'q' declared in enclosing function 'S::in_class'}}
