@@ -17175,7 +17175,14 @@ TreeTransform<Derived>::TransformCXXThisExpr(CXXThisExpr *E) {
       return S.getCurrentThisType();
     if (S.getCurLambda())
       return getDerived().TransformType(E->getType());
-    return S.getCurrentThisType();
+    QualType ThisTy = S.getCurrentThisType();
+    // (The one of a data member that is named in the declaration of an explicit
+    // object member function, see ClassifyImplicitMemberAccess. A constraint
+    // that evaluates the member is not a constant expression.)
+    if (ThisTy.isNull() && E->isImplicit() &&
+        (S.isUnevaluatedContext() || S.isConstantEvaluatedContext()))
+      return getDerived().TransformType(E->getType());
+    return ThisTy;
   }();
 
   if (!getDerived().AlwaysRebuild() && T == E->getType() &&

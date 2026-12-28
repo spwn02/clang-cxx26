@@ -61,7 +61,7 @@ int use() {
 int unsatisfied() {
   S s;
   return s.e(); // expected-error@#e {{substitution into constraint expression resulted in a non-constant expression}} \
-                // expected-note@#e {{subexpression not valid in a constant expression}} \
+                // expected-note@#e {{implicit use of 'this' pointer is only allowed within the evaluation of a call to a 'constexpr' member function}} \
                 // expected-note {{while checking constraint satisfaction for template 'e<S &>' required here}} \
                 // expected-note {{while substituting deduced template arguments into function template 'e' [with Self = S &]}} \
                 // expected-error {{no matching member function for call to 'e'}} \

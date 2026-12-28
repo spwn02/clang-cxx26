@@ -124,6 +124,11 @@ enum IMAKind {
   // unevaluated.
   IMA_Field_Uneval_Context,
 
+  /// The same for a field of the current class, in the declaration of an
+  /// explicit object member function: a class member access with a 'this' that
+  /// cannot be written there.
+  IMA_Field_Uneval_ExplicitObjectDeclaration,
+
   /// All possible referrents are instance members and the current
   /// context is not an instance method.
   IMA_Error_StaticOrExplicitContext,
@@ -136,6 +141,19 @@ enum IMAKind {
   /// because the context is unevaluated.
   IMA_Reflection_Operand,
 };
+
+/// Whether the expression that is built is in a default argument, or in an
+/// operand in it that is not evaluated.
+static bool isInDefaultArgument(const Sema &SemaRef) {
+  using Context = Sema::ExpressionEvaluationContext;
+  for (const auto &Record : llvm::reverse(SemaRef.ExprEvalContexts)) {
+    if (Record.Context == Context::PotentiallyEvaluatedIfUsed)
+      return true;
+    if (Record.Context == Context::PotentiallyEvaluated)
+      return false;
+  }
+  return false;
+}
 
 /// The given lookup names class member(s) and is not being used for
 /// an address-of-member expression.  Classify the type of access
@@ -243,9 +261,18 @@ static IMAKind ClassifyImplicitMemberAccess(Sema &SemaRef,
       AbstractInstanceResult == IMA_Field_Uneval_Context)
     isStaticOrExplicitContext = true;
 
+  // [expr.prim.id.general]p2: the name of a member of the current class is
+  // transformed into a class member access using (*this), which is what tells
+  // the function: it is a part of its mangled name. (A default argument is not,
+  // and cannot have a 'this'.)
+  const bool IsFieldInExplicitObjectDeclaration =
+      SemaRef.CXXThisInExplicitObjectDeclaration && !hasNonInstance &&
+      AbstractInstanceResult == IMA_Field_Uneval_Context &&
+      !isInDefaultArgument(SemaRef);
+
   // If the current context is not an instance method, it can't be
   // an implicit member reference.
-  if (isStaticOrExplicitContext) {
+  if (isStaticOrExplicitContext && !IsFieldInExplicitObjectDeclaration) {
     if (hasNonInstance)
       return IMA_Mixed_StaticOrExplicitContext;
 
@@ -295,6 +322,9 @@ static IMAKind ClassifyImplicitMemberAccess(Sema &SemaRef,
     return hasNonInstance ? IMA_Mixed_Unrelated :
            AbstractInstanceResult ? AbstractInstanceResult :
                                     IMA_Error_Unrelated;
+
+  if (isStaticOrExplicitContext)
+    return IMA_Field_Uneval_ExplicitObjectDeclaration;
 
   return (hasNonInstance ? IMA_Mixed : IMA_Instance);
 }
@@ -393,6 +423,17 @@ ExprResult Sema::BuildPossibleImplicitMemberExpr(
     return BuildImplicitMemberExpr(
         SS, TemplateKWLoc, R, TemplateArgs,
         /*IsKnownInstance=*/Classification == IMA_Instance, S);
+  case IMA_Field_Uneval_ExplicitObjectDeclaration: {
+    const DeclContext *DC = getFunctionLevelDeclContext();
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(DC))
+      DC = Method->getParent();
+    QualType ThisTy = Context.getPointerType(
+        Context.getCanonicalTagType(cast<CXXRecordDecl>(DC)));
+    return BuildMemberReferenceExpr(
+        BuildCXXThisExpr(R.getNameLoc(), ThisTy, /*IsImplicit=*/true), ThisTy,
+        /*OpLoc=*/SourceLocation(), /*IsArrow=*/true, SS, TemplateKWLoc,
+        /*FirstQualifierInScope=*/nullptr, R, TemplateArgs, S);
+  }
   case IMA_Field_Uneval_Context:
     Diag(R.getNameLoc(), diag::warn_cxx98_compat_non_static_member_use)
       << R.getLookupNameInfo().getName();
