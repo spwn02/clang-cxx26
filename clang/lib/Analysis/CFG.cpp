@@ -712,6 +712,19 @@ private:
   CFGBlock *VisitOMPExecutableDirective(OMPExecutableDirective *D,
                                         AddStmtChoice asc);
 
+  /// Visit the initializer \p Init of \p VD. The variable is no object to
+  /// destroy yet: control that leaves the initializer from a statement in it (a
+  /// jump or a return in a statement expression, a do expression or an arm of a
+  /// match) leaves the scope of the variable before its lifetime starts.
+  CFGBlock *
+  visitInitializerOf(const VarDecl *VD, Expr *Init,
+                     AddStmtChoice Choice = AddStmtChoice::AlwaysAdd) {
+    SaveAndRestore SaveScopePos(ScopePos);
+    if (ScopePos && VD == *ScopePos)
+      ++ScopePos;
+    return Visit(Init, Choice);
+  }
+
   void maybeAddScopeBeginForVarDecl(CFGBlock *B, const VarDecl *VD,
                                     const Stmt *S) {
     if (ScopePos && (VD == ScopePos.getFirstVarInScope()))
@@ -3803,11 +3816,13 @@ CFGBlock *CFGBuilder::VisitDeclSubExpr(DeclStmt *DS) {
       // For expression with temporaries go directly to subexpression to omit
       // generating destructors for the second time.
       ExprWithCleanups *EC = cast<ExprWithCleanups>(Init);
-      if (CFGBlock *newBlock = Visit(EC->getSubExpr()))
+      if (CFGBlock *newBlock = visitInitializerOf(VD, EC->getSubExpr(),
+                                                  AddStmtChoice::NotAlwaysAdd))
         LastBlock = newBlock;
     }
     else {
-      if (CFGBlock *newBlock = Visit(Init))
+      if (CFGBlock *newBlock =
+              visitInitializerOf(VD, Init, AddStmtChoice::NotAlwaysAdd))
         LastBlock = newBlock;
     }
   }
@@ -4550,7 +4565,7 @@ CFGBlock *CFGBuilder::VisitForStmt(ForStmt *F) {
               ConstructionContextLayer::create(cfg->getBumpVectorContext(), DS),
               Init);
           appendStmt(Block, DS);
-          EntryConditionBlock = addStmt(Init);
+          EntryConditionBlock = visitInitializerOf(VD, Init);
           assert(Block == EntryConditionBlock);
           maybeAddScopeBeginForVarDecl(EntryConditionBlock, VD, C);
         }
@@ -4948,7 +4963,7 @@ CFGBlock *CFGBuilder::VisitWhileStmt(WhileStmt *W) {
                                              const_cast<DeclStmt *>(DS)),
             Init);
         appendStmt(Block, DS);
-        EntryConditionBlock = addStmt(Init);
+        EntryConditionBlock = visitInitializerOf(VD, Init);
         assert(Block == EntryConditionBlock);
         maybeAddScopeBeginForVarDecl(EntryConditionBlock, VD, C);
       }
@@ -5618,7 +5633,7 @@ CFGBlock *CFGBuilder::VisitSwitchStmt(SwitchStmt *Terminator) {
     if (Expr *Init = VD->getInit()) {
       autoCreateBlock();
       appendStmt(Block, Terminator->getConditionVariableDeclStmt());
-      LastBlock = addStmt(Init);
+      LastBlock = visitInitializerOf(VD, Init);
       maybeAddScopeBeginForVarDecl(LastBlock, VD, Init);
     }
   }
