@@ -29,7 +29,7 @@ int use() { return xa + xb + xc + ib + hv + vt<long> + W<char>::sm + W<char>{}.f
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2xavEN1L1fEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2xbvEN1L1fEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2xcvEN1L1fEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_0B2xcvEN1L1fE_0v(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_0B2xcvEN1L1fEv(
 // CHECK-DAG: define {{.*}} @_ZZ14__do_expr_bodyB2ibvEN1L1fEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIiEvvEN1L1fEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2vtIlEvvEN1L1fEv(

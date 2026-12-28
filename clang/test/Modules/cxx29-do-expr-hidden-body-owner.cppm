@@ -36,14 +36,14 @@ int use() { return ia + ib + ja + jb + jc + vt<int> + W<int>::sm + W<int>{}.fld;
 // INTERFACE-DAG: define {{.*}} @_ZZW1m14__do_expr_bodyB2javEN1L1fEv(
 // INTERFACE-DAG: define {{.*}} @_ZZW1m14__do_expr_bodyB2jbvEN1L1fEv(
 // INTERFACE-DAG: define {{.*}} @_ZZW1m14__do_expr_bodyB2jcvEN1L1fEv(
-// INTERFACE-DAG: define {{.*}} @_ZZW1m16__do_expr_body_0B2jcvEN1L1fE_0v(
+// INTERFACE-DAG: define {{.*}} @_ZZW1m16__do_expr_body_0B2jcvEN1L1fEv(
 
 // What the importing translation unit calls (the inline variables are
 // initialized in it) has the names that the interface has.
 // USE-DAG: {{(define|declare)}} {{.*}} @_ZZW1m14__do_expr_bodyB2javEN1L1fEv(
 // USE-DAG: {{(define|declare)}} {{.*}} @_ZZW1m14__do_expr_bodyB2jbvEN1L1fEv(
 // USE-DAG: {{(define|declare)}} {{.*}} @_ZZW1m14__do_expr_bodyB2jcvEN1L1fEv(
-// USE-DAG: {{(define|declare)}} {{.*}} @_ZZW1m16__do_expr_body_0B2jcvEN1L1fE_0v(
+// USE-DAG: {{(define|declare)}} {{.*}} @_ZZW1m16__do_expr_body_0B2jcvEN1L1fEv(
 // The specializations that the importing translation unit makes have the module
 // of the template in their names, and the arguments.
 // USE-DAG: define linkonce_odr {{.*}} @_ZZW1m14__do_expr_bodyB2vtIiEvvEN1L1fEv(

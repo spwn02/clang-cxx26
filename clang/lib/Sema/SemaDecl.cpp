@@ -5175,6 +5175,14 @@ static unsigned getMSManglingNumber(const LangOptions &LO, Scope *S) {
              : S->getMSLastManglingNumber();
 }
 
+MangleNumberingContext *Sema::getNumberingOfDoExprBody(const DeclContext *DC) {
+  const DeclContext *Function = DC;
+  while (isa<ExpansionStmtDecl, CapturedDecl>(Function))
+    Function = Function->getParent();
+  return isDoExprBodyContext(Function) ? &Context.getManglingNumberContext(DC)
+                                       : nullptr;
+}
+
 void Sema::handleTagNumbering(const TagDecl *Tag, Scope *TagScope) {
   if (!Context.getLangOpts().CPlusPlus)
     return;
@@ -5197,6 +5205,9 @@ void Sema::handleTagNumbering(const TagDecl *Tag, Scope *TagScope) {
   Decl *ManglingContextDecl;
   std::tie(MCtx, ManglingContextDecl) =
       getCurrentMangleNumberContext(Tag->getDeclContext());
+  if (MangleNumberingContext *Body =
+          getNumberingOfDoExprBody(Tag->getDeclContext()))
+    MCtx = Body;
   if (MCtx) {
     Context.setManglingNumber(
         Tag, MCtx->getManglingNumber(
@@ -19197,14 +19208,18 @@ CreateNewDecl:
   if (getLangOpts().CPlusPlus) {
     // What an expansion statement of the code declares is declared in the
     // statement, which is a dependent context of its own.
+    // (The variable of the statement is a template parameter of a level that is
+    // no template's.)
+    unsigned NumExpansionLevels = 0;
     const DeclContext *Function = SearchDC;
-    while (isa<ExpansionStmtDecl>(Function))
-      Function = Function->getParent();
+    for (; isa<ExpansionStmtDecl>(Function); Function = Function->getParent())
+      ++NumExpansionLevels;
     DependsOnPattern =
         Function->isFunctionOrMethod() && !Function->isDependentContext() &&
         (isInScopeOfUnexpandedPattern(S) || isInScopeOfPlaceholderResult(S) ||
          (isWithinDoExprBody(Function) &&
-          (getTemplateDepth(S) != 0 || isInScopeOfDependentParameter(S))));
+          (getTemplateDepth(S) > NumExpansionLevels ||
+           isInScopeOfDependentParameter(S))));
   }
 
   if (Kind == TagTypeKind::Enum) {

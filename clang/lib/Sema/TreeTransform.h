@@ -1047,6 +1047,12 @@ public:
   /// that is a dependent context, and all the arguments are known.
   DeclContext *getContextOfBodyInDeclaration(Expr *E) { return nullptr; }
 
+  /// The template depth of a do-expression that is transformed to have the body
+  /// \p Body, where \p Depth is the one that the substituted levels leave.
+  unsigned getDepthOfTransformedBody(unsigned Depth, Stmt *Body) {
+    return Depth;
+  }
+
   CXXRecordDecl::LambdaDependencyKind
   ComputeLambdaDependency(LambdaScopeInfo *LSI) {
     // A lambda in a function that is not a template that copies a variable of a
@@ -16716,6 +16722,7 @@ ExprResult TreeTransform<Derived>::TransformDoExpr(DoExpr *E) {
     return ExprError();
   }
 
+  NewDepth = getDerived().getDepthOfTransformedBody(NewDepth, Body.get());
   return getDerived().RebuildDoExpr(E->getDoLoc(), E->getLBraceLoc(),
                                     InitStmt.isUsable() ? InitStmt.get()
                                                         : nullptr,

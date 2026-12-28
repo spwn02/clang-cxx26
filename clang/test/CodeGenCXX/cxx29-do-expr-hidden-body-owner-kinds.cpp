@@ -110,8 +110,8 @@ int use() { return lead + touch_ns() + touch_tmpl() + touch_cls() + touch_misc()
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2n1vEN1M1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2n1vEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2n2vEN1L1fEv(
-// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_0B2n2vEN1L1fE_0v(
-// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_1B2n2vEN1L1fE_1v(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_0B2n2vEN1L1fEv(
+// BOTH-DAG: define linkonce_odr {{.*}} @_ZZ16__do_expr_body_1B2n2vEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2xevEN1L1fEv(
 // BOTH-DAG: define linkonce_odr {{.*}} @_ZZ14__do_expr_bodyB2xtvEN1L1fEv(
 

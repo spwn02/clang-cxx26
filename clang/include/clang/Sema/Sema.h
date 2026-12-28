@@ -1062,6 +1062,22 @@ public:
   /// and the contract is built again when it is).
   static bool isInScopeOfPlaceholderResult(Scope *S);
 
+  /// The context that numbers the local classes that \p DC declares, if it is
+  /// in the body of a do-expression that is in no function of the program: they
+  /// are told apart by that body, which has a name of its own in the name of
+  /// the class. (What holds the body, a default argument, has a number for each
+  /// of the closure types in it, and none for what is declared in the body.)
+  MangleNumberingContext *getNumberingOfDoExprBody(const DeclContext *DC);
+
+  /// Whether what is parsed or instantiated is in a default argument of a
+  /// function (of a lambda-expression as well): a body in it is not one of the
+  /// function that the default argument is in.
+  bool isInDefaultArgumentOfFunction();
+
+  /// The parameter whose default argument is instantiated for a call, in the
+  /// context of the function that has it. Null anywhere else.
+  const ParmVarDecl *getParameterOfInstantiatedDefaultArgument() const;
+
   /// Whether a function parameter of a dependent type is in scope at \p S. In
   /// what follows the parameters of an abbreviated function template (its
   /// contracts, its requires-clause) the parameters are all there is of the
@@ -17203,13 +17219,10 @@ public:
   /// statement; the code generator makes them one variable, with one guard,
   /// which the copy that is reached first initializes) have the number of
   /// \p Earlier, and a variable that is another entity than the other variables
-  /// that have its name and place (\p Earlier is null, and \p NeedsNumber
-  /// tells that the copies declared others, or that the declaration that the
-  /// copy is of is a variable of the same function, which has the number that
-  /// the copy was given) has a number of its own, as the variables that a
-  /// function declares in more than one of its blocks do.
-  void numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
-                                   bool NeedsNumber);
+  /// that have its name and place (\p Earlier is null) has a number of its own,
+  /// as the variables that a function declares in more than one of its blocks
+  /// do.
+  void numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier);
 
   class ExpansionStmtSynthesisRAII {
     Sema &S;

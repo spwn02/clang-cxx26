@@ -131,25 +131,8 @@ public:
     return ++VarManglingNumbers[Identifier];
   }
 
-  unsigned getLastManglingNumber(const VarDecl *VD) const override {
-    if (auto *DD = dyn_cast<DecompositionDecl>(VD)) {
-      DecompositionDeclName Name(DD);
-      auto It = DecompsitionDeclManglingNumbers.find(Name);
-      return It == DecompsitionDeclManglingNumbers.end() ? 0 : It->second;
-    }
-
-    const IdentifierInfo *Identifier = VD->getIdentifier();
-    if (!Identifier)
-      Identifier = findAnonymousUnionVarDeclName(*VD);
-    return VarManglingNumbers.lookup(Identifier);
-  }
-
   unsigned getManglingNumber(const TagDecl *TD, unsigned) override {
     return ++TagManglingNumbers[TD->getIdentifier()];
-  }
-
-  unsigned getLastManglingNumber(const TagDecl *TD) const override {
-    return TagManglingNumbers.lookup(TD->getIdentifier());
   }
 };
 

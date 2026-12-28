@@ -35,6 +35,6 @@ int make() { S s; return s.field; }
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZN4proj14__do_expr_bodyB2xaEvEN1L1mEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZN4proj14__do_expr_bodyB2xbEvEN1L1mEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZN4proj14__do_expr_bodyB2xcEvEN1L1mEv(
-// CHECK-DAG: define linkonce_odr {{.*}} @_ZZN4proj16__do_expr_body_0B2xcEvEN1L1mE_0v(
+// CHECK-DAG: define linkonce_odr {{.*}} @_ZZN4proj16__do_expr_body_0B2xcEvEN1L1mEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZN1S14__do_expr_bodyB5fieldEvEN1L1mEv(
 // CHECK-DAG: define linkonce_odr {{.*}} @_ZZN1S14__do_expr_bodyB2smEvEN1L1mEv(

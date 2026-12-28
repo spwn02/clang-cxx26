@@ -2273,12 +2273,76 @@ namespace {
              !TemplateArgs.isAnyArgInstantiationDependent();
     }
 
+    /// The function that holds what the body of the do-expression or the match
+    /// \p E declares, if it is the one of a body that is in no function of the
+    /// program (see buildHiddenBodyContext).
+    static const FunctionDecl *getHiddenBodyOf(Expr *E) {
+      struct Finder : DynamicRecursiveASTVisitor {
+        const FunctionDecl *Body = nullptr;
+        bool Found = false;
+        bool declaredIn(const DeclContext *DC) {
+          while (isa<ExpansionStmtDecl, CapturedDecl>(DC))
+            DC = DC->getParent();
+          Found = true;
+          if (isDoExprBodyContext(DC))
+            Body = cast<FunctionDecl>(DC);
+          return false;
+        }
+        bool TraverseDecl(Decl *D) override {
+          return !D || declaredIn(D->getDeclContext());
+        }
+        bool TraverseLambdaExpr(LambdaExpr *L) override {
+          return declaredIn(L->getLambdaClass()->getDeclContext());
+        }
+      } Search;
+      Search.TraverseStmt(E);
+      return Search.Body;
+    }
+
+    /// Whether what is substituted is written in a function (in its contracts,
+    /// or in the declaration of a function template that is substituted with
+    /// deduced arguments), and not in a template that the function uses.
+    bool isCodeOfFunction() {
+      for (const Sema::CodeSynthesisContext &Context :
+           llvm::reverse(SemaRef.CodeSynthesisContexts))
+        if (Context.Entity)
+          return isa<FunctionDecl, FunctionTemplateDecl>(Context.Entity);
+      return false;
+    }
+
     /// The return type or the constraint of a function template is substituted
     /// in the context of the template, which is a dependent one: a class that a
     /// do-expression in it declares would be as one of the template is, with
     /// all the arguments there are.
+    ///
+    /// The body of a do-expression that is in no function of the program (in
+    /// the type that an alias template names) is in none where the template is
+    /// used either: it is not a part of the function that has `A<int>` in it,
+    /// and a class that it declares is not a local class of that function,
+    /// which can have the equally named one of another template (or of another
+    /// specialization). The copy of the body has a function of its own.
+    /// (The contracts of a function, and its default arguments, are its own.)
     DeclContext *getContextOfBodyInDeclaration(Expr *E) {
       DeclContext *DC = SemaRef.CurContext;
+      if (const FunctionDecl *Body = getHiddenBodyOf(E);
+          Body && SemaRef.getFunctionLevelDeclContext(/*AllowLambda=*/true)
+                      ->isFunctionOrMethod()) {
+        // (The copy of the hidden function is where the function is.)
+        bool InCopy =
+            SemaRef.isInDefaultArgumentOfFunction() || isCodeOfFunction();
+        for (const DeclContext *Outer = DC; !InCopy && Outer;
+             Outer = Outer->getParent())
+          InCopy =
+              isDoExprBodyContext(Outer) &&
+              cast<FunctionDecl>(Outer)->getLocation() == Body->getLocation();
+        if (!InCopy) {
+          const DeclContext *Parent = Body->getParent();
+          while (Parent->isDependentContext())
+            Parent = Parent->getParent();
+          if (!Parent->isFunctionOrMethod())
+            return const_cast<DeclContext *>(Parent);
+        }
+      }
       if (!DC->isDependentContext() ||
           TemplateArgs.getNumSubstitutedLevels() == 0 ||
           TemplateArgs.getNumRetainedOuterLevels() ||
@@ -2307,6 +2371,43 @@ namespace {
       while (DC->isDependentContext())
         DC = DC->getParent();
       return DC;
+    }
+
+    /// The arguments that are substituted can depend on the parameters of the
+    /// template that names what is substituted: `X<T>` in the declaration of a
+    /// template, where the default argument of another parameter of X has a
+    /// do-expression. The do-expression depends on them if its body names one.
+    unsigned getDepthOfTransformedBody(unsigned Depth, Stmt *Body) {
+      if (Depth || !TemplateArgs.isAnyArgInstantiationDependent())
+        return Depth;
+      struct Finder : DynamicRecursiveASTVisitor {
+        unsigned Depth = 0;
+        void add(unsigned ParameterDepth) {
+          Depth = std::max(Depth, ParameterDepth + 1);
+        }
+        bool VisitTemplateTypeParmType(TemplateTypeParmType *T) override {
+          add(T->getDepth());
+          return true;
+        }
+        bool VisitDeclRefExpr(DeclRefExpr *E) override {
+          // (The parameter of an expansion statement is no template's.)
+          if (const auto *NTTP =
+                  dyn_cast<NonTypeTemplateParmDecl>(E->getDecl());
+              NTTP && !isa<ExpansionStmtDecl>(NTTP->getDeclContext()))
+            add(NTTP->getDepth());
+          return true;
+        }
+        bool TraverseTemplateName(TemplateName Name,
+                                  bool TraverseQualifier) override {
+          if (const auto *TTP = dyn_cast_or_null<TemplateTemplateParmDecl>(
+                  Name.getAsTemplateDecl()))
+            add(TTP->getDepth());
+          return DynamicRecursiveASTVisitor::TraverseTemplateName(
+              Name, TraverseQualifier);
+        }
+      } Search;
+      Search.TraverseStmt(Body);
+      return Search.Depth;
     }
 
     CXXRecordDecl::LambdaDependencyKind
@@ -3236,17 +3337,6 @@ public:
     return nullptr;
   }
 
-  /// Whether the copies declared other entities for the declaration (for
-  /// another iteration, or another key).
-  bool otherEntities() const {
-    auto Found = SemaRef.CaseCodeDiags.SharedEntities.find(Id);
-    return Found != SemaRef.CaseCodeDiags.SharedEntities.end() &&
-           llvm::any_of(Found->second, [&](const auto &Entity) {
-             return !llvm::equal(Entity.Path, Path) ||
-                    !llvm::equal(Entity.Key, Key);
-           });
-  }
-
   void record(NamedDecl *Entity) const {
     SemaRef.CaseCodeDiags.SharedEntities[Id].push_back(
         {llvm::SmallVector<unsigned, 2>(Path.begin(), Path.end()),
@@ -3439,12 +3529,7 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   getSema().CurrentInstantiationScope->InstantiatedLocal(D, Inst);
   if (Entity) {
     auto *Earlier = cast_or_null<VarDecl>(Entity->find());
-    // The declaration of a function that is not a template is still a variable
-    // of the function, with the number that the copy has been given.
-    getSema().numberStaticLocalOfCaseCopy(
-        cast<VarDecl>(Inst), Earlier,
-        !Earlier && (Entity->otherEntities() ||
-                     Var->getDeclContext() == Inst->getDeclContext()));
+    getSema().numberStaticLocalOfCaseCopy(cast<VarDecl>(Inst), Earlier);
     if (!Earlier)
       Entity->record(cast<VarDecl>(Inst));
   }

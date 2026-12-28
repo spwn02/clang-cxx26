@@ -791,6 +791,17 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
   return Expansion;
 }
 
+/// Whether the function \p DC has another entity than \p D that is made of the
+/// same declaration, or is that declaration.
+static bool hasAnotherOfDeclaration(const DeclContext *DC, const NamedDecl *D) {
+  return llvm::any_of(DC->decls(), [&](const Decl *Other) {
+    const auto *Named = dyn_cast<NamedDecl>(Other);
+    return Named && Named != D && Named->getKind() == D->getKind() &&
+           Named->getLocation() == D->getLocation() &&
+           Named->getDeclName() == D->getDeclName();
+  });
+}
+
 /// Whether the function \p DC has another entity than \p D for the declaration
 /// of \p D, because the code that has the declaration is transformed more than
 /// once for the function, or is the code of the same function as it was parsed
@@ -808,12 +819,99 @@ static bool isDeclaredAgainInFunction(const Sema &S, const DeclContext *DC,
     if (Indices.empty())
       return false;
   }
-  return llvm::any_of(DC->decls(), [&](const Decl *Other) {
+  return hasAnotherOfDeclaration(DC, D);
+}
+
+/// The class or enumeration that was parsed and that the local one \p D is
+/// instantiated from, in one step or more.
+static const TagDecl *getParsedPatternOfLocalTag(const TagDecl *D) {
+  const TagDecl *Pattern = D;
+  while (D) {
+    Pattern = D;
+    if (const auto *Record = dyn_cast<CXXRecordDecl>(D))
+      D = Record->getInstantiatedFromMemberClass();
+    else
+      D = cast<EnumDecl>(D)->getInstantiatedFromMemberEnum();
+  }
+  return Pattern;
+}
+
+/// The greatest of the numbers that the variables with static storage duration,
+/// or the classes and enumerations, that \p DC declares with the name of \p D
+/// have (0 if there are none). The numbers are those of the declarations, and
+/// not what the numbering of the function counted: that is known in the
+/// translation unit that parsed it only.
+///
+/// A declaration that has no number is told to have the first one. What the
+/// pattern of an expansion statement declares has none, and nor has what its
+/// iterations declare in a dependent function: \p InExpansions has the places
+/// of these, which an instantiation of the function numbers itself.
+static unsigned
+getGreatestNumber(const ASTContext &Context, const DeclContext *DC,
+                  const NamedDecl *D,
+                  SmallVectorImpl<SourceLocation> &InExpansions) {
+  auto IsNumberedWith = [&](const NamedDecl *Other) {
+    if (Other->getDeclName() != D->getDeclName())
+      return false;
+    if (isa<TagDecl>(D))
+      return isa<TagDecl>(Other);
+    const auto *Var = dyn_cast<VarDecl>(Other);
+    return Var && Var->isStaticLocal();
+  };
+  unsigned Greatest = 0;
+  SmallVector<SourceLocation, 4> First;
+  for (const Decl *Other : DC->decls()) {
+    if (isa<ExpansionStmtDecl, CapturedDecl>(Other)) {
+      Greatest = std::max(Greatest,
+                          getGreatestNumber(Context, cast<DeclContext>(Other),
+                                            D, InExpansions));
+      continue;
+    }
     const auto *Named = dyn_cast<NamedDecl>(Other);
-    return Named && Named != D && Named->getKind() == D->getKind() &&
-           Named->getLocation() == D->getLocation() &&
-           Named->getDeclName() == D->getDeclName();
-  });
+    if (!Named || !IsNumberedWith(Named))
+      continue;
+    if (unsigned Number = Context.getManglingNumber(Named); Number > 1)
+      Greatest = std::max(Greatest, Number);
+    else if (isa<ExpansionStmtDecl>(DC))
+      InExpansions.push_back(Named->getLocation());
+    else
+      First.push_back(Named->getLocation());
+  }
+  if (!Greatest && llvm::any_of(First, [&](SourceLocation Loc) {
+        return !llvm::is_contained(InExpansions, Loc);
+      }))
+    Greatest = 1;
+  return Greatest;
+}
+
+static unsigned getGreatestNumber(const ASTContext &Context,
+                                  const DeclContext *DC, const NamedDecl *D) {
+  SmallVector<SourceLocation, 4> InExpansions;
+  return getGreatestNumber(Context, DC, D, InExpansions);
+}
+
+/// The greatest of those numbers in the functions that \p FD is instantiated
+/// from, which the instantiation forwards. There can be more than one: the
+/// generic lambda of a function template is instantiated from the one that the
+/// instantiation of the function made.
+static unsigned getGreatestNumberOfPatterns(const ASTContext &Context,
+                                            const FunctionDecl *FD,
+                                            const NamedDecl *D) {
+  unsigned Greatest = 0;
+  auto Consider = [&](const FunctionDecl *Pattern) {
+    if (!Pattern || Pattern == FD)
+      return;
+    if (const FunctionDecl *Definition = Pattern->getDefinition())
+      Pattern = Definition;
+    Greatest = std::max(Greatest, getGreatestNumber(Context, Pattern, D));
+  };
+  Consider(FD->getTemplateInstantiationPattern());
+  const FunctionTemplateDecl *Template = FD->getPrimaryTemplate();
+  if (!Template)
+    Template = FD->getDescribedFunctionTemplate();
+  for (; Template; Template = Template->getInstantiatedFromMemberTemplate())
+    Consider(Template->getTemplatedDecl());
+  return Greatest;
 }
 
 bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
@@ -849,6 +947,9 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   // same mangled name. Instead, number each expansion as it's synthesized
   // (which happens in source order), in the context of the enclosing function.
   auto [MCtx, ManglingContextDecl] = getCurrentMangleNumberContext(DC);
+  MangleNumberingContext *Body = TD ? getNumberingOfDoExprBody(DC) : nullptr;
+  if (Body)
+    MCtx = Body;
   if (!MCtx)
     // The entity doesn't need a stable mangling (e.g., it's in a non-inline
     // function); the mangler will uniquify it.
@@ -860,13 +961,17 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   // the last of those, so we can't collide with them.
   unsigned Offset = 0;
   if (auto *FD = dyn_cast<FunctionDecl>(DC))
-    if (const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
-        Pattern && Pattern != FD) {
-      MangleNumberingContext &PatternCtx =
-          Context.getManglingNumberContext(Pattern);
-      Offset = VD ? PatternCtx.getLastManglingNumber(VD)
-                  : PatternCtx.getLastManglingNumber(TD);
-    }
+    Offset = getGreatestNumberOfPatterns(Context, FD, D);
+  // (The function of the body of a do-expression is no instantiation of the one
+  // that the body was parsed in: the pattern of the class tells that one.)
+  if (Body && !Offset) {
+    const DeclContext *Function =
+        getParsedPatternOfLocalTag(TD)->getDeclContext();
+    while (isa<ExpansionStmtDecl, CapturedDecl>(Function))
+      Function = Function->getParent();
+    if (Function != DC && isDoExprBodyContext(Function))
+      Offset = getGreatestNumber(Context, Function, TD);
+  }
 
   if (VD) {
     Context.setManglingNumber(VD, Offset + MCtx->getManglingNumber(VD, 0));
@@ -877,8 +982,7 @@ bool Sema::assignExpansionLocalManglingNumber(NamedDecl *D) {
   return true;
 }
 
-void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
-                                       bool NeedsNumber) {
+void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier) {
   // The Microsoft mangler numbers the variables of a function by itself.
   if (!getLangOpts().CPlusPlus ||
       Context.getTargetInfo().getCXXABI().isMicrosoft())
@@ -893,10 +997,7 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
   // after those that its pattern's variables were given).
   auto NewNumber = [&](VarDecl *D) {
     auto [MCtx, ManglingContextDecl] = getCurrentMangleNumberContext(Function);
-    unsigned Offset = 0;
-    if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-        Pattern && Pattern != Function)
-      Offset = Context.getManglingNumberContext(Pattern).getLastManglingNumber(D);
+    unsigned Offset = getGreatestNumberOfPatterns(Context, Function, D);
     // A function whose variables need no stable number (not an inline one)
     // has the numbers tell the copies' variables apart for the code generator,
     // and the mangler gives the names its own.
@@ -924,7 +1025,7 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier,
   // name and place: the copies declared other variables, or the declaration
   // that it is a copy of is a variable of the same function (the code as it
   // was parsed), which has the number that the copy was given.
-  if (NeedsNumber)
+  if (hasAnotherOfDeclaration(Function, Var))
     Context.setManglingNumber(Var, NewNumber(Var));
 }
 

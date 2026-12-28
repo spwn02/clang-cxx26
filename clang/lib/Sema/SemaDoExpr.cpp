@@ -34,6 +34,7 @@
 #include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/Support/Path.h"
 
 using namespace clang;
 
@@ -446,6 +447,28 @@ static std::string getHiddenBodyOwnerTag(ASTContext &Context,
   return Owner->getName().str();
 }
 
+/// What tells the bodies of this translation unit that no declaration names
+/// from those of another one: the names of its module and of its main file,
+/// where the unit is a module or has the declarations of others (a precompiled
+/// header, the modules that it imports), whose bodies are counted from one as
+/// well. Empty for any other unit.
+static std::string getHiddenBodyUnitTag(const ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  const LangOptions &LangOpts = Context.getLangOpts();
+  const Module *Unit = Context.getCurrentNamedModule();
+  if (!Unit && !LangOpts.isCompilingModule() && !SM.loaded_sloc_entry_size())
+    return "";
+  std::string Tag = Unit ? Unit->getFullModuleName() : LangOpts.CurrentModule;
+  if (!Tag.empty())
+    Tag += '_';
+  if (OptionalFileEntryRef Main = SM.getFileEntryRefForID(SM.getMainFileID()))
+    Tag += llvm::sys::path::filename(Main->getName());
+  for (char &C : Tag)
+    if (!isAsciiIdentifierContinue(C))
+      C = '_';
+  return Tag;
+}
+
 /// The implicit function that holds the block-scope declarations of a body
 /// that is parsed where the current context cannot: the DeclContext of a
 /// do-expression, or of a match expression, at namespace scope, in a default
@@ -509,20 +532,40 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
       HasInternalOwner =
           Var->getDeclContext()->getRedeclContext()->isFileContext() &&
           Var->getStorageClass() == SC_Static;
+    // (A default argument of a specialization is made where the first call that
+    // needs it is, which another translation unit has for another parameter:
+    // its bodies are counted by themselves, and the parameter is in the name,
+    // unless it is the last one, with the number that the ABI has for it.)
+    const ParmVarDecl *Param =
+        Owner ? nullptr : S.getParameterOfInstantiatedDefaultArgument();
     if (!HasInternalOwner &&
         (Owner || (S.CurContext->isRecord() && !S.inTemplateInstantiation())) &&
         std::get<0>(S.getCurrentMangleNumberContext(S.CurContext)))
       SyntheticFD->setImplicitlyInline();
     // (Counted with the blocks of the context, which only has them numbered
     // differently from a context without a do-expression, as it is; the bodies
-    // of a declaration are counted by themselves.)
+    // of a declaration are counted by themselves. An export-declaration and a
+    // linkage-specification are not in the name of what they have: the bodies
+    // in them are counted with the others of the namespace.)
     MangleNumberingContext &Numbering =
-        Owner ? Context.getManglingNumberContext(
-                    ASTContext::NeedExtraManglingDecl, Owner)
-              : Context.getManglingNumberContext(
-                    S.CurContext->getPrimaryContext());
-    if (Owner) {
+        Owner || Param
+            ? Context.getManglingNumberContext(
+                  ASTContext::NeedExtraManglingDecl,
+                  Owner ? Owner : static_cast<const NamedDecl *>(Param))
+            : Context.getManglingNumberContext(
+                  S.CurContext->getRedeclContext()->getPrimaryContext());
+    if (Owner)
       OwnerTag = getHiddenBodyOwnerTag(Context, Owner);
+    else if (Param) {
+      unsigned Index = Param->getFunctionScopeIndex() + 1;
+      unsigned NumParams =
+          cast<FunctionDecl>(Param->getDeclContext())->getNumParams();
+      if (Index < NumParams)
+        OwnerTag = "d" + std::to_string(NumParams - Index - 1);
+    } else if (!SyntheticFD->isInlined() &&
+               !S.CurContext->getRedeclContext()->isFunctionOrMethod())
+      OwnerTag = getHiddenBodyUnitTag(Context);
+    if (!OwnerTag.empty()) {
       StringRef Tag = OwnerTag;
       SyntheticFD->addAttr(AbiTagAttr::CreateImplicit(Context, &Tag, 1));
     }
@@ -655,7 +698,8 @@ static FunctionDecl *buildHiddenBodyContext(Sema &S, SourceLocation Loc) {
 /// either (see RebuildLambdaScopeInfo), but its body is a function body: the
 /// call operator is the context. What is in the body of a do-expression of the
 /// default argument is in the function that holds that body.
-static bool isInDefaultArgument(Sema &S) {
+bool Sema::isInDefaultArgumentOfFunction() {
+  Sema &S = *this;
   if (const auto *Function = dyn_cast<FunctionDecl>(S.CurContext);
       Function && Function->isDoExprBody())
     return false;
@@ -663,10 +707,23 @@ static bool isInDefaultArgument(Sema &S) {
   if (LSI && !LSI->AfterParameterList &&
       !(LSI->CallOperator && LSI->CallOperator->Encloses(S.CurContext)))
     return true;
-  auto *Param = dyn_cast_or_null<ParmVarDecl>(
-      S.currentEvaluationContext().ManglingContextDecl);
-  return Param && Param->hasUninstantiatedDefaultArg() &&
-         S.CurContext == Param->getDeclContext();
+  return getParameterOfInstantiatedDefaultArgument() != nullptr;
+}
+
+const ParmVarDecl *Sema::getParameterOfInstantiatedDefaultArgument() const {
+  // (An operand of `sizeof` or `decltype` in the argument has a context that no
+  // declaration is told for.)
+  for (const ExpressionEvaluationContextRecord &Record :
+       llvm::reverse(ExprEvalContexts)) {
+    if (!Record.ManglingContextDecl)
+      continue;
+    const auto *Param = dyn_cast<ParmVarDecl>(Record.ManglingContextDecl);
+    return Param && Param->hasUninstantiatedDefaultArg() &&
+                   CurContext == Param->getDeclContext()
+               ? Param
+               : nullptr;
+  }
+  return nullptr;
 }
 
 Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
@@ -676,8 +733,8 @@ Sema::MatchBodyContextRAII::MatchBodyContextRAII(Sema &S,
   // of its own, hidden or not) already holds the variables. So does the body
   // of a requires-expression, a block or an expansion statement that is in one.
   //
-  // A default argument is another matter (see isInDefaultArgument).
-  if (!isInDefaultArgument(S) &&
+  // A default argument is another matter (see isInDefaultArgumentOfFunction).
+  if (!S.isInDefaultArgumentOfFunction() &&
       (S.CurContext->isFunctionOrMethod() ||
        isa<FunctionDecl>(S.getFunctionLevelDeclContext(/*AllowLambda=*/true))))
     return;
@@ -731,7 +788,7 @@ void Sema::ActOnStartDoExpr(SourceLocation DoLoc, QualType ExplicitType,
   const DeclContext *BodyContext = CurContext;
   while (isa<ExpansionStmtDecl>(BodyContext))
     BodyContext = BodyContext->getParent();
-  if (!BodyContext->isFunctionOrMethod() || isInDefaultArgument(*this)) {
+  if (!BodyContext->isFunctionOrMethod() || isInDefaultArgumentOfFunction()) {
     FunctionDecl *SyntheticFD = buildHiddenBodyContext(*this, DoLoc);
     Entry.SavedContext = CurContext;
     CurContext = SyntheticFD;
