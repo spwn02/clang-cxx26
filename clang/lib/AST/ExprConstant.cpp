@@ -28981,6 +28981,11 @@ bool clang::hasImmediateValue(const Expr *E, const ASTContext &Context) {
   if (!E || E->isValueDependent() || E->isTypeDependent() ||
       E->containsErrors())
     return false;
+  // The initializer of an object of a dependent type is a list that has no
+  // type, or the type void, until the type is known, whatever it holds: it has
+  // no value.
+  if (E->getType().isNull() || E->getType()->isVoidType())
+    return false;
   Expr::EvalResult Result;
   // This speculative evaluation can run while Sema is still building a
   // function body. Do not populate the bytecode interpreter's persistent
