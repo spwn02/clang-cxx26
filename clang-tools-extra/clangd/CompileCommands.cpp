@@ -31,6 +31,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace clang {
@@ -351,6 +352,17 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     return Result;
   }();
   BuildOutputs->process(Cmd);
+  // (clang-cl has them as options for the driver, "/clang:-MJ" and
+  // "/clang:foo.json".)
+  bool IsValue = false;
+  llvm::erase_if(Cmd, [&IsValue](llvm::StringRef Arg) {
+    if (!Arg.consume_front("/clang:") && !Arg.consume_front("-clang:"))
+      return false;
+    if (std::exchange(IsValue, false))
+      return true;
+    IsValue = Arg == "-MJ" || Arg == "-gen-cdb-fragment-path";
+    return Arg.starts_with("-MJ") || IsValue;
+  });
 
   std::vector<std::string> ToAppend;
   if (ResourceDir && !HasExact("-resource-dir") && !HasPrefix("-resource-dir="))

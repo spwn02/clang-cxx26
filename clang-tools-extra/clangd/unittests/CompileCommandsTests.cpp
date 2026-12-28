@@ -32,6 +32,7 @@ namespace clangd {
 namespace {
 
 using ::testing::_;
+using ::testing::AllOf;
 using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
@@ -441,6 +442,23 @@ TEST(CommandMangler, StripsCompilationDatabaseOutputs) {
                        std::vector<std::string>{"-DB", "/foo.cc"});
     Mangler(Cmd, "/foo.cc");
     EXPECT_THAT(Cmd.CommandLine, ElementsAre(_, "-DA", "-DB", "--", "/foo.cc"));
+  }
+  for (std::vector<std::string> Option :
+       {std::vector<std::string>{"/clang:-MJ", "/clang:foo.json"},
+        {"/clang:-MJfoo.json"},
+        {"-clang:-MJfoo.json"},
+        {"/clang:-gen-cdb-fragment-path", "/clang:dir"}}) {
+    tooling::CompileCommand Cmd;
+    Cmd.CommandLine = {"clang-cl", "/DA"};
+    llvm::append_range(Cmd.CommandLine, Option);
+    llvm::append_range(Cmd.CommandLine,
+                       std::vector<std::string>{"/clang:-DB", "/foo.cc"});
+    Mangler(Cmd, "/foo.cc");
+    EXPECT_THAT(Cmd.CommandLine, AllOf(Contains("/DA"), Contains("/clang:-DB"),
+                                       Not(Contains(HasSubstr("MJ"))),
+                                       Not(Contains(HasSubstr("fragment"))),
+                                       Not(Contains(HasSubstr("foo.json"))),
+                                       Not(Contains("/clang:dir"))));
   }
 }
 
