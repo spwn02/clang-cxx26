@@ -1221,10 +1221,15 @@ public:
 
   bool foundSwitchStatements() const { return FoundSwitchStatements; }
 
+  // An annotation that depends on nothing is one statement that all of the
+  // instantiations of an expansion statement share: the control flow graph has
+  // it once for each of them.
   void markFallthroughVisited(const AttributedStmt *Stmt) {
     bool Found = FallthroughStmts.erase(Stmt);
-    assert(Found);
+    bool First = VisitedFallthroughStmts.insert(Stmt).second;
+    assert((Found || !First) && "annotation that the visitor did not find");
     (void)Found;
+    (void)First;
   }
 
   typedef llvm::SmallPtrSet<const AttributedStmt *, 8> AttrStmts;
@@ -1422,6 +1427,7 @@ public:
 
     bool FoundSwitchStatements;
     AttrStmts FallthroughStmts;
+    AttrStmts VisitedFallthroughStmts;
     llvm::SmallPtrSet<const Stmt *, 4> HandlersNotInControlFlow;
     Sema &S;
     llvm::SmallPtrSet<const CFGBlock *, 16> ReachableBlocks;
