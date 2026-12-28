@@ -317,6 +317,12 @@ Sema::createLambdaClosureType(SourceRange IntroducerRange, TypeSourceInfo *Info,
   CXXRecordDecl *Class = CXXRecordDecl::CreateLambda(
       Context, DC, Info, IntroducerRange.getBegin(), LambdaDependencyKind,
       IsGenericLambda, CaptureDefault);
+  // What a linkage-specification declares in a module unit is attached to the
+  // global module ([module.unit]p7), the closure type as well: it is declared
+  // in the namespace that the linkage-specification is in, and the call
+  // operator, which is the one of this module, in the linkage-specification.
+  if (Class->hasOwningModule() && !Class->isFromASTFile())
+    Class->setLocalOwningModule(cast<Decl>(CurContext)->getOwningModule());
   // The parser gives a consteval block's synthesized lambda a singular
   // introducer range at the consteval keyword, rather than a pair of brackets.
   // TreeTransform preserves this range when instantiating the closure.
