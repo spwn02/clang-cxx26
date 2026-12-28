@@ -9,6 +9,7 @@
 #include "Annotations.h"
 #include "AST.h"
 #include "ClangdServer.h"
+#include "MacroRecords.h"
 #include "SyncAPI.h"
 #include "TestFS.h"
 #include "TestTU.h"
@@ -2395,6 +2396,94 @@ int p2 = pick_link<2>(); // error-ok
   EXPECT_EQ(
       llvm::toString(Result.takeError()),
       macroRefusal(Path, Code.range("r"), "the links at the token disagree"));
+}
+
+TEST(RenameTest, MacroLinkJoinRefusesMemberOfAnotherDeclaration) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // The variable's rename joins the group its declaration defines. A use of
+  // that group refers to another declaration, through its own rename_through
+  // record (zz) or as an AST reference with no record (yy): the join would
+  // edit it without renaming that declaration, so it refuses there.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+namespace lib { int zz = 2; int yy = 3; }
+__macro vars_rt(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); (void)mx::__refers_to(ts[1], @@lib::zz, true); return @@{ int \(ts[0]) = 1; }; }
+__macro vars_anchor(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ int \(ts[0]) = lib::\(ts[1]); }; }
+vars_rt!(z$rdp^z $ru[[z$rup^z]]);
+vars_anchor!(y$adp^y $au[[y$aup^y]]);
+int o = z$rcp^z + y$acp^y;
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  for (auto [Point, Member, Name] :
+       {std::tuple{"rdp", "ru", "lib::zz"}, std::tuple{"rup", "ru", "lib::zz"},
+        std::tuple{"rcp", "ru", "lib::zz"}, std::tuple{"adp", "au", "lib::yy"},
+        std::tuple{"aup", "au", "lib::yy"},
+        std::tuple{"acp", "au", "lib::yy"}}) {
+    SCOPED_TRACE(Point);
+    auto Result = rename({Code.point(Point), "renamed", AST, Path});
+    std::string Got;
+    if (Result) {
+      llvm::raw_string_ostream OS(Got);
+      OS << "(renamed";
+      for (const Range &R : Result->LocalChanges)
+        OS << " " << R;
+      OS << ")";
+    } else {
+      Got = llvm::toString(Result.takeError());
+    }
+    EXPECT_EQ(Got,
+              macroRefusal(Path, Code.range(Member),
+                           llvm::formatv("the token refers to '{0}', which "
+                                         "is not renamed",
+                                         Name)
+                               .str()));
+  }
+}
+
+TEST(RenameTest, MacroLinkJoinKeepsMemberOfRenamedDeclaration) {
+  if (!realLibcxxAvailable())
+    GTEST_SKIP() << "libc++ headers of this tree are unavailable";
+  // A use that refers to the renamed declaration itself, through its own
+  // rename_through record naming a redeclaration (zz) or as an AST reference
+  // (yy), is the rename's: the join edits it.
+  Annotations Code(std::string(MacroLinkPrelude) + R"cpp(
+extern int $zext[[zz]];
+__macro vars_rt_self(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); (void)mx::__refers_to(ts[1], @@::zz, true); return @@{ int \(ts[0]) = 1; }; }
+__macro vars_anchor_self(token_sequence ts) { (void)mx::__link(ts[1], ts[0]); return @@{ int \(ts[0]) = 1; int copy = \(ts[1]); }; }
+vars_rt_self!($zd[[z$zdp^z]] $zu[[z$zup^z]]);
+vars_anchor_self!($yd[[y$ydp^y]] $yu[[y$yup^y]]);
+int o = $zc[[z$zcp^z]] + $yc[[y$ycp^y]];
+)cpp");
+  TestTU TU = macroRecordTU(Code);
+  ParsedAST AST = TU.build();
+  std::string Path = testPath(TU.Filename);
+  // The use's own record renames zz through it.
+  auto Use =
+      sourceLocationInMainFile(AST.getSourceManager(), Code.range("zu").start);
+  ASSERT_TRUE(bool(Use)) << llvm::toString(Use.takeError());
+  MacroRecordTable::ReferenceLookup Recorded =
+      AST.getMacroRecordTable().referenceAt(*Use, AST.getSourceManager());
+  ASSERT_TRUE(Recorded.Ref);
+  EXPECT_TRUE(Recorded.Ref->RenameThrough);
+  EXPECT_EQ(Recorded.Ref->Entity->getQualifiedNameAsString(), "zz");
+  for (llvm::StringRef Point : {"zdp", "zup", "zcp"}) {
+    SCOPED_TRACE(Point);
+    auto Result = rename({Code.point(Point), "renamed", AST, Path});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_THAT(Result->LocalChanges,
+                ElementsAre(Code.range("zext"), Code.range("zd"),
+                            Code.range("zu"), Code.range("zc")));
+  }
+  for (llvm::StringRef Point : {"ydp", "yup", "ycp"}) {
+    SCOPED_TRACE(Point);
+    auto Result = rename({Code.point(Point), "renamed", AST, Path});
+    ASSERT_TRUE(bool(Result)) << llvm::toString(Result.takeError());
+    EXPECT_THAT(
+        Result->LocalChanges,
+        ElementsAre(Code.range("yd"), Code.range("yu"), Code.range("yc")));
+  }
 }
 
 TEST(RenameTest, MacroLinkLinkedDeclarationTarget) {

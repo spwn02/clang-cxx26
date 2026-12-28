@@ -731,11 +731,12 @@ std::optional<SourceLocation> mainFileRenameLocation(const SourceManager &SM,
 }
 
 // The main file's tokens that name a declaration, or a reference, of any
-// decl, by offset, each with the decl it names (the first one found).
-llvm::DenseMap<unsigned, const NamedDecl *>
+// decl, by offset, each with the decls it names (a spliced token can name
+// several).
+llvm::DenseMap<unsigned, llvm::SmallVector<const NamedDecl *, 1>>
 referencedTokenDecls(ParsedAST &AST) {
   const SourceManager &SM = AST.getSourceManager();
-  llvm::DenseMap<unsigned, const NamedDecl *> Result;
+  llvm::DenseMap<unsigned, llvm::SmallVector<const NamedDecl *, 1>> Result;
   for (Decl *TopLevelDecl : AST.getLocalTopLevelDecls())
     findExplicitReferences(
         TopLevelDecl,
@@ -743,8 +744,13 @@ referencedTokenDecls(ParsedAST &AST) {
           if (Ref.Targets.empty())
             return;
           if (std::optional<SourceLocation> Loc =
-                  mainFileRenameLocation(SM, Ref.NameLoc))
-            Result.try_emplace(SM.getFileOffset(*Loc), Ref.Targets.front());
+                  mainFileRenameLocation(SM, Ref.NameLoc)) {
+            llvm::SmallVector<const NamedDecl *, 1> &Decls =
+                Result[SM.getFileOffset(*Loc)];
+            for (const NamedDecl *D : Ref.Targets)
+              if (!llvm::is_contained(Decls, D))
+                Decls.push_back(D);
+          }
         },
         AST.getHeuristicResolver());
   return Result;
@@ -856,19 +862,24 @@ public:
             AST.getQuoteTokenTable().lookup(Loc, SM);
         R && R->Expansions && !R->Ambiguous && R->Targets.size() == 1)
       return true;
-    return referenced(Offset) != nullptr;
+    return !referenced(Offset).empty();
   }
 
-  // The decl the AST declares or references at the token, or null.
-  const NamedDecl *referenced(unsigned Offset) {
+  // The decls the AST declares or references at the token.
+  llvm::ArrayRef<const NamedDecl *> referenced(unsigned Offset) {
     if (!Referenced)
       Referenced = referencedTokenDecls(AST);
-    return Referenced->lookup(Offset);
+    auto It = Referenced->find(Offset);
+    if (It == Referenced->end())
+      return {};
+    return It->second;
   }
 
 private:
   ParsedAST &AST;
-  std::optional<llvm::DenseMap<unsigned, const NamedDecl *>> Referenced;
+  std::optional<
+      llvm::DenseMap<unsigned, llvm::SmallVector<const NamedDecl *, 1>>>
+      Referenced;
 };
 
 // The rename rule for identifiers in macro invocations of the main file: a
@@ -974,20 +985,66 @@ linkGroupRoot(const MacroRecordTable &Records,
   return std::nullopt;
 }
 
+// Refuses at the first member of a link group (K4) that refers to a C++
+// declaration other than Renamed: editing it would detach it from that
+// declaration. Renamed is the canonical declaration an entity rename renames
+// (the join), or null for the group's own rename, which renames none. A
+// member refers to its agreeing reference record's (K3) entity when the
+// record renames the entity through the token; a record without
+// rename_through decides the token instead (K3 beats the AST). With no
+// record, a member refers to what the AST declares or references at it.
+// Disagreeing records decide nothing here: the unproven scan refuses them.
+llvm::Error
+checkLinkMembersRenamed(ParsedAST &AST, MacroTokenProof &AnySymbol,
+                        llvm::ArrayRef<MacroRecordTable::Extent> Group,
+                        const NamedDecl *Renamed,
+                        llvm::StringRef MainFilePath) {
+  const SourceManager &SM = AST.getSourceManager();
+  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  auto IsOther = [&](const NamedDecl *D) {
+    return !Renamed || canonicalRenameDecl(D) != Renamed;
+  };
+  for (const MacroRecordTable::Extent &M : Group) {
+    MacroRecordTable::ReferenceLookup Recorded =
+        Records.referenceAt(SM.getComposedLoc(SM.getMainFileID(), M.Begin), SM);
+    const NamedDecl *Other = nullptr;
+    if (Recorded.Ref) {
+      if (Recorded.Ref->RenameThrough && IsOther(Recorded.Ref->Entity))
+        Other = Recorded.Ref->Entity;
+    } else if (!Recorded.Disagree) {
+      llvm::ArrayRef<const NamedDecl *> Decls = AnySymbol.referenced(M.Begin);
+      if (const NamedDecl *const *D = llvm::find_if(Decls, IsOther);
+          D != Decls.end())
+        Other = *D;
+    }
+    if (Other)
+      return macroRenameError(
+          MainFilePath, extentOccurrence(SM, M),
+          llvm::formatv("the token refers to '{0}', which is not renamed",
+                        printQualifiedName(*Other))
+              .str());
+  }
+  return llvm::Error::success();
+}
+
 // Link records (K4) join the uses of a DSL-local name to the rename of the
 // declaration its definition names. After an entity rename's main-file
 // locations are computed (applyMacroReferences): an edit of a member that is
 // a definition of an agreeing group adds every member of the group, which
-// must be spelled OldName. An edit of a member of a disagreeing group, or of
-// one that is only a use while no definition of its group is edited, refuses
-// the rename: the rename would split the group.
-static llvm::Error joinMacroLinks(ParsedAST &AST, llvm::StringRef OldName,
+// must be spelled as RenameDecl and refer to no other declaration
+// (checkLinkMembersRenamed). An edit of a member of a disagreeing group, or
+// of one that is only a use while no definition of its group is edited,
+// refuses the rename: the rename would split the group.
+static llvm::Error joinMacroLinks(ParsedAST &AST, const NamedDecl &RenameDecl,
                                   llvm::StringRef MainFilePath,
                                   std::vector<SourceLocation> &Locs) {
   const SourceManager &SM = AST.getSourceManager();
   const MacroRecordTable &Records = AST.getMacroRecordTable();
   FileID Main = SM.getMainFileID();
   llvm::StringRef Code = SM.getBufferData(Main);
+  std::string OldName = RenameDecl.getDeclName().getAsString();
+  const NamedDecl *Renamed = canonicalRenameDecl(&RenameDecl);
+  MacroTokenProof AnySymbol(AST);
   // The groups that an edited definition joins, by their first member.
   llvm::SmallSet<unsigned, 4> Joined;
   std::vector<SourceLocation> Added, EditedUses;
@@ -1009,12 +1066,15 @@ static llvm::Error joinMacroLinks(ParsedAST &AST, llvm::StringRef OldName,
         Records.linkGroup(Loc, SM);
     if (!Joined.insert(Group.front().Begin).second)
       continue;
-    for (const MacroRecordTable::Extent &M : Group) {
+    for (const MacroRecordTable::Extent &M : Group)
       if (Code.slice(M.Begin, M.End) != OldName)
         return macroRenameError(MainFilePath, extentOccurrence(SM, M),
                                 "the linked tokens are spelled differently");
+    if (llvm::Error Err = checkLinkMembersRenamed(AST, AnySymbol, Group,
+                                                  Renamed, MainFilePath))
+      return Err;
+    for (const MacroRecordTable::Extent &M : Group)
       Added.push_back(SM.getComposedLoc(Main, M.Begin));
-    }
   }
   for (SourceLocation Use : EditedUses) {
     if (Joined.count(Records.linkGroup(Use, SM).front().Begin))
@@ -1403,30 +1463,13 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
     if (Code.slice(M.Begin, M.End) != OldName)
       return macroRenameError(MainFilePath, extentOccurrence(SM, M),
                               "the linked tokens are spelled differently");
-  // A member that refers to a C++ declaration, which the group's rename does
-  // not rename: one whose reference record (K3) renames its entity through
-  // the token, or, with no record, one the AST declares or references. A
-  // record without rename_through decides the token instead (K3 beats the
-  // AST), and disagreeing records refuse below.
-  const MacroRecordTable &Records = AST.getMacroRecordTable();
+  // The group's rename renames no C++ declaration, so no member may refer
+  // to one.
   MacroTokenProof AnySymbol(AST);
-  for (const MacroRecordTable::Extent &M : Group) {
-    MacroRecordTable::ReferenceLookup Recorded =
-        Records.referenceAt(SM.getComposedLoc(Main, M.Begin), SM);
-    const NamedDecl *Referenced = nullptr;
-    if (Recorded.Ref) {
-      if (Recorded.Ref->RenameThrough)
-        Referenced = Recorded.Ref->Entity;
-    } else if (!Recorded.Disagree) {
-      Referenced = AnySymbol.referenced(M.Begin);
-    }
-    if (Referenced)
-      return macroRenameError(
-          MainFilePath, extentOccurrence(SM, M),
-          llvm::formatv("the token refers to '{0}', which is not renamed",
-                        printQualifiedName(*Referenced))
-              .str());
-  }
+  if (llvm::Error Err =
+          checkLinkMembersRenamed(AST, AnySymbol, Group,
+                                  /*Renamed=*/nullptr, MainFilePath))
+    return std::move(Err);
   if (NewName == OldName)
     return makeError(ReasonToReject::SameName);
   if (!mayBeValidIdentifier(NewName, /*AllowColon=*/false))
@@ -1456,7 +1499,8 @@ renameMacroLinkGroup(ParsedAST &AST, SourceLocation Loc,
     return Outside(Offset) || AnySymbol(Offset);
   };
   std::vector<MacroRecordTable::Unproven> Unproven =
-      Records.unprovenOccurrences(OldName, Spelled, SM, Proven);
+      AST.getMacroRecordTable().unprovenOccurrences(OldName, Spelled, SM,
+                                                    Proven);
   // Disagreeing records refuse before Proven is asked.
   llvm::erase_if(Unproven, [&](const MacroRecordTable::Unproven &U) {
     return Outside(U.Offset) || AnySymbol.inactive(U.Offset);
@@ -1770,8 +1814,7 @@ renameWithinFile(ParsedAST &AST, const NamedDecl &RenameDecl,
   llvm::append_range(Locs, QuoteEdits);
   if (auto Err = applyMacroReferences(AST, RenameDecl, MainFilePath, Locs))
     return std::move(Err);
-  if (auto Err = joinMacroLinks(AST, RenameDecl.getDeclName().getAsString(),
-                                MainFilePath, Locs))
+  if (auto Err = joinMacroLinks(AST, RenameDecl, MainFilePath, Locs))
     return std::move(Err);
   if (const auto *MD = dyn_cast<ObjCMethodDecl>(&RenameDecl)) {
     // The custom ObjC selector logic doesn't handle the zero arg selector
