@@ -1955,6 +1955,13 @@ failed, clangd drops that role. Roles are not delivered after a fatal error, and
 files or named modules are not shown by clangd. A role remark at a token in another file is ignored for main-file
 highlighting.
 
+``__link(use, def)`` says that the token ``use`` is a use of the name that the token ``def`` defines, for a name that
+only the DSL knows (the alias of a query, the end tag of an element). It returns ``true`` when it records. It records
+nothing and returns ``false`` when the two tokens are the same one, or when a token has no location in a file or in
+a macro argument (a token from a macro body, or a synthesized one). Like the other records it is valid only while a
+macro body is evaluated. A token may be the use of one definition only; any token, in turn, may be the definition of
+many uses, and a chain of links is one group.
+
 ``__refers_to(token, info, rename_through = false)`` and ``__refers_to(first, last, info, rename_through = false)``
 say that a token, or the tokens ``first`` through ``last``, mean the entity a reflection designates (the declarations
 ``__note(info, message)`` accepts, and also those without a source location). ``__hover(token, text)`` and
@@ -1980,18 +1987,19 @@ range), and ``E`` identifies the evaluation: the roles and records of one expans
   (a parameter's own name; empty for an unnamed parameter) and ``R`` is 1 with ``rename_through``.
 * ``remark: macro hover text=X expansion=E``, over the tokens. The text is printed as written: a newline in it breaks
   the remark's line.
-* ``remark: macro link expansion=E`` is reserved: nothing emits it yet, and clangd ignores it.
+* ``remark: macro link expansion=E``, over the use, then the definition: the remark's location is the beginning of the
+  use, and the second range is the definition. ``__link(use, def)`` emits it.
 
-References and hovers are delivered as roles are: when the body returned a token sequence, including after located
+References, hovers and links are delivered as roles are: when the body returned a token sequence, including after located
 errors (status 1). With status 2 or 3 only the invocation record is emitted, and completion candidates are still
 delivered only from an expansion that reported no error. Per evaluation at most 4096 references and 1024 hovers are
-emitted, with at most 256 KiB of hover text in all: a hover whose text would cross that total is dropped, not cut, and
+emitted, and at most 4096 links, with at most 256 KiB of hover text in all: a hover whose text would cross that total is dropped, not cut, and
 so is every later one. Dropped records set ``truncated=1``. Within one expansion the located diagnostics come first,
-then roles, references, hovers and completion candidates, then the invocation record. No invocation record is emitted
+then roles, references, hovers, links and completion candidates, then the invocation record. No invocation record is emitted
 for an invocation written in the body of a preprocessor macro (a location in a macro body has no extent: it is neither
 written in a file nor in a macro argument), for one whose name and closing bracket come from different macro arguments,
 when an argument does not convert to its parameter's type, when the expansion depth is exceeded, or in a SFINAE
-context (during template argument deduction, for instance), where no reference or hover is emitted either: nothing can
+context (during template argument deduction, for instance), where no reference, hover or link is emitted either: nothing can
 then be proven about the invocation. Record remarks are emitted without the template instantiation context, so an
 error that follows them in an instantiation keeps its "in instantiation of" note.
 
@@ -2010,6 +2018,27 @@ quote-token and AST answers:
   that edits at an entity's references (such as the tweak "Convert to scoped enum") leaves the macro's tokens alone;
 * semantic highlighting colours a reference that covers one token by the entity's kind, unless a role names the token
   (the role wins); a reference over several tokens keeps their own colours.
+
+Links give two more answers, and they come before the references: a link at a token comes before a reference record at
+it (K4 before K3), so for a token with both, such as the alias of a table that also refers to the table, go-to-definition
+and document highlight follow the link. Hover, find-references and semantic highlighting do not change: links add no
+range to find-references.
+
+* clangd keeps a link only when both of its tokens lie in the extent of the invocation record of the same expansion
+  (a definition from a quote in the macro's own body is dropped), and only from an invocation of status 0 or 1. The
+  tokens joined by links are a group, and a chain of links is one group. A use means one definition when every
+  delivered expansion of every invocation that links it names the same one; an expansion that does not link it counts
+  as a disagreement. Where the links of a token disagree, the token means nothing clangd can tell: go-to-definition
+  and document highlight give nothing there, and a rename refuses.
+* The members of a group are half-open ranges. For a cursor that touches two tokens, clangd tries the token on the
+  right first, then the one on the left, and the first one that a link covers decides.
+* go-to-definition at a use goes to its definition. At a definition that is no use of another token, it goes to the
+  declaration that the definition names (the one a reference record with ``rename_through`` gives when it covers one
+  token and is spelled as the entity, else the one declaration whose name is at the token; a token with any other
+  reference record names none), or to the definition token itself when there is none.
+* document highlight lists the members of the cursor's group. When the group's definition names a C++ declaration, it
+  lists the declaration's references as well, and the highlights of a C++ reference to that declaration list the
+  members of every group that is defined at one of them.
 
 Hover texts follow whatever hover the token has (the referenced entity, a quote token's declaration, a declaration, or
 an expression with its type and value), each after a ruler, innermost extent first; extents of one length keep the order
@@ -2057,6 +2086,32 @@ Rename follows what the records prove. A refusal reads::
 
 * The other files of a cross-file rename have no AST, so an identifier spelled like the old name inside an
   invocation there that is not one of the index's edits refuses with ``the invocation is in another file``.
+
+Links add the following to rename.
+
+* A rename started on a token that a link covers, when the token is an identifier or a keyword, renames the token's
+  group, and a rename started at any other token (a number, a punctuator) proceeds as it would if the token were not linked.
+  The cursor rule is that of go-to-definition: the token on the right of the cursor, then the one on the left. A group
+  rename edits every member of the group; no other file can name it. It refuses with
+  ``the links at the token disagree`` when the links at the token disagree, and with
+  ``the linked tokens are spelled differently`` when a member is not spelled as the token at the cursor. The new name
+  has only to look like an identifier: the DSL decides what a name may be. It refuses with
+  ``the token refers to 'ns::name', which is not renamed`` (the entity's qualified name) at a member that refers to a
+  C++ declaration, which a group rename leaves alone: a member with a reference record that has ``rename_through``,
+  or a member that is an AST reference of a declaration and that no reference record with ``rename=0`` covers. An
+  identifier spelled like the group inside the innermost invocation that holds every member must be proven, as for an
+  entity rename.
+* A rename of a C++ declaration joins the groups defined at its edits. When an edited token is the definition of an
+  agreeing group, every member of the group is edited too, so ``vars!(x)`` and its uses are renamed with the variable
+  ``x``, and a field that a macro declared from a raw argument (``fields!(rec xx ;)``) is renamed with its uses. The
+  join refuses with ``the linked tokens are spelled differently`` when a member is not spelled as the old name, and
+  with the ``the token refers to 'ns::name', which is not renamed`` reason when a member refers to a C++ declaration
+  that the rename does not rename. An edit of a use whose definition is not edited refuses with
+  ``the token is linked to L:C, which is not renamed`` (the line and column of the definition), and an edit of a token
+  whose links disagree refuses with ``the links at the token disagree``.
+* The records of a truncated invocation prove nothing, for links as for references: where a token spelled like the
+  name inside the invocation is not otherwise proven, a group rename or a join refuses with
+  ``the invocation's records were truncated``.
 
 ``__recover(token_sequence)`` records a recovery expansion for the invocation being expanded; a later call replaces an
 earlier one. It returns ``true`` when it records, which happens only in the final evaluation of a macro body; outside a
