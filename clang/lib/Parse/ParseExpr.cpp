@@ -3758,7 +3758,8 @@ ExprResult Parser::ParseBlockLiteralExpression() {
   StmtResult Stmt(ParseCompoundStatementBody());
   BlockScope.Exit();
   if (!Stmt.isInvalid())
-    Result = Actions.ActOnBlockStmtExpr(CaretLoc, Stmt.get(), getCurScope());
+    Result = Actions.CheckUnexpandedParameterPacksAfterError(
+        Actions.ActOnBlockStmtExpr(CaretLoc, Stmt.get(), getCurScope()));
   else
     Actions.ActOnBlockError(CaretLoc, getCurScope());
   return Result;

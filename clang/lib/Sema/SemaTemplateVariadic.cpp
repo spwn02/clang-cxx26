@@ -719,6 +719,16 @@ bool Sema::DiagnoseUnexpandedParameterPack(Expr *E,
   return DiagnoseUnexpandedParameterPacks(E->getBeginLoc(), UPPC, Unexpanded);
 }
 
+ExprResult Sema::CheckUnexpandedParameterPacksAfterError(ExprResult Result) {
+  if (!Result.isUsable() || !Result.get()->containsUnexpandedParameterPack() ||
+      !hasUncompilableErrorOccurred())
+    return Result;
+
+  SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+  collectUnexpandedParameterPacks(Result.get(), Unexpanded);
+  return Unexpanded.empty() ? ExprError() : Result;
+}
+
 bool Sema::DiagnoseUnexpandedParameterPackInRequiresExpr(RequiresExpr *RE) {
   if (!RE->containsUnexpandedParameterPack())
     return false;

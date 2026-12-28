@@ -16148,6 +16148,12 @@ public:
       const DeclarationNameInfo &NameInfo,
       SmallVectorImpl<UnexpandedParameterPack> &Unexpanded);
 
+  /// Called for a lambda-expression, block or do-expression that was parsed. It
+  /// is told that its body names a pack when the body is parsed, and the
+  /// statement that names the pack can be dropped after an error: an expression
+  /// that contains an unexpanded pack that nothing in it names is an error.
+  ExprResult CheckUnexpandedParameterPacksAfterError(ExprResult Result);
+
   /// Collect the set of unexpanded parameter packs within the given
   /// expression.
   static void collectUnexpandedParameterPacks(

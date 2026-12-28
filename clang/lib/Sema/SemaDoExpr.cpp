@@ -821,8 +821,9 @@ ExprResult Sema::ActOnDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
                              Stmt *InitStmt, Stmt *Body,
                              SourceLocation RBraceLoc,
                              TypeSourceInfo *ExplicitType) {
-  return BuildDoExpr(DoLoc, LBraceLoc, InitStmt, Body, RBraceLoc, ExplicitType,
-                     getTemplateDepth(getCurScope()));
+  return CheckUnexpandedParameterPacksAfterError(
+      BuildDoExpr(DoLoc, LBraceLoc, InitStmt, Body, RBraceLoc, ExplicitType,
+                  getTemplateDepth(getCurScope())));
 }
 
 ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,

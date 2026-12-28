@@ -2273,7 +2273,8 @@ ExprResult Sema::ActOnLambdaExpr(SourceLocation StartLoc, Stmt *Body) {
   ActOnFinishFunctionBody(LSI.CallOperator, Body, /*IsInstantiation=*/false,
                           /*RetainFunctionScopeInfo=*/true);
 
-  return BuildLambdaExpr(StartLoc, Body->getEndLoc());
+  return CheckUnexpandedParameterPacksAfterError(
+      BuildLambdaExpr(StartLoc, Body->getEndLoc()));
 }
 
 static LambdaCaptureDefault
