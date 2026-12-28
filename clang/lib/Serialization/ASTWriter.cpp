@@ -15,6 +15,7 @@
 #include "MultiOnDiskHashTable.h"
 #include "TemplateArgumentHasher.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTUnresolvedSet.h"
 #include "clang/AST/AbstractTypeWriter.h"
 #include "clang/AST/Attr.h"
@@ -3454,6 +3455,23 @@ static bool IsInternalDeclFromFileContext(const Decl *D) {
   return ND->getFormalLinkage() == Linkage::Internal;
 }
 
+/// Whether a function has a lambda with constraints in its body. They are kept
+/// as they were written, and what they name of the function is looked for among
+/// the declarations of the function when the lambda is called (see
+/// Sema::LambdaScopeForCallOperatorInstantiationRAII).
+static bool hasConstrainedLambda(const DeclContext *DC) {
+  return llvm::any_of(DC->decls(), [](const Decl *D) {
+    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(D)) {
+      if (isLambdaCallOperator(Template->getTemplatedDecl()) &&
+          Template->hasAssociatedConstraints())
+        return true;
+      D = Template->getTemplatedDecl();
+    }
+    const auto *Inner = dyn_cast<DeclContext>(D);
+    return Inner && hasConstrainedLambda(Inner);
+  });
+}
+
 /// Write the block containing all of the declaration IDs
 /// lexically declared within the given DeclContext.
 ///
@@ -3464,8 +3482,10 @@ uint64_t ASTWriter::WriteDeclContextLexicalBlock(ASTContext &Context,
   if (DC->decls_empty())
     return 0;
 
-  // In reduced BMI, we don't care the declarations in functions.
-  if (GeneratingReducedBMI && DC->isFunctionOrMethod())
+  // In reduced BMI, we don't care the declarations in functions, unless the
+  // constraints of a lambda can name them.
+  if (GeneratingReducedBMI && DC->isFunctionOrMethod() &&
+      !hasConstrainedLambda(DC))
     return 0;
 
   uint64_t Offset = Stream.GetCurrentBitNo();
