@@ -1425,7 +1425,17 @@ static TryCastResult TryStaticCast(Sema &Self, ExprResult &SrcExpr,
   //   T2" if "cv2 T2" is reference-compatible with "cv1 T1".
   tcr = TryLValueToRValueCast(Self, SrcExpr.get(), DestType, CStyle, OpRange,
                               Kind, BasePath, msg);
-  if (tcr != TC_NotApplicable)
+  if (tcr == TC_Success && (SrcExpr.get()->refersToBitField() ||
+                            SrcExpr.get()->refersToVectorElement() ||
+                            SrcExpr.get()->refersToMatrixElement())) {
+    //   [...] otherwise, the lvalue-to-rvalue conversion is applied to the
+    //   bit-field and the resulting prvalue is used as the operand of the
+    //   static_cast for the remainder of this subclause.
+    // No reference can refer to the elements of a vector or a matrix either.
+    SrcExpr = Self.DefaultLvalueConversion(SrcExpr.get());
+    if (SrcExpr.isInvalid())
+      return TC_Failed;
+  } else if (tcr != TC_NotApplicable)
     return tcr;
 
   // C++ 5.2.9p2: An expression e can be explicitly converted to a type T
