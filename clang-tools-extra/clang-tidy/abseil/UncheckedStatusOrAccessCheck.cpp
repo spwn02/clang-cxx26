@@ -7,8 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "UncheckedStatusOrAccessCheck.h"
+#include "../utils/Matchers.h"
 #include "clang/AST/ASTContext.h"
-#include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "clang/Analysis/FlowSensitive/DataflowAnalysis.h"
@@ -24,24 +24,18 @@ using dataflow::statusor_model::UncheckedStatusOrAccessModel;
 
 static constexpr StringRef FuncID = "fun";
 
-namespace {
-// Matches an expansion statement (C++26, `template for`). A traversal of the
-// syntax tree reaches the dependent pattern of its body, and not the
-// instantiations of the body for the elements of the range, that are where the
-// calls of the `StatusOr` that the body makes are.
-AST_MATCHER(Stmt, isExpansionStmt) { return isa<CXXExpansionStmt>(Node); }
-} // namespace
-
 void UncheckedStatusOrAccessCheck::registerMatchers(MatchFinder *Finder) {
   using namespace ast_matchers;
 
-  auto HasStatusOrCallDescendant =
-      hasDescendant(callExpr(callee(cxxMethodDecl(ofClass(hasAnyName(
-          "absl::StatusOr", "absl::internal_statusor::OperatorBase"))))));
+  auto StatusOrCall = callExpr(callee(cxxMethodDecl(ofClass(
+      hasAnyName("absl::StatusOr", "absl::internal_statusor::OperatorBase")))));
+  auto HasStatusOrCallDescendant = hasDescendant(StatusOrCall);
   Finder->addMatcher(
-      functionDecl(unless(isExpansionInSystemHeader()),
-                   hasBody(anyOf(HasStatusOrCallDescendant,
-                                 hasDescendant(isExpansionStmt()))))
+      functionDecl(
+          unless(isExpansionInSystemHeader()),
+          hasBody(anyOf(HasStatusOrCallDescendant,
+                        hasDescendant(stmt(
+                            matchers::isExpansionStmtWithCall(StatusOrCall))))))
           .bind(FuncID),
       this);
   Finder->addMatcher(

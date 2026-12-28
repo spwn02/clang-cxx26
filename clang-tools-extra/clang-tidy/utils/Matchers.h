@@ -11,8 +11,10 @@
 
 #include "ASTUtils.h"
 #include "TypeTraits.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/ExpandedCaseCondition.h"
 #include "clang/AST/ExprConcepts.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include <optional>
 #include <type_traits>
@@ -263,6 +265,44 @@ private:
   std::vector<llvm::Regex> NameMatchers;
   bool CanonicalTypes;
 };
+
+// Matches an expansion statement (C++26, `template for`) with a call in one of
+// its instantiations that `InnerMatcher` matches. A traversal of the syntax
+// tree (hasDescendant) reaches the pattern of the body, where a call is not
+// resolved when the type of the loop variable depends on the range, and not the
+// instantiations of the body for the elements of the range.
+AST_MATCHER_P(Stmt, isExpansionStmtWithCall,
+              ast_matchers::internal::Matcher<Expr>, InnerMatcher) {
+  const auto *Expansion = dyn_cast<CXXExpansionStmt>(&Node);
+  if (!Expansion)
+    return false;
+  struct FindCall : DynamicRecursiveASTVisitor {
+    llvm::function_ref<bool(const Expr &)> Matches;
+    explicit FindCall(llvm::function_ref<bool(const Expr &)> Matches)
+        : Matches(Matches) {
+      ShouldVisitImplicitCode = true;
+      ShouldVisitCaseConditionInstantiations = true;
+    }
+    bool VisitCallExpr(CallExpr *Call) override { return !Matches(*Call); }
+    bool VisitCXXExpansionStmt(CXXExpansionStmt *S) override {
+      // (In a template there can be none yet.)
+      unsigned N = S->hasDependentSize() ? 0 : S->getNumInstantiations();
+      for (unsigned I = 0; I != N; ++I)
+        if (!TraverseStmt(S->getInstantiation(I)))
+          return false;
+      return true;
+    }
+  };
+  auto Matches = [&](const Expr &Call) {
+    ast_matchers::internal::BoundNodesTreeBuilder CallBuilder(*Builder);
+    if (!InnerMatcher.matches(Call, Finder, &CallBuilder))
+      return false;
+    *Builder = std::move(CallBuilder);
+    return true;
+  };
+  return !FindCall(Matches).VisitCXXExpansionStmt(
+      const_cast<CXXExpansionStmt *>(Expansion));
+}
 
 // Returns a matcher that matches QualType against a list of provided regular.
 inline ::clang::ast_matchers::internal::Matcher<QualType>

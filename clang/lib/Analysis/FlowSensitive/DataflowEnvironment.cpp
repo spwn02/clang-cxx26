@@ -28,6 +28,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <cassert>
 #include <memory>
 #include <utility>
@@ -370,6 +371,22 @@ public:
     return true;
   }
 
+  // The operands of the `do_return` statements in the body of a do-expression
+  // (C++29, P2806) initialize the object that the do-expression is.
+  bool TraverseDoExpr(DoExpr *E) override {
+    llvm::SaveAndRestore<DoExpr *> InDoExpr(EnclosingDoExpr, E);
+    return AnalysisASTVisitor::TraverseDoExpr(E);
+  }
+
+  bool VisitDoReturnStmt(DoReturnStmt *DoReturn) override {
+    Expr *Result = DoReturn->getOperand();
+    if (EnclosingDoExpr != nullptr && Result != nullptr &&
+        isRecordPRValue(Result))
+      if (RecordStorageLocation *Loc = ResultObjectMap.lookup(EnclosingDoExpr))
+        PropagateResultObject(Result, Loc);
+    return true;
+  }
+
   bool VisitExpr(Expr *E) override {
     // Clang's AST can have record-type prvalues without a result object -- for
     // example as full-expressions contained in a compound statement or as
@@ -441,6 +458,7 @@ public:
     if (isa<CXXConstructExpr>(E) || isa<CallExpr>(E) || isa<LambdaExpr>(E) ||
         isa<CXXDefaultArgExpr>(E) || isa<CXXStdInitializerListExpr>(E) ||
         isa<AtomicExpr>(E) || isa<CXXInheritedCtorInitExpr>(E) ||
+        isa<VAArgExpr>(E) ||
         // We treat `BuiltinBitCastExpr` as an "original initializer" too as
         // it may not even be casting from a record type -- and even if it is,
         // the two objects are in general of unrelated type.
@@ -493,6 +511,27 @@ public:
       return;
     }
 
+    // `co_await` and `co_yield` are the object that `await_resume()` returns.
+    if (auto *Suspend = dyn_cast<CoroutineSuspendExpr>(E)) {
+      PropagateResultObject(Suspend->getResumeExpr(), Loc);
+      return;
+    }
+
+    // See `VisitDoReturnStmt()`.
+    if (isa<DoExpr>(E))
+      return;
+
+    // The object that a match (C++29, P2688) is, is initialized by the handler
+    // that is selected.
+    if (auto *Match = dyn_cast<MatchSelectExpr>(E)) {
+      for (const MatchCaseInstantiation &Case : Match->getCaseInstantiations())
+        if (auto *Result = dyn_cast_or_null<Expr>(Case.Handler);
+            Result != nullptr && !Case.isNonReturning() &&
+            isRecordPRValue(Result))
+          PropagateResultObject(Result, Loc);
+      return;
+    }
+
     // All other expression nodes that propagate a record prvalue should have
     // exactly one child.
     SmallVector<Stmt *, 1> Children(E->child_begin(), E->child_end());
@@ -506,9 +545,15 @@ public:
   }
 
 private:
+  static bool isRecordPRValue(const Expr *E) {
+    return E->isPRValue() && E->getType()->isRecordType();
+  }
+
   llvm::DenseMap<const Expr *, RecordStorageLocation *> &ResultObjectMap;
   RecordStorageLocation *LocForRecordReturnVal;
   DataflowAnalysisContext &DACtx;
+  // The innermost do-expression whose body is being traversed.
+  DoExpr *EnclosingDoExpr = nullptr;
 };
 
 } // namespace

@@ -1674,18 +1674,8 @@ static const Expr *getExpandedRestCondition(const CFGBlock *Block,
     return nullptr;
   const std::optional<CFGStmt> Last = Block->back().getAs<CFGStmt>();
   const auto *Rest = Last ? dyn_cast<Expr>(Last->getStmt()) : nullptr;
-  if (Rest == nullptr)
-    return nullptr;
-  // A rest that is a logical operation is evaluated as a value: the last
-  // element of the block is the operation, and the operand that it ends in is
-  // the one that the condition of the statement ends in.
-  const Expr *Operand = Rest->IgnoreParens();
-  while (const auto *BO = dyn_cast<BinaryOperator>(Operand)) {
-    if (!BO->isLogicalOp())
-      break;
-    Operand = BO->getRHS()->IgnoreParens();
-  }
-  return isLastOperandOfExpandedRest(Cond, Operand) ? Rest : nullptr;
+  return Rest != nullptr && isLastOperandOfExpandedRest(Cond, Rest) ? Rest
+                                                                    : nullptr;
 }
 
 /// Find the lockset that holds on the edge between PredBlock

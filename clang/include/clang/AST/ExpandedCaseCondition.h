@@ -93,8 +93,10 @@ inline ExpandedCaseCondition getExpandedCaseCondition(const Expr *Condition) {
 
 /// Whether \p Operand is the last operand that the rest of the condition of an
 /// expanded case condition (C++29, P2688) evaluates: `flag(x)` in `case [int x]
-/// or [int x] = y and flag(x)`, and `b` in `... and (a && b)` and in `... and
-/// (a || b)`. \p Condition is the condition of the if, while or for statement.
+/// or [int x] = y and flag(x)`, and `b` or the logical operation itself in `...
+/// and (a && b)` and in `... and (a || b)` (the operation is evaluated as a
+/// value, in a block of its own after those of its operands). \p Condition is
+/// the condition of the if, while or for statement.
 ///
 /// Every instantiation of the case condition (one per alternative of an
 /// or-pattern) owns a copy of the rest of the condition, so that the blocks of
@@ -131,17 +133,19 @@ inline bool isLastOperandOfExpandedRest(const Expr *Condition,
       const auto *Rest = dyn_cast_or_null<Expr>(Instantiation.Condition);
       if (Rest == nullptr)
         continue;
-      const Expr *Last = Rest;
-      while (true) {
+      for (const Expr *Last = Rest; Last != nullptr;) {
         Last = Last->IgnoreParens();
-        const auto *BO = dyn_cast<BinaryOperator>(Last);
-        if (BO == nullptr || !BO->isLogicalOp())
-          break;
-        Last = BO->getRHS();
+        if (Last == Operand)
+          return true;
+        if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Last))
+          Last = Cleanups->getSubExpr();
+        else if (const auto *BO = dyn_cast<BinaryOperator>(Last);
+                 BO != nullptr && BO->isLogicalOp())
+          Last = BO->getRHS();
+        else
+          Last = nullptr;
       }
-      if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Last))
-        Last = Cleanups->getSubExpr();
-      if (Last == Operand || Self(Rest, Self))
+      if (Self(Rest, Self))
         return true;
     }
     return false;

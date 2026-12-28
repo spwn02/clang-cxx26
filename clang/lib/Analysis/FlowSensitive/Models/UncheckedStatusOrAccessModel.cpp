@@ -478,7 +478,8 @@ llvm::StringMap<QualType> getSyntheticFields(QualType Ty, QualType StatusType,
                                              const CXXRecordDecl &RD) {
   if (auto *TRD = getStatusOrBaseClass(Ty))
     return {{"status", StatusType}, {"value", getStatusOrValueType(TRD)}};
-  if (isStatusType(Ty) || (RD.hasDefinition() &&
+  // (There is no status type in a translation unit that does not declare it.)
+  if (isStatusType(Ty) || (!StatusType.isNull() && RD.hasDefinition() &&
                            RD.isDerivedFrom(StatusType->getAsCXXRecordDecl())))
     return {{"ok", RD.getASTContext().BoolTy}};
   if (isAssertionResultType(Ty))

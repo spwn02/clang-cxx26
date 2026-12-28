@@ -107,44 +107,33 @@ static void buildStmtToBasicBlockMap(
   }
 }
 
-/// Returns the number of edges of the shortest path from `From` to the block
-/// with ID `ToID`, or `Limit` if there is none that is shorter than `Limit`.
-static unsigned distanceToBlock(const CFGBlock &From, unsigned ToID,
-                                unsigned Limit) {
+/// Returns the one of `Candidates` (blocks that hold the same statement) that
+/// is nearest to `User` on the paths that lead to it.
+static const CFGBlock *
+nearestBlockBefore(llvm::ArrayRef<const CFGBlock *> Candidates,
+                   const CFGBlock &User) {
+  // The search goes back from the user, and ends at the first candidate: there
+  // can be as many candidates as there are instantiations of an expansion
+  // statement, and as many users.
+  const llvm::SmallPtrSet<const CFGBlock *, 16> IsCandidate(Candidates.begin(),
+                                                            Candidates.end());
   llvm::SmallPtrSet<const CFGBlock *, 16> Seen;
-  llvm::SmallVector<const CFGBlock *, 8> Level{&From}, Next;
-  Seen.insert(&From);
-  for (unsigned Distance = 0; Distance < Limit && !Level.empty(); ++Distance) {
+  llvm::SmallVector<const CFGBlock *, 8> Level{&User}, Next;
+  Seen.insert(&User);
+  while (!Level.empty()) {
     Next.clear();
     for (const CFGBlock *Block : Level) {
-      if (Block->getBlockID() == ToID)
-        return Distance;
-      for (const CFGBlock *Succ : Block->succs())
-        if (Succ && Seen.insert(Succ).second)
-          Next.push_back(Succ);
+      if (IsCandidate.contains(Block))
+        return Block;
+      for (const CFGBlock *Pred : Block->preds())
+        if (Pred && Seen.insert(Pred).second)
+          Next.push_back(Pred);
     }
     std::swap(Level, Next);
   }
-  return Limit;
-}
-
-/// Returns the one of `Candidates` (blocks that hold the same statement) that
-/// is nearest to the block with ID `UserID` on the paths that lead to it.
-static const CFGBlock *
-nearestBlockBefore(llvm::ArrayRef<const CFGBlock *> Candidates,
-                   unsigned UserID) {
-  const CFGBlock *Best = nullptr;
-  unsigned BestDistance = ~0u;
-  for (const CFGBlock *Candidate : Candidates) {
-    unsigned Distance = distanceToBlock(*Candidate, UserID, BestDistance);
-    if (Distance < BestDistance) {
-      Best = Candidate;
-      BestDistance = Distance;
-    }
-  }
   // No candidate leads to the user (a block that is not reachable from the
   // entry, for example): any of them.
-  return Best ? Best : Candidates.back();
+  return Candidates.back();
 }
 
 static llvm::BitVector findReachableBlocks(const CFG &Cfg) {
@@ -195,9 +184,8 @@ buildContainsExprConsumedInDifferentBlock(
           llvm::ArrayRef<const CFGBlock *> ChildBlocks =
               StmtToBlock.lookupAll(*Child);
           const CFGBlock *ChildBlock =
-              ChildBlocks.size() > 1
-                  ? nearestBlockBefore(ChildBlocks, Block->getBlockID())
-                  : StmtToBlock.lookup(*Child);
+              ChildBlocks.size() > 1 ? nearestBlockBefore(ChildBlocks, *Block)
+                                     : StmtToBlock.lookup(*Child);
           if (ChildBlock != Block)
             Result.insert(ChildBlock);
         }
@@ -236,7 +224,9 @@ const CFGBlock *AdornedCFG::blockForStmt(const Stmt &S,
   llvm::ArrayRef<const CFGBlock *> Blocks = StmtToBlock.lookupAll(S);
   if (Blocks.size() < 2)
     return StmtToBlock.lookup(S);
-  return nearestBlockBefore(Blocks, UserBlockID);
+  const CFGBlock *User = *std::next(Cfg->begin(), UserBlockID);
+  assert(User->getBlockID() == UserBlockID && "blocks are not in order");
+  return nearestBlockBefore(Blocks, *User);
 }
 
 llvm::Expected<AdornedCFG> AdornedCFG::build(const FunctionDecl &Func) {

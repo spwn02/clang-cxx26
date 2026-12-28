@@ -232,6 +232,17 @@ public:
     return true;
   }
 
+  bool VisitDecompositionDecl(DecompositionDecl *D) override {
+    // A binding that is a pack holds the bindings of its elements in an
+    // expression that a traversal does not look into.
+    for (const BindingDecl *B : D->all_bindings()) {
+      TraverseStmt(B->getBinding());
+      if (VarDecl *HoldingVar = B->getHoldingVar())
+        TraverseDecl(HoldingVar);
+    }
+    return true;
+  }
+
   bool VisitDeclRefExpr(DeclRefExpr *E) override {
     insertIfGlobal(*E->getDecl(), Referenced.Globals);
     insertIfLocal(*E->getDecl(), Referenced.Locals);
