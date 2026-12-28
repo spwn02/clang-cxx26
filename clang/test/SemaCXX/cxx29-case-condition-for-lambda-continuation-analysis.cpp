@@ -5,7 +5,7 @@
 // RUN:   -Wuninitialized -Wsometimes-uninitialized -Wconditional-uninitialized \
 // RUN:   -Wunreachable-code -Wunreachable-code-aggressive -Wreturn-type \
 // RUN:   -Wimplicit-fallthrough -Wthread-safety -Wconsumed -Wloop-analysis \
-// RUN:   -verify %s
+// RUN:   -verify=expected,loop %s
 
 // P2688R6 [stmt.pre]: the condition of a for statement whose pattern selects
 // between alternatives is expanded into one instantiation per candidate, with
@@ -39,9 +39,13 @@ int for_init_lambda_and_increment(P p) {
   return 0;
 }
 
+// (Nothing in the loop changes what its condition reads: this is told for a
+// pattern of several alternatives as it is for one of a single alternative.)
 int for_lambda_in_increment(P p) {
   int i = 0;
-  for (; case [0, int v] or [int v, 0] = p and v > 0; [&] { i += v; }()) {}
+  for (; case [0, int v] or [int v, 0] = p and v > 0; [&] { i += v; }()) {} // loop-warning {{variable 'p' used in loop condition not modified in loop body}}
+  for (; case [0, int v] = p and v > 0; [&] { i += v; }()) {} // loop-warning {{variable 'p' used in loop condition not modified in loop body}}
+  for (; case [0, int v] or [int v, 0] = p and v > 0; [&] { i += v; --p.b; }()) {}
   return i;
 }
 
