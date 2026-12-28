@@ -23085,14 +23085,47 @@ bool Sema::tryCaptureVariable(
 
   ConstificationInfo ConstTracker;
 
-  if (getContractConstification(Var) == CC_ApplyConst) {
-    ConstTracker.enableDueToContract(ExprLoc);
+  // [expr.prim.id.unqual]: the variable is const in the predicate of a contract
+  // assertion that it is declared outside of, and so is the capture of a lambda
+  // in the predicate. The lambdas that capture the variable are the ones of the
+  // scopes after the one that the walk ended in, and the first of them is in
+  // the predicate where that was entered before the scope of the lambda was. A
+  // lambda that holds the assertion ('[&] { contract_assert(p > 0); ++p; }')
+  // captures the variable as it is, whether it is named in the predicate first
+  // or not: only the lambdas in the predicate have a const one (below). The
+  // position in the stack of the scopes tells, and not FunctionScopesStart: a
+  // lambda that is built again by an instantiation has a current context of its
+  // own, which the scope of the function around it is before the start of.
+  const unsigned FirstCapturingScope = FunctionScopesIndex + 1;
+  // (DeclContext::Encloses does not find a context that is a linkage
+  // specification or an export declaration, where the specifier of a function
+  // that is declared in one is pushed. The closure type of a lambda in it is
+  // not declared in that context, but in the one around it.)
+  auto Encloses = [](const DeclContext *Outer, const DeclContext *DC) {
+    while (DC && !Outer->Equals(DC))
+      DC = DC->getParent();
+    return DC != nullptr;
+  };
+  for (const ContractScopeRecord &Assertion : ContractScopeStack) {
+    unsigned ScopesBefore =
+        Assertion.HadNoFunctionScope ? 0 : Assertion.FunctionIndex + 1;
+    // What the predicate declares itself is not const. (The parameters of a
+    // declaration of the function that follows the one the specifier is written
+    // on are declared after it in the source, and are not in it.)
+    SourceLocation VarLoc = Var->getLocation();
+    bool IsDeclaredInAssertion =
+        !isa<ResultNameDecl>(Var) &&
+        !(isa<ParmVarDecl>(Var) &&
+          Var->getDeclContext()->Equals(Assertion.ContextAtPush)) &&
+        VarLoc.isValid() && Assertion.KeywordLoc.isValid() &&
+        getSourceManager().isBeforeInTranslationUnit(Assertion.KeywordLoc,
+                                                     VarLoc);
+    if (ScopesBefore <= FirstCapturingScope && !IsDeclaredInAssertion &&
+        Encloses(VarDC, Assertion.ContextAtPush) &&
+        Encloses(Assertion.ContextAtPush->getNonTransparentContext(),
+                 CurContext))
+      ConstTracker.enableDueToContract(Assertion.KeywordLoc);
   }
-
-  if (FunctionScopesIndex < FunctionScopes.size() &&
-     FunctionScopesIndex >= FunctionScopesStart &&
-      FunctionScopes[FunctionScopesIndex]->isInContract())
-    ConstTracker.enableDueToContract(ContractScopeStack[FunctionScopes[FunctionScopesIndex]->ContractScopeIndex].KeywordLoc);
 
   if (InContract.has_value() && InContract.value() == ContractTag::Yes) {
     ConstTracker.enableDueToContract(ExprLoc);
