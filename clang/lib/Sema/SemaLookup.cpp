@@ -1478,6 +1478,13 @@ bool Sema::CppLookupName(LookupResult &R, Scope *S) {
           continue;
         }
 
+        // The same goes for the declarations in the body of an expansion
+        // statement. The context has those of every block in it, also of the
+        // blocks that have ended, which are not in scope: a lambda or a local
+        // class after such a block would find them.
+        if (isa<ExpansionStmtDecl>(Ctx))
+          continue;
+
         // If this is a file context, we need to perform unqualified name
         // lookup considering using directives.
         if (Ctx->isFileContext()) {
@@ -4458,7 +4465,9 @@ private:
           break;
         }
 
-        if (Ctx->isFunctionOrMethod())
+        // The declarations in the body of an expansion statement that are in
+        // scope are those of the scopes, as in a function.
+        if (Ctx->isFunctionOrMethod() || isa<ExpansionStmtDecl>(Ctx))
           continue;
 
         lookupInDeclContext(Ctx, Result, /*QualifiedNameLookup=*/false,
