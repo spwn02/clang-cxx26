@@ -1435,6 +1435,19 @@ static void DiagnoseStaticSpecifierRestrictions(Parser &P,
   }
 }
 
+/// The depth of the template parameters of a template that is declared in the
+/// declarator of a function, as far as the 'auto' of the parameters that were
+/// parsed tells: those of `auto f(auto x) -> decltype(...)` are the template
+/// parameters of a level, which no template-head has opened.
+static unsigned getDepthInsideAbbreviatedTemplate(const Sema &Actions) {
+  unsigned Depth = 0;
+  for (const InventedTemplateParameterInfo &Info :
+       Actions.getInventedParameterInfos())
+    if (Info.TemplateParams.size() > Info.NumExplicitTemplateParams)
+      Depth = std::max(Depth, Info.AutoTemplateParameterDepth + 1);
+  return Depth;
+}
+
 ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
                      LambdaIntroducer &Intro,
                      std::optional<SourceLocation> ConstevalBlockLoc) {
@@ -1453,6 +1466,15 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   // Parse lambda-declarator[opt].
   DeclSpec DS(AttrFactory);
   Declarator D(DS, ParsedAttributesView::none(), DeclaratorContext::LambdaExpr);
+  // The template parameters of a lambda that is in the declarator of a function
+  // (in the type of a parameter, a default argument, a noexcept-specifier, the
+  // trailing return type) after a parameter whose type has an 'auto' are one
+  // level further in than those of the function, or the 'auto' of both would be
+  // one template parameter.
+  TemplateParameterDepthRAII AbbreviatedTemplateDepth(TemplateParameterDepth);
+  if (unsigned Depth = getDepthInsideAbbreviatedTemplate(Actions);
+      Depth > TemplateParameterDepth)
+    AbbreviatedTemplateDepth.addDepth(Depth - TemplateParameterDepth);
   TemplateParameterDepthRAII CurTemplateDepthTracker(TemplateParameterDepth);
 
   ParseScope LambdaScope(this, Scope::LambdaScope | Scope::DeclScope |

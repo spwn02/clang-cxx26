@@ -18332,6 +18332,20 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
         EnclosingCallOperator->getDescribedFunctionTemplate() &&
         DeclaredInCallOperator));
 
+  // A generic lambda in the declaration of a template that is a member of a
+  // class template (`template <class T> int f(decltype([](auto y) { return y;
+  // }(1L)) z);`) is transformed when the class is instantiated, in the context
+  // of the class: the template, which is not substituted yet, is no context of
+  // it, and the depth that the template parameters of the lambda keep tells it.
+  // The closure type depends on it still, or a call of the lambda is resolved
+  // before the parameters have the depth that a deduction for them works with.
+  const TemplateParameterList *GenericLambdaParams =
+      E->getTemplateParameterList();
+  const bool InTemplateToSubstitute =
+      !InGenericLambda && GenericLambdaParams &&
+      getDerived().TransformTemplateDepth(GenericLambdaParams->getDepth()) >
+          cast<Decl>(DC)->getTemplateDepth();
+
   // The initializer of a variable is not an operand of its own, except for a
   // variable that the body of a do-expression declares: that one is part of
   // the operand that the do-expression is (a requires-clause, a
@@ -18351,7 +18365,8 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       (InGenericLambda
            ? getDerived().isGenericLambdaFullySubstituted(DC)
            : (DC->isFileContext() || !DC->getParent()->isDependentContext())))
-    DependencyKind = CXXRecordDecl::LDK_NeverDependent;
+    DependencyKind = InTemplateToSubstitute ? CXXRecordDecl::LDK_AlwaysDependent
+                                            : CXXRecordDecl::LDK_NeverDependent;
 
   // A lambda that copies the result of a postcondition, while the return type
   // of the function (deduced from its body) is not known and the result has a
