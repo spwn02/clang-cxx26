@@ -650,9 +650,9 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
     if (MSInfo->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
       return Response::Done();
 
-  if (auto It = SemaRef.TemplateArgsOfLocalClasses.find(Rec);
-      It != SemaRef.TemplateArgsOfLocalClasses.end()) {
-    Sema::LocalClassTemplateArgs Args = It->second;
+  if (auto It = SemaRef.Context.TemplateArgsOfLocalClasses.find(Rec);
+      It != SemaRef.Context.TemplateArgsOfLocalClasses.end()) {
+    ASTContext::LocalClassTemplateArgs Args = It->second;
     // A constraint is not instantiated with the class: its levels are those of
     // the code as it was parsed, of which the class that this one is made from
     // was given some, the outer ones, or the inner ones and none of those that
@@ -660,10 +660,10 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
     if (ForConstraintInstantiation)
       for (const CXXRecordDecl *From = Rec->getInstantiatedFromMemberClass();
            From; From = From->getInstantiatedFromMemberClass()) {
-        auto Earlier = SemaRef.TemplateArgsOfLocalClasses.find(From);
-        if (Earlier == SemaRef.TemplateArgsOfLocalClasses.end())
+        auto Earlier = SemaRef.Context.TemplateArgsOfLocalClasses.find(From);
+        if (Earlier == SemaRef.Context.TemplateArgsOfLocalClasses.end())
           continue;
-        const Sema::LocalClassTemplateArgs &Given = Earlier->second;
+        const ASTContext::LocalClassTemplateArgs &Given = Earlier->second;
         Args.Levels.insert(Given.RetainedOuterLevels ? Args.Levels.begin()
                                                      : Args.Levels.end(),
                            Given.Levels.begin(), Given.Levels.end());
@@ -2013,9 +2013,9 @@ namespace {
       if (Old != New) {
         const auto *Source = cast<NamedDecl>(Old);
         if (const NamedDecl *First =
-                SemaRef.SourceOfPatternBinding.lookup(Source))
+                SemaRef.Context.SourceOfPatternBinding.lookup(Source))
           Source = First;
-        SemaRef.SourceOfPatternBinding[cast<NamedDecl>(New)] = Source;
+        SemaRef.Context.SourceOfPatternBinding[cast<NamedDecl>(New)] = Source;
       }
       SemaRef.CurrentInstantiationScope->ReInstantiatedLocal(Old, New);
     }

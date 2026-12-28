@@ -3268,7 +3268,7 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
   if (!D->isLambda() && TemplateArgs.getNumSubstitutedLevels() != 0 &&
       (D->dependsOnPattern() || (Body && Body->isDoExprBody() &&
                                  !Body->getTemplateSpecializationArgs()))) {
-    auto &Args = SemaRef.TemplateArgsOfLocalClasses[Record];
+    auto &Args = SemaRef.Context.TemplateArgsOfLocalClasses[Record];
     for (const auto &Level : TemplateArgs)
       Args.Levels.push_back(ArrayRef(Level.Args).copy(SemaRef.Context));
     Args.RetainedOuterLevels = TemplateArgs.getNumRetainedOuterLevels();
@@ -6999,6 +6999,9 @@ void Sema::BuildVariableInstantiation(
   NewVar->setInitCapture(OldVar->isInitCapture());
   NewVar->setDoExprInitCapture(OldVar->isDoExprInitCapture());
   NewVar->setPatternVariable(OldVar->isPatternVariable());
+  if (OldVar->isPatternVariable())
+    if (const NamedDecl *Source = Context.SourceOfPatternBinding.lookup(OldVar))
+      Context.SourceOfPatternBinding[NewVar] = Source;
   NewVar->setPreviousDeclInSameBlockScope(
       OldVar->isPreviousDeclInSameBlockScope());
   NewVar->setAccess(OldVar->getAccess());

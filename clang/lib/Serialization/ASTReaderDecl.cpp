@@ -1726,6 +1726,9 @@ RedeclarableResult ASTDeclReader::VisitVarDeclImpl(VarDecl *VD) {
     VD->NonParmVarDeclBits.IsCXXForRangeImplicitVar = VarDeclBits.getNextBit();
     VD->NonParmVarDeclBits.IsDoExprInitCapture = VarDeclBits.getNextBit();
     VD->NonParmVarDeclBits.IsPatternVar = VarDeclBits.getNextBit();
+    if (VD->isPatternVariable())
+      if (const auto *Source = readDeclAs<NamedDecl>())
+        Reader.getContext().SourceOfPatternBinding[VD] = Source;
   }
 
   // If this variable has a deduced type, defer reading that type until we are
@@ -2368,6 +2371,17 @@ RedeclarableResult ASTDeclReader::VisitCXXRecordDeclImpl(CXXRecordDecl *D) {
     MemberSpecializationInfo *MSI = new (C) MemberSpecializationInfo(RD, TSK);
     MSI->setPointOfInstantiation(POI);
     D->TemplateOrInstantiation = MSI;
+    if (Record.readInt()) {
+      ASTContext::LocalClassTemplateArgs Args;
+      Args.RetainedOuterLevels = Record.readInt();
+      for (unsigned NumLevels = Record.readInt(); NumLevels; --NumLevels) {
+        SmallVector<TemplateArgument, 4> Level;
+        for (unsigned NumArgs = Record.readInt(); NumArgs; --NumArgs)
+          Level.push_back(Record.readTemplateArgument(/*Canonicalize=*/false));
+        Args.Levels.push_back(ArrayRef(Level).copy(C));
+      }
+      C.TemplateArgsOfLocalClasses[D] = std::move(Args);
+    }
     mergeRedeclarable(D, Redecl);
     break;
   }
@@ -2922,8 +2936,11 @@ void ASTDeclReader::VisitConstevalBlockDecl(ConstevalBlockDecl *D) {
 
 void ASTDeclReader::VisitExpansionStmtDecl(ExpansionStmtDecl *D) {
   VisitDecl(D);
-  D->Expansion = cast<CXXExpansionStmt>(Record.readStmt());
   D->TParams = Record.readTemplateParameterList();
+  // The statement is the last one of the record. It is not read here: a class
+  // that it declares has this declaration as its context, which is read before
+  // the class, and the statement can name the members of the class.
+  D->Expansion = LazyDeclStmtPtr(GetCurrentCursorOffset());
 }
 
 void ASTDeclReader::VisitEmptyDecl(EmptyDecl *D) {

@@ -562,13 +562,13 @@ private:
   /// what the names in it stand for in the copy.)
   void addLocalOwner(llvm::FoldingSetNodeID &ID, const Expr *Written) const {
     if (!Template) {
-      if (Written && !S.SourceOfPatternBinding.empty())
+      if (Written && !S.Context.SourceOfPatternBinding.empty())
         HashDeclsOfCopy(S, ID).TraverseStmt(const_cast<Expr *>(Written));
       return;
     }
     const auto *Class = dyn_cast<CXXRecordDecl>(Template->getDeclContext());
     if (Class && Class->getParentFunctionOrMethod() &&
-        (!Class->isLambda() || !S.SourceOfPatternBinding.empty()))
+        (!Class->isLambda() || !S.Context.SourceOfPatternBinding.empty()))
       ID.AddPointer(Template->getCanonicalDecl());
   }
 

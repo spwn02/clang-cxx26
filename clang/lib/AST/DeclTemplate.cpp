@@ -1657,8 +1657,8 @@ void TemplateParamObjectDecl::printAsInit(llvm::raw_ostream &OS,
 ExpansionStmtDecl::ExpansionStmtDecl(DeclContext *DC, SourceLocation Loc,
                                      CXXExpansionStmt *Expansion,
                                      TemplateParameterList *TParams)
-    : Decl(ExpansionStmt, DC, Loc),
-      DeclContext(ExpansionStmt), Expansion(Expansion), TParams(TParams) { }
+    : Decl(ExpansionStmt, DC, Loc), DeclContext(ExpansionStmt),
+      Expansion(Expansion), TParams(TParams) {}
 
 void ExpansionStmtDecl::anchor() {}
 
@@ -1675,8 +1675,16 @@ ExpansionStmtDecl *ExpansionStmtDecl::CreateDeserialized(ASTContext &C,
                                        nullptr);
 }
 
+CXXExpansionStmt *ExpansionStmtDecl::getStmt() const {
+  return cast_or_null<CXXExpansionStmt>(
+      Expansion.get(getASTContext().getExternalSource()));
+}
+
+void ExpansionStmtDecl::setStmt(CXXExpansionStmt *S) { Expansion = S; }
+
 SourceRange ExpansionStmtDecl::getSourceRange() const {
-  return Expansion ? Expansion->getSourceRange() : SourceRange();
+  const CXXExpansionStmt *S = getStmt();
+  return S ? S->getSourceRange() : SourceRange();
 }
 
 std::tuple<NamedDecl *, TemplateArgument>

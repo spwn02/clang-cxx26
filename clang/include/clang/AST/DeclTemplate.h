@@ -20,6 +20,7 @@
 #include "clang/AST/DeclBase.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
+#include "clang/AST/ExternalASTSource.h"
 #include "clang/AST/Redeclarable.h"
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/Type.h"
@@ -3362,7 +3363,10 @@ public:
 ///
 /// It could be a 'TemplateDecl'; it is a plain 'Decl' for now.
 class ExpansionStmtDecl : public Decl, public DeclContext {
-  CXXExpansionStmt *Expansion;
+  /// The statement. It is read from an AST file when it is asked for, as the
+  /// body of a function is, and not with the declaration: what the statement
+  /// declares has the declaration as its context, and is read after it.
+  mutable LazyDeclStmtPtr Expansion;
   TemplateParameterList *TParams;
 
   ExpansionStmtDecl(DeclContext *DC, SourceLocation Loc,
@@ -3380,8 +3384,8 @@ public:
                                    TemplateParameterList *TParams);
   static ExpansionStmtDecl *CreateDeserialized(ASTContext &C, GlobalDeclID ID);
 
-  CXXExpansionStmt *getStmt() const { return Expansion; }
-  void setStmt(CXXExpansionStmt *S) { Expansion = S; }
+  CXXExpansionStmt *getStmt() const;
+  void setStmt(CXXExpansionStmt *S);
 
   NonTypeTemplateParmDecl *getTemplateParm() const {
     return cast<NonTypeTemplateParmDecl>(TParams->getParam(0));

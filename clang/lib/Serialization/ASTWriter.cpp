@@ -3455,20 +3455,35 @@ static bool IsInternalDeclFromFileContext(const Decl *D) {
   return ND->getFormalLinkage() == Linkage::Internal;
 }
 
-/// Whether a function has a lambda with constraints in its body. They are kept
-/// as they were written, and what they name of the function is looked for among
-/// the declarations of the function when the lambda is called (see
-/// Sema::LambdaScopeForCallOperatorInstantiationRAII).
-static bool hasConstrainedLambda(const DeclContext *DC) {
-  return llvm::any_of(DC->decls(), [](const Decl *D) {
+/// Whether what a function declares is looked for among its declarations when
+/// something of it is used.
+///
+/// A lambda, or a member of a local class, that has constraints is one: they
+/// are kept as they were written, and what they name of the function is found
+/// when the lambda or the member is called (see
+/// Sema::LambdaScopeForCallOperatorInstantiationRAII). So are the local classes
+/// and the variables with static storage duration of a template: those that the
+/// iterations of an expansion statement and the copies of a handler declare are
+/// numbered after the ones that the template has.
+static bool hasDeclarationsToLookFor(const DeclContext *DC) {
+  return llvm::any_of(DC->decls(), [&](const Decl *D) {
     if (const auto *Template = dyn_cast<FunctionTemplateDecl>(D)) {
-      if (isLambdaCallOperator(Template->getTemplatedDecl()) &&
-          Template->hasAssociatedConstraints())
+      if (Template->hasAssociatedConstraints())
         return true;
       D = Template->getTemplatedDecl();
+    } else if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
+      if (Function->getTrailingRequiresClause())
+        return true;
+    }
+    if (DC->isDependentContext()) {
+      if (const auto *Var = dyn_cast<VarDecl>(D); Var && Var->isStaticLocal())
+        return true;
+      if (isa<TagDecl>(D) && D->getDeclContext()->isFunctionOrMethod() &&
+          cast<TagDecl>(D)->getDeclName())
+        return true;
     }
     const auto *Inner = dyn_cast<DeclContext>(D);
-    return Inner && hasConstrainedLambda(Inner);
+    return Inner && hasDeclarationsToLookFor(Inner);
   });
 }
 
@@ -3482,10 +3497,10 @@ uint64_t ASTWriter::WriteDeclContextLexicalBlock(ASTContext &Context,
   if (DC->decls_empty())
     return 0;
 
-  // In reduced BMI, we don't care the declarations in functions, unless the
-  // constraints of a lambda can name them.
+  // In reduced BMI, we don't care the declarations in functions, unless they
+  // are looked for.
   if (GeneratingReducedBMI && DC->isFunctionOrMethod() &&
-      !hasConstrainedLambda(DC))
+      !hasDeclarationsToLookFor(DC))
     return 0;
 
   uint64_t Offset = Stream.GetCurrentBitNo();

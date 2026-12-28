@@ -3177,13 +3177,16 @@ static void addStaleLocalsToScope(Sema &SemaRef, FunctionDecl *Call,
     NamedDecl *New = nullptr;
     // A binding of an or-pattern is the one of the alternative that a copy of
     // the handler is for: it is at another location, and the declarations of
-    // the other alternatives are there as well.
+    // the other alternatives are there as well. (The copy is made of the
+    // binding that was parsed, or of the one that an instantiation of the
+    // function made of it.)
     bool FromPattern = false;
     auto Consider = [&](NamedDecl *D) {
       if (!D || D->getDeclName() != Old->getDeclName())
         return;
-      if (const NamedDecl *Source = SemaRef.SourceOfPatternBinding.lookup(D)) {
-        if (Source != Old)
+      if (const NamedDecl *Source =
+              SemaRef.Context.SourceOfPatternBinding.lookup(D)) {
+        if (Source != Old && Source->getLocation() != Old->getLocation())
           return;
         FromPattern = true;
       } else if (FromPattern || D->getKind() != Old->getKind() ||

@@ -18223,25 +18223,7 @@ public:
         Path.push_back(*Index->OldSubstIndex);
   }
 
-  /// The template arguments that a local class in a do-expression in the
-  /// declaration of a template (an alias template, a concept, a
-  /// requires-clause, the type of a function template) was instantiated with:
-  /// the contexts that such a class is in are not those of a specialization
-  /// that has them.
-  struct LocalClassTemplateArgs {
-    /// The levels that were substituted, the innermost first.
-    SmallVector<ArrayRef<TemplateArgument>, 2> Levels;
-    /// The number of the levels around them that are not substituted yet.
-    unsigned RetainedOuterLevels = 0;
-  };
-  llvm::DenseMap<const CXXRecordDecl *, LocalClassTemplateArgs>
-      TemplateArgsOfLocalClasses;
 
-  /// The binding of the pattern as it was parsed that each binding stands for
-  /// that a copy of a handler names (that of the alternative of an or-pattern
-  /// that the copy is for). A constraint in the handler names the former until
-  /// it is checked, which can be when the handler has been transformed.
-  llvm::DenseMap<const NamedDecl *, const NamedDecl *> SourceOfPatternBinding;
 };
 
 DeductionFailureInfo

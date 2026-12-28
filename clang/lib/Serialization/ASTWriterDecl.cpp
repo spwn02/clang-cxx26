@@ -1381,6 +1381,9 @@ void ASTDeclWriter::VisitVarDecl(VarDecl *D) {
 
   Record.push_back(VarDeclBits);
 
+  if (!isa<ParmVarDecl>(D) && D->isPatternVariable())
+    Record.AddDeclRef(Record.getASTContext().SourceOfPatternBinding.lookup(D));
+
   if (ModulesCodegen)
     Writer.AddDeclRef(D, Writer.ModularCodegenDecls);
 
@@ -1756,6 +1759,19 @@ void ASTDeclWriter::VisitCXXRecordDecl(CXXRecordDecl *D) {
     Record.AddDeclRef(MSInfo->getInstantiatedFrom());
     Record.push_back(MSInfo->getTemplateSpecializationKind());
     Record.AddSourceLocation(MSInfo->getPointOfInstantiation());
+    // The arguments of a class whose contexts do not have them.
+    const auto &LocalArgs = Record.getASTContext().TemplateArgsOfLocalClasses;
+    auto Args = LocalArgs.find(D);
+    Record.push_back(Args != LocalArgs.end());
+    if (Args != LocalArgs.end()) {
+      Record.push_back(Args->second.RetainedOuterLevels);
+      Record.push_back(Args->second.Levels.size());
+      for (ArrayRef<TemplateArgument> Level : Args->second.Levels) {
+        Record.push_back(Level.size());
+        for (const TemplateArgument &Arg : Level)
+          Record.AddTemplateArgument(Arg);
+      }
+    }
   } else if (D->isLambda()) {
     // For a lambda, we need some information early for merging.
     Record.push_back(CXXLambda);
@@ -2293,8 +2309,9 @@ void ASTDeclWriter::VisitConstevalBlockDecl(ConstevalBlockDecl *D) {
 
 void ASTDeclWriter::VisitExpansionStmtDecl(ExpansionStmtDecl *D) {
   VisitDecl(D);
-  Record.AddStmt(D->getStmt());
   Record.AddTemplateParameterList(D->getTemplateParameters());
+  // (Last: it is read when it is asked for.)
+  Record.AddStmt(D->getStmt());
   Code = serialization::DECL_EXPANSION_STMT;
 }
 
