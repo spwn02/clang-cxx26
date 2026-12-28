@@ -2262,6 +2262,10 @@ namespace {
     TransformSubstBuiltinTemplatePackType(TypeLocBuilder &TLB,
                                           SubstBuiltinTemplatePackTypeLoc TL);
 
+    bool substitutesDependentArguments() const {
+      return TemplateArgs.isAnyArgInstantiationDependent();
+    }
+
     /// The declaration of a specialization of the call operator of a generic
     /// lambda is substituted with the arguments of all the template parameters
     /// of the call operator, once they are all known and are not dependent

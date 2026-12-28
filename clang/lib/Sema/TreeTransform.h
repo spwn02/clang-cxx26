@@ -1042,6 +1042,11 @@ public:
   /// no longer depends on anything.
   bool isGenericLambdaFullySubstituted(const DeclContext *DC) { return false; }
 
+  /// Whether what is substituted depends on the parameters of another template
+  /// (the default template argument of 'X<U>', where 'U' is a template
+  /// parameter).
+  bool substitutesDependentArguments() const { return false; }
+
   /// The context that the body of \p E, a do-expression or a match, is made in,
   /// if it is not the current one: \p E is in the declaration of a template
   /// that is a dependent context, and all the arguments are known.
@@ -18460,8 +18465,12 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       (InGenericLambda
            ? getDerived().isGenericLambdaFullySubstituted(DC)
            : (DC->isFileContext() || !DC->getParent()->isDependentContext())))
-    DependencyKind = InTemplateToSubstitute ? CXXRecordDecl::LDK_AlwaysDependent
-                                            : CXXRecordDecl::LDK_NeverDependent;
+    // (A lambda in a default template argument has no context that tells that
+    // the arguments depend on the template that names them.)
+    DependencyKind =
+        InTemplateToSubstitute || getDerived().substitutesDependentArguments()
+            ? CXXRecordDecl::LDK_AlwaysDependent
+            : CXXRecordDecl::LDK_NeverDependent;
 
   // A lambda that copies the result of a postcondition, while the return type
   // of the function (deduced from its body) is not known and the result has a

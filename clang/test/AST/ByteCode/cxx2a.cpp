@@ -242,14 +242,21 @@ namespace GH150705 {
 
 namespace DependentRequiresExpr {
   template <class T,
-            bool = []() -> bool { // both-error {{not a constant expression}}
+            bool B = []() -> bool {
               if (requires { T::type; })
                 return true;
               return false;
             }()>
   struct p {
     using type = void;
+    static constexpr bool value = B;
   };
 
-  template <class T> using P = p<T>::type; // both-note {{while checking a default template argument}}
+  // The argument is dependent: there is nothing to evaluate yet.
+  template <class T> using P = p<T>::type;
+  template <class T> constexpr bool V = p<T>::value;
+  struct Yes {
+    static int type;
+  };
+  static_assert(__is_same(P<Yes>, void) && V<Yes> && !V<int>);
 }
