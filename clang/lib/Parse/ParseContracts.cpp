@@ -244,11 +244,9 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
   // 'q' would be the same type), and what the call of one is called with is not
   // deduced. A function that is declared in its class is not affected: its
   // specifiers are parsed after the function is, with the level in place.
-  TemplateParameterDepthRAII TerseTemplateDepth(TemplateParameterDepth);
-  if (const TemplateParameterList *Terse =
-          DeclarationInfo.getInventedTemplateParameterList();
-      Terse && TemplateParameterDepth <= Terse->getDepth())
-    TerseTemplateDepth.addDepth(Terse->getDepth() + 1 - TemplateParameterDepth);
+  AbbreviatedTemplateRAII InTemplate(
+      Actions, TemplateParameterDepth,
+      DeclarationInfo.getInventedTemplateParameterList());
 
   std::optional<QualType> CachedType;
   auto ReturnTypeResolver = [&]() {

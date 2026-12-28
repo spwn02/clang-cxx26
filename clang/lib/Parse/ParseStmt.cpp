@@ -1641,18 +1641,12 @@ bool Parser::isParsingCaseStatementHandler() const {
 /// context of its own, whose parents are not templates). A case condition in it
 /// is instantiated with the arguments: it is left as it is written, the way it
 /// is in a dependent context, as the expansion of a condition that was expanded
-/// here would be transformed again (and its handler dropped). The scope of a
-/// template that is explicitly specialized (`template <>`) declares nothing: the
-/// code in it is not instantiated.
-static bool isTemplateCode(Sema &Actions, const Scope *S) {
-  if (Actions.CurContext->isDependentContext())
-    return true;
-  for (const Scope *Params = S ? S->getTemplateParamParent() : nullptr; Params;
-       Params = Params->getParent() ? Params->getParent()->getTemplateParamParent()
-                                    : nullptr)
-    if (!Params->decl_empty())
-      return true;
-  return false;
+/// here would be transformed again (and its handler dropped). An explicit
+/// specialization (`template <>`) has no template parameters, and no scope for
+/// them: the code in it is not instantiated.
+static bool isTemplateCode(Sema &Actions, Scope *S) {
+  return Actions.CurContext->isDependentContext() ||
+         (S && Actions.getTemplateDepth(S) != 0);
 }
 
 bool Parser::willExpandCaseCondition(

@@ -1424,7 +1424,7 @@ static bool matchSubjectNamesPack(const Sema &S, const Expr *Subject) {
 bool Sema::isMatchLeftForInstantiation(
     Expr *Subject, ArrayRef<MatchPattern *> Patterns) const {
   Scope *S = getCurScope();
-  if (!S || !S->getTemplateParamParent())
+  if (!S || !getTemplateDepth(S))
     return false;
   // A match in a template declaration is made when the template is
   // instantiated, as the one in the body of a function template is, also where

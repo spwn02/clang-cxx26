@@ -4981,10 +4981,8 @@ void Parser::ParseTrailingRequiresClause(Declarator &D) {
   // The clause is in the template that the 'auto' of the parameters make of the
   // function: the lambdas in it have their template parameters one level
   // further in (see Parser::ParseContractSpecifierSequence).
-  TemplateParameterDepthRAII TerseTemplateDepth(TemplateParameterDepth);
-  if (const TemplateParameterList *Terse = D.getInventedTemplateParameterList();
-      Terse && TemplateParameterDepth <= Terse->getDepth())
-    TerseTemplateDepth.addDepth(Terse->getDepth() + 1 - TemplateParameterDepth);
+  AbbreviatedTemplateRAII InTemplate(Actions, TemplateParameterDepth,
+                                     D.getInventedTemplateParameterList());
 
   // [expr.prim.this]: 'this' shall not appear within the declaration of an
   // explicit object member function, and a member name cannot be used without

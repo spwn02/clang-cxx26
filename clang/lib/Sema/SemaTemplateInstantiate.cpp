@@ -1954,6 +1954,14 @@ namespace {
                                            SemaRef.CurContext;
                        }))
         return false;
+      // A do-expression in the declaration of a template that is a member of
+      // what is instantiated is transformed again with the arguments of that
+      // template. (Its body is a context of its own, which is no dependent
+      // one.)
+      if (isWithinDoExprBody(SemaRef.CurContext) &&
+          !SemaRef.DoExprStack.empty() &&
+          SemaRef.DoExprStack.back().TemplateDepth != 0)
+        return true;
       return inherited::caseConditionsStayUnattached();
     }
 

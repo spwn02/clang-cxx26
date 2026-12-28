@@ -4808,7 +4808,7 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
     // instantiation transforms alone, and that is not exhaustive.
     HasDeferredCases |=
         !SelectionIsDependent &&
-        !(getCurScope() && getCurScope()->getTemplateParamParent());
+        !(getCurScope() && Actions.getTemplateDepth(getCurScope()));
     if (OrigResultType.getType()->getContainedAutoType())
       RetTy = Actions.Context.DependentTy;
   }

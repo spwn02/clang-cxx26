@@ -475,6 +475,47 @@ namespace clang {
     ~OutsideExpansionStmtRAII() { exit(); }
   };
 
+  /// RAII class for a clause of a function declarator that is parsed after the
+  /// parameters (a trailing requires-clause, a contract specifier): the
+  /// function template that the 'auto' of the parameters make of the function
+  /// is what the clause is in. The lambdas in it have their template
+  /// parameters one level further in, and its code is the code of a template
+  /// (see Sema::getTemplateDepth).
+  class AbbreviatedTemplateRAII {
+    Sema &Actions;
+    unsigned &TemplateParameterDepth;
+    unsigned OldDepth;
+    bool Entered = false;
+
+  public:
+    AbbreviatedTemplateRAII(Sema &Actions, unsigned &TemplateParameterDepth,
+                            const TemplateParameterList *Invented)
+        : Actions(Actions), TemplateParameterDepth(TemplateParameterDepth),
+          OldDepth(TemplateParameterDepth) {
+      // (The template of a member function whose clause is parsed with the
+      // class complete was entered.)
+      if (!Invented || TemplateParameterDepth > Invented->getDepth())
+        return;
+      Entered = true;
+      TemplateParameterDepth = Invented->getDepth() + 1;
+      InventedTemplateParameterInfo &Info =
+          Actions.InventedParameterInfos.emplace_back();
+      Info.AutoTemplateParameterDepth = Invented->getDepth();
+      Info.TemplateParams.append(Invented->begin(), Invented->end());
+      Info.NumExplicitTemplateParams = Info.TemplateParams.size();
+    }
+    AbbreviatedTemplateRAII(const AbbreviatedTemplateRAII &) = delete;
+    AbbreviatedTemplateRAII &
+    operator=(const AbbreviatedTemplateRAII &) = delete;
+
+    ~AbbreviatedTemplateRAII() {
+      if (!Entered)
+        return;
+      Actions.InventedParameterInfos.pop_back();
+      TemplateParameterDepth = OldDepth;
+    }
+  };
+
   /// RAII class that helps handle the parsing of an open/close delimiter
   /// pair, such as braces { ... } or parentheses ( ... ).
   class BalancedDelimiterTracker : public GreaterThanIsOperatorScope {
