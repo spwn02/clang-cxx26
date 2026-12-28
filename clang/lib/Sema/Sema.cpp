@@ -1666,6 +1666,11 @@ DeclContext *Sema::getFunctionLevelDeclContext(bool AllowLambda) const {
                cast<CXXRecordDecl>(DC->getParent())->isLambda()) {
       DC = DC->getParent()->getParent();
     } else break;
+    // (The body of a do-expression in the declaration of a call operator is in
+    // the closure type when the declaration is substituted.)
+    if (const auto *Closure = dyn_cast<CXXRecordDecl>(DC);
+        !AllowLambda && Closure && Closure->isLambda())
+      DC = DC->getParent();
   }
 
   return DC;

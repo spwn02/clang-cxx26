@@ -1044,13 +1044,27 @@ public:
 
   /// Whether what is substituted depends on the parameters of another template
   /// (the default template argument of 'X<U>', where 'U' is a template
-  /// parameter).
+  /// parameter), or is the body of an expansion statement that is in a template
+  /// itself.
   bool substitutesDependentArguments() const { return false; }
 
   /// The context that the body of \p E, a do-expression or a match, is made in,
   /// if it is not the current one: \p E is in the declaration of a template
   /// that is a dependent context, and all the arguments are known.
   DeclContext *getContextOfBodyInDeclaration(Expr *E) { return nullptr; }
+
+  /// Enter that context, if there is one. What 'this' is stays the same, also
+  /// where the function that is the current context tells it.
+  void enterContextOfBodyInDeclaration(
+      Expr *E, std::optional<Sema::ContextRAII> &DeclarationContext) {
+    DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E);
+    if (!DC)
+      return;
+    QualType ThisTy = getSema().getCurrentThisType();
+    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
+    if (!ThisTy.isNull())
+      getSema().CXXThisTypeOverride = ThisTy;
+  }
 
   /// The template depth of a do-expression that is transformed to have the body
   /// \p Body, where \p Depth is the one that the substituted levels leave.
@@ -16714,8 +16728,7 @@ ExprResult TreeTransform<Derived>::TransformDoExpr(DoExpr *E) {
   LocalInstantiationScope BodyScope(SemaRef, /*CombineWithOuterScope=*/true);
 
   std::optional<Sema::ContextRAII> DeclarationContext;
-  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
-    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
+  enterContextOfBodyInDeclaration(E, DeclarationContext);
 
   SemaRef.ActOnStartDoExpr(E->getDoLoc(), QualType(), NewDepth);
   if (ExplicitTSI)
@@ -18419,13 +18432,15 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // above).
   const auto *GenericLambda = dyn_cast_or_null<CXXRecordDecl>(DC->getParent());
   const auto *EnclosingCallOperator = dyn_cast<CXXMethodDecl>(DC);
-  const auto *OldContext =
-      dyn_cast<CXXMethodDecl>(E->getLambdaClass()->getDeclContext());
+  const DeclContext *OldDC = E->getLambdaClass()->getDeclContext();
+  while (OldDC->isRequiresExprBody() || isa<ExpansionStmtDecl>(OldDC))
+    OldDC = OldDC->getParent();
+  const auto *OldContext = dyn_cast<CXXMethodDecl>(OldDC);
   const bool DeclaredInCallOperator =
       OldContext && OldContext->getOverloadedOperator() == OO_Call &&
       OldContext->getParent()->isLambda();
   const bool InGenericLambda =
-      GenericLambda && GenericLambda->isLambda() &&
+      GenericLambda && GenericLambda->isLambda() && !isDoExprBodyContext(DC) &&
       (GenericLambda->isGenericLambda() ||
        (EnclosingCallOperator &&
         EnclosingCallOperator->getOverloadedOperator() == OO_Call &&
@@ -18439,12 +18454,18 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // it, and the depth that the template parameters of the lambda keep tells it.
   // The closure type depends on it still, or a call of the lambda is resolved
   // before the parameters have the depth that a deduction for them works with.
+  //
+  // So is every lambda in the body of a do-expression in such a declaration (a
+  // context of its own, which is not a dependent one): the do-expression keeps
+  // the depth.
   const TemplateParameterList *GenericLambdaParams =
       E->getTemplateParameterList();
   const bool InTemplateToSubstitute =
-      !InGenericLambda && GenericLambdaParams &&
-      getDerived().TransformTemplateDepth(GenericLambdaParams->getDepth()) >
-          cast<Decl>(DC)->getTemplateDepth();
+      (GenericLambdaParams &&
+       getDerived().TransformTemplateDepth(GenericLambdaParams->getDepth()) >
+           cast<Decl>(DC)->getTemplateDepth()) ||
+      (isDoExprBodyContext(DC) && !getSema().DoExprStack.empty() &&
+       getSema().DoExprStack.back().TemplateDepth != 0);
 
   // The initializer of a variable is not an operand of its own, except for a
   // variable that the body of a do-expression declares: that one is part of
@@ -18462,9 +18483,12 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   if (!InExpansionStmt &&
       (getSema().isUnevaluatedContext() ||
        (getSema().isConstantEvaluatedContext() && !InVariableInitializer)) &&
-      (InGenericLambda
-           ? getDerived().isGenericLambdaFullySubstituted(DC)
-           : (DC->isFileContext() || !DC->getParent()->isDependentContext())))
+      (InTemplateToSubstitute ||
+       (InGenericLambda
+            ? getDerived().isGenericLambdaFullySubstituted(DC)
+            : (DC->isFileContext() ||
+               (!DC->getParent()->isDependentContext() &&
+                !(isDoExprBodyContext(DC) && DC->isDependentContext()))))))
     // (A lambda in a default template argument has no context that tells that
     // the arguments depend on the template that names them.)
     DependencyKind =
@@ -18517,12 +18541,16 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       // and which we're instantiating outside the class that 'this' is
       // supposed to refer to, adjust the type of 'this' accordingly.
       //
-      // Otherwise, leave the type of 'this' as-is.
-      Sema::CXXThisScopeRAII ThisScope(
-          getSema(),
-          dyn_cast_if_present<CXXRecordDecl>(
-              getSema().getFunctionLevelDeclContext()),
-          Qualifiers());
+      // Otherwise, leave the type of 'this' as-is. (So it is in the declaration
+      // of a member function of that class, which has the qualifiers of 'this':
+      // the body of a do-expression in it is in the class.)
+      auto *Class = dyn_cast_if_present<CXXRecordDecl>(
+          getSema().getFunctionLevelDeclContext());
+      if (QualType ThisTy = getSema().CXXThisTypeOverride;
+          Class && !ThisTy.isNull() &&
+          declaresSameEntity(ThisTy->getPointeeCXXRecordDecl(), Class))
+        Class = nullptr;
+      Sema::CXXThisScopeRAII ThisScope(getSema(), Class, Qualifiers());
       getSema().CheckCXXThisCapture(C->getLocation(), C->isExplicit(),
                                     /*BuildAndDiagnose*/ true, nullptr,
                                     C->getCaptureKind() == LCK_StarThis);
@@ -20948,8 +20976,7 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   Sema::CaseCodeDiagnosticsScope CopiedCode(
       getSema(), Sema::CaseCodeDiagnosticsScope::Record);
   std::optional<Sema::ContextRAII> DeclarationContext;
-  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
-    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
+  enterContextOfBodyInDeclaration(E, DeclarationContext);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   // The immediate invocations in the subject, the pattern and the guard are
   // evaluated here, in a default argument as well, and those in the code that
@@ -21283,8 +21310,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   LocalInstantiationScope MatchScope(getSema(),
                                      /*CombineWithOuterScope=*/true);
   std::optional<Sema::ContextRAII> DeclarationContext;
-  if (DeclContext *DC = getDerived().getContextOfBodyInDeclaration(E))
-    DeclarationContext.emplace(getSema(), DC, /*NewThisContext=*/false);
+  enterContextOfBodyInDeclaration(E, DeclarationContext);
   Sema::MatchBodyContextRAII MatchBody(getSema(), E->getMatchLoc());
   // The subject, the patterns and the handlers hold full-expressions (the
   // hidden subject, a binding, a handler): the odr-uses that they finish are

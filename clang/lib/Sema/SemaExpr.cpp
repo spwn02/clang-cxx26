@@ -22999,13 +22999,48 @@ bool Sema::tryCaptureVariable(
     }
   }
 
+  // A lambda in the body of a do-expression in the declaration of a function is
+  // in a block, and captures the parameters of the function as the variables of
+  // the body. They are not in a context that the body is in: the translation
+  // unit's or the one of the class, until the function is made, or the one of
+  // the template that they are deduced for (see
+  // TemplateInstantiator::TransformDoExpr), as an init-capture is. For the
+  // lambda they are declared where the outermost do-expression of the
+  // declaration is.
+  const DeclContext *const DeclaredIn = VarDC;
+  if ((isa<ParmVarDecl>(Var) || Var->isInitCapture()) &&
+      (VarDC->isFileContext() || VarDC->isRecord() ||
+       (VarDC->isFunctionOrMethod() && VarDC->isDependentContext() &&
+        !VarDC->Encloses(DC)))) {
+    for (DeclContext *C = DC; !C->isFileContext() && !C->Encloses(DeclaredIn);
+         C = C->getParent())
+      if (isDoExprBodyContext(C))
+        VarDC = C;
+  }
+  // So are, for a lambda in the declaration of the call operator of another one
+  // that is substituted (the closure type is what the body is in), the
+  // variables that are not in that declaration: what may be named of them was
+  // told where the declaration is written.
+  if (VarDC->isFunctionOrMethod() && !VarDC->Equals(DC)) {
+    DeclContext *Body = nullptr;
+    DeclContext *C = DC;
+    for (; !C->isFileContext() && !VarDC->Equals(C); C = C->getParent())
+      if (const auto *Closure = dyn_cast<CXXRecordDecl>(C->getParent());
+          Closure && Closure->isLambda() && isDoExprBodyContext(C))
+        Body = C;
+    if (Body && VarDC->Equals(C))
+      VarDC = Body;
+  }
+  if (isDoExprBodyContext(VarDC) && VarDC->Equals(DC))
+    return true;
+
   if (isa<ParmVarDecl>(Var) && !VarDC->isFunctionOrMethod() &&
       !IsContractPrototypeParameter)
     return true;
 
   const auto *VD = dyn_cast<VarDecl>(Var);
   if (VD) {
-    if (VD->isInitCapture())
+    if (VD->isInitCapture() && !isDoExprBodyContext(VarDC))
       VarDC = VarDC->getParent();
     // Constexpr expansion variables (including reflections) don't need to be
     // captured during synthesis - they're compile-time constants specific to
@@ -23100,8 +23135,9 @@ bool Sema::tryCaptureVariable(
     if (LSI && !LSI->AfterParameterList) {
       // This allows capturing parameters from a default value which does not
       // seems correct
-      if (isa<ParmVarDecl>(Var) && !Var->getDeclContext()->isFunctionOrMethod() &&
-          !IsContractPrototypeParameter) {
+      if (isa<ParmVarDecl>(Var) &&
+          !Var->getDeclContext()->isFunctionOrMethod() &&
+          !IsContractPrototypeParameter && !isDoExprBodyContext(VarDC)) {
         assert(false);
         return true;
       }
@@ -23384,7 +23420,8 @@ bool Sema::tryCaptureVariable(
         getSourceManager().isBeforeInTranslationUnit(Assertion.KeywordLoc,
                                                      VarLoc);
     if (ScopesBefore <= FirstCapturingScope && !IsDeclaredInAssertion &&
-        Encloses(VarDC, Assertion.ContextAtPush) &&
+        Encloses(isDoExprBodyContext(VarDC) ? DeclaredIn : VarDC,
+                 Assertion.ContextAtPush) &&
         Encloses(Assertion.ContextAtPush->getNonTransparentContext(),
                  CurContext))
       ConstTracker.enableDueToContract(Assertion.KeywordLoc);
@@ -24064,11 +24101,22 @@ getLambdaForPotentialCapture(Sema &SemaRef, ValueDecl *Var,
   } else if (InContractOfDeclarator && isa<ResultNameDecl>(Var)) {
     RefersToEnclosingScope = SemaRef.CurContext != Var->getDeclContext();
   }
-  if (!RefersToEnclosingScope)
-    return nullptr;
 
   LambdaScopeInfo *LSI =
       SemaRef.getCurLambda(/*IgnoreNonLambdaCapturingScope=*/true);
+  // The parameters of a function that is not made yet are what a lambda in the
+  // body of a do-expression in the declaration captures (see
+  // tryCaptureVariable). Those of a declarator in the lambda are not.
+  if (!RefersToEnclosingScope && LSI && isa_and_nonnull<ParmVarDecl>(VD) &&
+      !VD->getDeclContext()->isFunctionOrMethod() &&
+      isWithinDoExprBody(SemaRef.CurContext) && VD->getLocation().isValid() &&
+      LSI->IntroducerRange.isValid())
+    RefersToEnclosingScope =
+        SemaRef.getSourceManager().isBeforeInTranslationUnit(
+            VD->getLocation(), LSI->IntroducerRange.getBegin());
+  if (!RefersToEnclosingScope)
+    return nullptr;
+
   if (LSI && (!LSI->CallOperator ||
               !LSI->CallOperator->Encloses(Var->getDeclContext())))
     return LSI;

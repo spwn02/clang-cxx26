@@ -2271,7 +2271,14 @@ namespace {
                                           SubstBuiltinTemplatePackTypeLoc TL);
 
     bool substitutesDependentArguments() const {
-      return TemplateArgs.isAnyArgInstantiationDependent();
+      return TemplateArgs.isAnyArgInstantiationDependent() ||
+             (TemplateArgs.getNumRetainedOuterLevels() != 0 &&
+              TemplateArgs.getNumSubstitutedLevels() == 1 &&
+              isa_and_nonnull<ExpansionStmtDecl>(
+                  TemplateArgs
+                      .getAssociatedDecl(
+                          TemplateArgs.getNumRetainedOuterLevels())
+                      .first));
     }
 
     /// The declaration of a specialization of the call operator of a generic
@@ -7037,7 +7044,10 @@ static const Decl *getCanonicalParmVarDecl(const Decl *D) {
   // since the map is then valid for any redeclaration or definition of that
   // function.
   if (const ParmVarDecl *PV = dyn_cast<ParmVarDecl>(D)) {
-    if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(PV->getDeclContext())) {
+    // (The call operator of a lambda that is being transformed has no type yet,
+    // and is not the declaration of another one.)
+    if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(PV->getDeclContext());
+        FD && !FD->getType().isNull()) {
       unsigned i = PV->getFunctionScopeIndex();
       // This parameter might be from a freestanding function type within the
       // function and isn't necessarily referring to one of FD's parameters.

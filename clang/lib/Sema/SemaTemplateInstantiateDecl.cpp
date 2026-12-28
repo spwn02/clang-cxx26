@@ -7165,7 +7165,11 @@ void Sema::InstantiateVariableInitializer(
   else if (OldVar->isInline())
     Var->setImplicitlyInline();
 
-  ContextRAII SwitchContext(*this, Var->getDeclContext());
+  // (A variable of the body of a do-expression in a declaration is no other
+  // context for 'this': the declaration of the member function has it.)
+  ContextRAII SwitchContext(
+      *this, Var->getDeclContext(),
+      /*NewThisContext=*/!isWithinDoExprBody(Var->getDeclContext()));
 
   // A variable that the body of a do-expression declares in an operand that is
   // not evaluated (`decltype(do { auto l = [] { return 1; }; do_return l(); })`
@@ -8356,6 +8360,14 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
           CurrentInstantiationScope->getInstantiationOfIfExists(D)))
       return D;
   }
+  // The same is a parameter that template argument deduction made for the type
+  // of a function template (it is in the context of the template), named in a
+  // do-expression in that type by the body of an expansion statement or of a
+  // generic lambda: what is instantiated does not declare the parameter.
+  if (isa<ParmVarDecl>(D) && CurrentInstantiationScope &&
+      isWithinDoExprBody(CurContext) && !ParentDC->Encloses(CurContext) &&
+      !CurrentInstantiationScope->getInstantiationOfIfExists(D))
+    return D;
   // An implicit template region can rebuild a structured binding pack in an
   // otherwise non-dependent function.
   bool IsMappedLocalPack =
