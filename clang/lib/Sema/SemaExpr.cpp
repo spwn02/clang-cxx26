@@ -22821,12 +22821,14 @@ bool Sema::tryCaptureVariable(
   unsigned FunctionScopesIndex = MaxFunctionScopesIndex;
   bool TraversedExpansionStmt = false;
 
-  // Expansion statements do not introduce a capturing scope. Compute the
-  // context with them removed once, so that the comparison against the lambda
-  // call operator below stays fixed across iterations, as it does for CurContext.
-  DeclContext *CurContextNoExpansion = CurContext;
-  while (isa<ExpansionStmtDecl>(CurContextNoExpansion))
-    CurContextNoExpansion = CurContextNoExpansion->getParent();
+  // Expansion statements, and the bodies of requires-expressions, do not
+  // introduce a capturing scope. Compute the context with them removed once, so
+  // that the comparison against the lambda call operator below stays fixed
+  // across iterations, as it does for CurContext.
+  DeclContext *CapturingContext = CurContext;
+  while (isa<ExpansionStmtDecl>(CapturingContext) ||
+         CapturingContext->isRequiresExprBody())
+    CapturingContext = CapturingContext->getParent();
 
   do {
 
@@ -22836,11 +22838,13 @@ bool Sema::tryCaptureVariable(
           FunctionScopes[FunctionScopesIndex]);
 
     // In a generic lambda specialization AfterParameterList can be false, so
-    // check whether we are in the call operator's body using the context with
-    // expansion statements removed.
+    // check whether we are in the call operator's body using the context
+    // computed above, or the context that the walk is at (a local class in the
+    // body, or the body of a lambda around the one that names the variable).
     bool IsInScopeDeclarationContext =
         !LSI || LSI->AfterParameterList ||
-        CurContextNoExpansion == LSI->CallOperator;
+        CapturingContext == LSI->CallOperator ||
+        (LSI->CallOperator && LSI->CallOperator->Encloses(DC));
 
     if (LSI && !LSI->AfterParameterList) {
       // This allows capturing parameters from a default value which does not
@@ -22909,9 +22913,17 @@ bool Sema::tryCaptureVariable(
     // during either a lambdas transformation or initial parsing
     // should be used.
     // Exception: During expansion statement synthesis, we're creating fresh
-    // lambdas and should allow new captures.
+    // lambdas and should allow new captures. (Not for a lambda whose body is
+    // instantiated meanwhile, because an iteration calls it: the statement is
+    // not in it. A constant of the iteration, or a binding of one, needs no
+    // capture there either, see below.)
+    bool IsConstantOfExpansion =
+        VD && VD->isConstexpr() && VD->isUsableInConstantExpressions(Context);
     if (isGenericLambdaCallOperatorSpecialization(DC) &&
-        !IsSynthesizingExpansionStmt) {
+        !(IsSynthesizingExpansionStmt &&
+          (IsConstantOfExpansion ||
+           (ExpansionStmtSynthesisContext &&
+            DC->Encloses(ExpansionStmtSynthesisContext))))) {
       // Check if already captured in the lambda class - if so, we're good.
       CXXRecordDecl *LambdaClass = cast<CXXMethodDecl>(DC)->getParent();
       for (const LambdaCapture &Cap : LambdaClass->captures()) {
