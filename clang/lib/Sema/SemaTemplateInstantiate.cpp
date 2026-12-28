@@ -5538,12 +5538,13 @@ Sema::SubstBaseSpecifiers(CXXRecordDecl *Instantiation,
   SmallVector<CXXBaseSpecifier*, 4> InstantiatedBases;
   for (const auto &Base : Pattern->bases()) {
     // (The base that is a local class may be the class that the copy of a
-    // handler declares again, with the members that the copy gives it.)
-    const CXXRecordDecl *LocalBase = Base.getType()->getAsCXXRecordDecl();
-    bool LocalClassOfCopy =
-        LocalBase && LocalBase->isLocalClass() && isCopyingCaseCode();
+    // handler declares again, with the members that the copy gives it, and so
+    // may a local type or a closure type that the base is a specialization
+    // for.)
+    bool NamesLocalTypeOfCopy =
+        isCopyingCaseCode() && typeNamesLocalType(Base.getType());
     if (!Base.getType()->isDependentType() && !Base.isPackExpansion() &&
-        !LocalClassOfCopy) {
+        !NamesLocalTypeOfCopy) {
       if (const CXXRecordDecl *RD = Base.getType()->getAsCXXRecordDecl()) {
         if (RD->isInvalidDecl())
           Instantiation->setInvalidDecl();
@@ -5775,14 +5776,17 @@ bool Sema::InstantiateClassImpl(
     }
 
     // The members that a local class declared for itself (the default
-    // constructor, when the code that was parsed used it) have no declaration
-    // to substitute: the class that is made of it declares what it needs. (A
-    // member that an implicit declaration of a template has is one with a
-    // declaration, which is substituted.)
-    if (Pattern->isLocalClass() && Member->isImplicit() &&
-        isa<CXXMethodDecl>(Member) &&
-        !cast<CXXMethodDecl>(Member)->getTypeSourceInfo())
-      continue;
+    // constructor, when the code that was parsed used it, or a constructor that
+    // it inherits) have no declaration to substitute: the class that is made of
+    // it declares what it needs. (A member that an implicit declaration of a
+    // template has is one with a declaration, which is substituted.)
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+        Method && Pattern->isLocalClass() && Method->isImplicit()) {
+      const auto *Ctor = dyn_cast<CXXConstructorDecl>(Method);
+      if (!Method->getTypeSourceInfo() ||
+          (Ctor && Ctor->isInheritingConstructor()))
+        continue;
+    }
 
     Decl *NewMember = Instantiator.Visit(Member);
     if (NewMember) {

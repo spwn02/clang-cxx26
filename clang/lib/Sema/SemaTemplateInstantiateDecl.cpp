@@ -4713,6 +4713,47 @@ Decl *TemplateDeclInstantiator::VisitUsingDecl(UsingDecl *D) {
   if (!QualifierLoc)
     return nullptr;
 
+  // In the copy of a handler, the closure type of a lambda of the handler, and
+  // a specialization for it, are those of the copy: another class, in which the
+  // name is looked up. (The members of a local class are found by the members
+  // that they are made of.)
+  if (const CXXRecordDecl *Class =
+          QualifierLoc.getNestedNameSpecifier().getAsRecordDecl();
+      Class && SemaRef.isCopyingCaseCode() &&
+      QualifierLoc.getNestedNameSpecifier().getCanonical() !=
+          D->getQualifier().getCanonical() &&
+      (Class->isLambda() || !Class->isLocalClass())) {
+    CXXScopeSpec SS;
+    SS.Adopt(QualifierLoc);
+    // (The name of an inheriting constructor is looked up as the one of the
+    // class that it is a member of.)
+    DeclarationNameInfo NameInfo = D->getNameInfo();
+    if (NameInfo.getName().getNameKind() == DeclarationName::CXXConstructorName)
+      NameInfo.setName(SemaRef.Context.DeclarationNames.getCXXConstructorName(
+          SemaRef.Context.getCanonicalTagType(Class)));
+    NamedDecl *UD = SemaRef.BuildUsingDeclaration(
+        /*S=*/nullptr, D->getAccess(), D->getUsingLoc(), D->hasTypename(),
+        /*TypenameLoc=*/SourceLocation(), SS, NameInfo,
+        /*EllipsisLoc=*/SourceLocation(), ParsedAttributesView(),
+        /*IsInstantiation=*/true, /*IsUsingIfExists=*/false);
+    if (auto *NewUD = dyn_cast_or_null<UsingDecl>(UD)) {
+      SemaRef.Context.setInstantiatedFromUsingDecl(NewUD, D);
+      // The code of the class names what the using-declaration declares: the
+      // member of the one class for the one of the other, which are the same
+      // place in the template of both.
+      for (UsingShadowDecl *Shadow : D->shadows())
+        for (UsingShadowDecl *NewShadow : NewUD->shadows())
+          if (NewShadow->getTargetDecl()->getLocation() ==
+                  Shadow->getTargetDecl()->getLocation() &&
+              !SemaRef.Context.getInstantiatedFromUsingShadowDecl(NewShadow)) {
+            SemaRef.Context.setInstantiatedFromUsingShadowDecl(NewShadow,
+                                                               Shadow);
+            break;
+          }
+    }
+    return UD;
+  }
+
   // For an inheriting constructor declaration, the name of the using
   // declaration is the name of a constructor in this class, not in the
   // base class.
