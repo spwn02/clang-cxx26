@@ -13936,7 +13936,8 @@ UsingShadowDecl *Sema::BuildUsingShadowDecl(Scope *S, BaseUsingDecl *BUD,
   // declarations of one scope among those considered.
   if (PrevDecl && S) {
     const auto *PrevFD = dyn_cast<FunctionDecl>(PrevDecl->getTargetDecl());
-    const auto *NewFD = dyn_cast<FunctionDecl>(NonTemplateTarget);
+    // (A concept is a template that no declaration is templated by.)
+    const auto *NewFD = dyn_cast_if_present<FunctionDecl>(NonTemplateTarget);
     if (PrevFD && NewFD &&
         getDefaultArgumentHostScope(PrevFD) !=
             getDefaultArgumentHostScope(NewFD) &&
