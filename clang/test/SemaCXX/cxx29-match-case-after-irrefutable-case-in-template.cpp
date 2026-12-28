@@ -1,4 +1,4 @@
-// RUN: %clang_cc1 -std=c++29 -fsyntax-only -verify %s
+// RUN: %clang_cc1 -std=c++29 -fsyntax-only -Wno-deprecated-volatile -verify %s
 
 // An arm after an arm that applies to a subject of any type is not useful for
 // any specialization of a template, and is diagnosed where it is written when
@@ -27,6 +27,23 @@ template <class T> int reference_placeholder_first(T t) {
     case 2 => 3; // expected-error {{match case is redundant}}
   };
 }
+
+template <class T> int lvalue_placeholder_first(T t) {
+  return match (t) -> int {
+    case auto &x => 1;
+    case 2 => 3; // expected-error {{match case is redundant}}
+  };
+}
+
+// `auto &x` does not apply to an rvalue, `const auto &x` not to a volatile one:
+// the arm after it can be useful when the subject may be an rvalue.
+template <class T> T make();
+template <class T> int placeholder_and_rvalue(T t) {
+  return match (make<T>()) -> int { case auto &x => 1; case 2 => 3; case _ => 4; }
+       + match (static_cast<T &&>(t)) -> int { case const auto &x => 1; case _ => 3; };
+}
+int use_placeholder_and_rvalue =
+    placeholder_and_rvalue<int &>(*new int) + placeholder_and_rvalue<volatile int>(1);
 
 template <class T> constexpr int constexpr_match(T t) {
   return match constexpr (t) -> int {

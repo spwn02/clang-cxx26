@@ -1731,7 +1731,8 @@ ExprResult Sema::AttachMatchTestCondition(CaseConditionExpr *E, Stmt *Handler,
 
 /// Whether the pattern applies to a subject of any type, so that the arms
 /// after the arm that has it are never selected, whatever the subject is.
-static bool matchesEverySubject(const MatchPattern *Pattern) {
+/// \p IsLValue: the subject is known to be an lvalue.
+static bool matchesEverySubject(const MatchPattern *Pattern, bool IsLValue) {
   Pattern = Pattern->IgnoreParens();
   if (const auto *Wildcard = dyn_cast<WildcardPattern>(Pattern))
     return !Wildcard->isPackExpansion();
@@ -1741,9 +1742,15 @@ static bool matchesEverySubject(const MatchPattern *Pattern) {
   const VarDecl *Variable = Declaration->getDeclaration();
   if (Variable->isParameterPack() || isa<DecompositionDecl>(Variable))
     return false;
-  // `auto x`, `const auto &x`, `auto &&x`: a placeholder that no constraint
-  // limits.
+  // `auto x`, `auto &&x`: a placeholder that no constraint limits. (Not `const
+  // auto &&x`, which does not apply to an lvalue, nor, unless the subject is an
+  // lvalue, `auto &x`, which does not apply to an rvalue, or `const auto &x`,
+  // which does not to a volatile one.)
   QualType Type = Variable->getType().getNonReferenceType();
+  if (Variable->getType()->isLValueReferenceType() && !IsLValue)
+    return false;
+  if (Variable->getType()->isRValueReferenceType() && Type.hasQualifiers())
+    return false;
   const auto *Placeholder = dyn_cast<AutoType>(Type.getTypePtr());
   return Placeholder && !Placeholder->isConstrained() &&
          Placeholder->getKeyword() == AutoTypeKeyword::Auto;
@@ -1754,8 +1761,11 @@ static bool matchesEverySubject(const MatchPattern *Pattern) {
 /// subject whose type depends on a template parameter nothing is checked
 /// before the instantiation (an arm can be useful for one specialization and
 /// not for another), but an arm after such an arm is not useful for any.
-static void diagnoseArmsAfterIrrefutableArm(Sema &S,
+static void diagnoseArmsAfterIrrefutableArm(Sema &S, const Expr *Subject,
                                             ArrayRef<MatchCase> Cases) {
+  // The name of a variable is an lvalue, whatever type it has.
+  const auto *Name = dyn_cast<DeclRefExpr>(Subject->IgnoreParens());
+  const bool IsLValue = Name && isa<VarDecl>(Name->getDecl());
   bool Irrefutable = false;
   for (const MatchCase &Case : Cases) {
     if (Irrefutable) {
@@ -1763,7 +1773,7 @@ static void diagnoseArmsAfterIrrefutableArm(Sema &S,
       continue;
     }
     Irrefutable = !Case.Guard.hasGuard() && Case.IfLoc.isInvalid() &&
-                  matchesEverySubject(Case.Pattern);
+                  matchesEverySubject(Case.Pattern, IsLValue);
   }
 }
 
@@ -1783,7 +1793,8 @@ ExprResult Sema::ActOnMatchSelectExpr(
     MatchUsefulnessContext *UsefulnessContext) {
   // (A match that a transformation rebuilds has the arms that were told.)
   if (!Instantiations && !UsefulnessContext && Subject->isTypeDependent())
-    diagnoseArmsAfterIrrefutableArm(*this, SourceCases);
+    diagnoseArmsAfterIrrefutableArm(
+        *this, HoldingVar ? HoldingVar->getInit() : Subject, SourceCases);
   if (ExpandDeferredCases) {
     auto *E = MatchSelectExpr::Create(
         Context, InitStmt, HoldingVar, Subject, MatchLoc, IsConstexpr,
