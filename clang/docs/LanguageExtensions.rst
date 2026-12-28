@@ -2032,12 +2032,14 @@ range to find-references.
   and document highlight give nothing there, and a rename refuses.
 * The members of a group are half-open ranges. For a cursor that touches two tokens, clangd tries the token on the
   right first, then the one on the left, and the first one that a link covers decides.
-* go-to-definition at a use goes to its definition. At a definition that is no use of another token, it goes to the
-  declaration that the definition names (the one a reference record with ``rename_through`` gives when it covers one
-  token and is spelled as the entity, else the one declaration whose name is at the token; a token with any other
-  reference record names none), or to the definition token itself when there is none.
+* go-to-definition at a use goes to its definition. At a definition that is no use of another token, it asks the
+  definition's reference record first: a record with an entity goes to that entity, with or without
+  ``rename_through``, and records that disagree give nothing. Only with no record does it go to the declaration whose
+  name is the token, or to the definition token itself when there is none.
 * document highlight lists the members of the cursor's group. When the group's definition names a C++ declaration, it
-  lists the declaration's references as well, and the highlights of a C++ reference to that declaration list the
+  lists the declaration's references as well (the declaration is the one a reference record with ``rename_through``
+  gives when it covers one token and is spelled as the entity, else the one declaration whose name is at the token; a
+  token with any other reference record names none), and the highlights of a C++ reference to that declaration list the
   members of every group that is defined at one of them.
 
 Hover texts follow whatever hover the token has (the referenced entity, a quote token's declaration, a declaration, or
@@ -2091,8 +2093,10 @@ Links add the following to rename.
 
 * A rename started on a token that a link covers, when the token is an identifier or a keyword, renames the token's
   group, and a rename started at any other token (a number, a punctuator) proceeds as it would if the token were not linked.
-  The cursor rule is that of go-to-definition: the token on the right of the cursor, then the one on the left. A group
-  rename edits every member of the group; no other file can name it. It refuses with
+  The cursor rule is that of go-to-definition: the token on the right of the cursor, then the one on the left. When the
+  group's definition names a C++ declaration (as for highlight above), a rename started at any member, a use included,
+  is that declaration's rename, and the join below applies; the group rename below is for a group whose definition
+  names none. A group rename edits every member of the group; no other file can name it. It refuses with
   ``the links at the token disagree`` when the links at the token disagree, and with
   ``the linked tokens are spelled differently`` when a member is not spelled as the token at the cursor. The new name
   has only to look like an identifier: the DSL decides what a name may be. It refuses with
