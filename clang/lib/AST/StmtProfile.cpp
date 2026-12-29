@@ -438,7 +438,8 @@ namespace {
     /// The index of each local that the profiled statement declares, in the
     /// order it was met (structural profile).
     llvm::DenseMap<const Decl *, unsigned> DeclaredLocals;
-    /// The variables that the code of the profiled statement declares, whatever
+    /// The variables (and functions) that the code of the profiled statement
+    /// declares, whatever
     /// function they are in: the exception specification of a member function
     /// is parsed in the context of the function when the class is complete, and
     /// the one of its definition, which is written the same, is not.
@@ -467,6 +468,8 @@ namespace {
     void VisitLocalOfCode(const Decl *D) override {
       if (const auto *Var = dyn_cast<VarDecl>(D); Var && Var->isLocalVarDecl())
         LocalsOfCode.insert(Var->getCanonicalDecl());
+      if (isa<FunctionDecl>(D))
+        LocalsOfCode.insert(D->getCanonicalDecl());
     }
 
     void VisitDecl(const Decl *D) override {
@@ -488,9 +491,11 @@ namespace {
           ID.AddPointer(Label->getDeclName().getAsOpaquePtr());
           return;
         }
-        if (Var && !isa<ParmVarDecl>(Var) &&
-            (isDeclaredByDoExprBody(Var) ||
-             LocalsOfCode.contains(Var->getCanonicalDecl()))) {
+        if ((Var && !isa<ParmVarDecl>(Var) &&
+             (isDeclaredByDoExprBody(Var) ||
+              LocalsOfCode.contains(Var->getCanonicalDecl()))) ||
+            (isa<FunctionDecl>(D) &&
+             LocalsOfCode.contains(D->getCanonicalDecl()))) {
           auto [Pos, IsNew] = DeclaredLocals.try_emplace(
               D->getCanonicalDecl(), DeclaredLocals.size());
           ID.AddInteger(Pos->second);
@@ -1043,12 +1048,20 @@ void StmtProfiler::VisitStmt(const Stmt *S) {
 
   VisitStmtNoChildren(S);
 
+  unsigned NumChildren = 0;
   for (const Stmt *SubStmt : S->children()) {
+    ++NumChildren;
     if (SubStmt)
       Visit(SubStmt);
     else
       ID.AddInteger(0);
   }
+
+  // Where the children end: 'g(t, g(t, t), t)' is not 'g(t, g(t, t, t))', and
+  // '{ { a; } b; }' is not '{ { a; b; } }'. (Two forms of the same text do not
+  // have the same children, see Textual.)
+  if (!Textual || isa<CompoundStmt>(S))
+    ID.AddInteger(NumChildren);
 }
 
 void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
@@ -1452,6 +1465,8 @@ void StmtProfiler::VisitMSAsmStmt(const MSAsmStmt *S) {
 }
 
 void StmtProfiler::VisitCXXCatchStmt(const CXXCatchStmt *S) {
+  if (InCode && S->getExceptionDecl())
+    VisitLocalOfCode(S->getExceptionDecl());
   VisitStmt(S);
   VisitType(S->getCaughtType());
 }
@@ -3146,6 +3161,9 @@ void StmtProfiler::VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *S) {
     ID.AddInteger(SC);
     for (unsigned I = 0; I != NumArgs; ++I)
       Visit(S->getArg(I));
+    // (As VisitStmt does for the syntactic operator.)
+    if (!Textual)
+      ID.AddInteger(NumArgs);
     if (SC == Stmt::UnaryOperatorClass)
       ID.AddInteger(UnaryOp);
     else if (SC == Stmt::BinaryOperatorClass ||
