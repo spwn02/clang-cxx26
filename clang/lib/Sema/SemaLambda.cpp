@@ -167,8 +167,10 @@ static inline UnsignedOrNone getStackIndexOfNearestEnclosingCaptureReadyLambda(
     // (it was instantiated before, or it is being, and the scope of what is
     // instantiated now is the lambda's).
     if (!CurScopeIndex) {
-      assert((isDoExprBodyContext(EnclosingDC) || EnclosingDC->isFileContext() ||
-              EnclosingDC->isRecord() || EnclosingDC->isFunctionOrMethod()) &&
+      assert((isDoExprBodyContext(EnclosingDC) ||
+              EnclosingDC->isFileContext() || EnclosingDC->isRecord() ||
+              EnclosingDC->isFunctionOrMethod() ||
+              EnclosingDC->isRequiresExprBody()) &&
              "a lambda with no enclosing function scope is in a hidden "
              "context, in a function that is not on the stack, or in the "
              "contract of a declarator");
@@ -2730,6 +2732,50 @@ ExprResult Sema::BuildBlockForLambdaConversion(SourceLocation CurrentLocation,
   return BuildBlock;
 }
 
+/// The declaration whose parameters the constraints of \p FD name: they are the
+/// written ones, unless the lambda is in a contract of a friend function
+/// template. The arguments of the class are substituted there first
+/// (Sema::SubstStmt).
+static FunctionDecl *getPatternOfConstraints(FunctionDecl *FD) {
+  auto GetConstraints = [](const FunctionDecl *D) {
+    SmallVector<AssociatedConstraint, 4> Constraints;
+    const FunctionTemplateDecl *Template = D->getPrimaryTemplate();
+    if (!Template)
+      Template = D->getDescribedFunctionTemplate();
+    if (Template)
+      Template->getAssociatedConstraints(Constraints);
+    else
+      D->getAssociatedConstraints(Constraints);
+    SmallVector<const Expr *, 4> Exprs;
+    for (const AssociatedConstraint &Constraint : Constraints)
+      Exprs.push_back(Constraint.ConstraintExpr);
+    return Exprs;
+  };
+  const SmallVector<const Expr *, 4> Written = GetConstraints(FD);
+  // (The arguments of a template that is only declared here are not known: what
+  // is around it is not added, as in getPatternFunctionDecl.)
+  if (Written.empty() || FD->getDescribedFunctionTemplate())
+    return nullptr;
+  auto GetFrom = [](FunctionDecl *D) -> FunctionDecl * {
+    FunctionTemplateDecl *Template = D->getPrimaryTemplate();
+    if (Template)
+      return Template->getTemplatedDecl();
+    if (FunctionTemplateDecl *Described = D->getDescribedFunctionTemplate()) {
+      Template = Described->getInstantiatedFromMemberTemplate();
+      return Template ? Template->getTemplatedDecl() : nullptr;
+    }
+    return D->getInstantiatedFromMemberFunction();
+  };
+  FunctionDecl *Pattern = nullptr;
+  for (FunctionDecl *From = GetFrom(FD); From; From = GetFrom(From)) {
+    if (GetConstraints(From) != Written)
+      return Pattern;
+    Pattern = From;
+  }
+  // The written one: see getPatternFunctionDecl.
+  return nullptr;
+}
+
 static FunctionDecl *getPatternFunctionDecl(FunctionDecl *FD) {
   if (FD->getTemplatedKind() == FunctionDecl::TK_MemberSpecialization) {
     while (FD->getInstantiatedFromMemberFunction())
@@ -3218,7 +3264,9 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
   SemaRef.RebuildLambdaScopeInfo(cast<CXXMethodDecl>(FD));
 
   FunctionDecl *InnermostFD = FD;
-  FunctionDecl *FDPattern = getPatternFunctionDecl(FD);
+  FunctionDecl *FDPattern = getPatternOfConstraints(FD);
+  if (!FDPattern)
+    FDPattern = getPatternFunctionDecl(FD);
   if (!FDPattern)
     return;
 

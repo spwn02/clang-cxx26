@@ -371,11 +371,22 @@ bool constraintsReferBeyondOwnParams(const RedeclarableTemplateDecl *Pattern) {
   return false;
 }
 
+/// The declaration of the friend function template \p Template that defines it
+/// in a class template.
+const FunctionDecl *getDefinitionInClass(const FunctionTemplateDecl *Template) {
+  for (const FunctionDecl *Redecl : Template->getTemplatedDecl()->redecls())
+    if (Redecl->getFriendObjectKind() &&
+        (Redecl->isThisDeclarationADefinition() ||
+         Redecl->isThisDeclarationInstantiatedFromAFriendDefinition()))
+      return Redecl;
+  return nullptr;
+}
+
 Response HandleFunction(Sema &SemaRef, const FunctionDecl *Function,
                         MultiLevelTemplateArgumentList &Result,
                         const FunctionDecl *Pattern, bool RelativeToPrimary,
                         bool ForConstraintInstantiation,
-                        bool ForDefaultArgumentSubstitution) {
+                        bool ForDefaultArgumentSubstitution, bool IsAround) {
   // Add template arguments from a function template specialization.
   if (!RelativeToPrimary &&
       Function->getTemplateSpecializationKindForInstantiation() ==
@@ -394,6 +405,20 @@ Response HandleFunction(Sema &SemaRef, const FunctionDecl *Function,
     Result.addOuterTemplateArguments(const_cast<FunctionDecl *>(Function),
                                      TemplateArgs->asArray(),
                                      /*Final=*/false);
+
+    // The constraint of a lambda in a friend function template that a class
+    // template declares: in a definition in the class it is as it was written,
+    // and names the parameters of the class. In a definition outside of it
+    // there are none, and in the contracts the arguments of the class were
+    // substituted already (TemplateInstantiator::StaysInTemplate).
+    if (const FunctionTemplateDecl *Primary = Function->getPrimaryTemplate();
+        IsAround && ForConstraintInstantiation && Primary &&
+        Primary->getDeclContext()->isFileContext() &&
+        Primary->getTemplatedDecl()->getFirstDecl()->getFriendObjectKind()) {
+      if (const FunctionDecl *Friend = getDefinitionInClass(Primary))
+        return Response::ChangeDecl(Friend->getLexicalDeclContext());
+      return Response::Done();
+    }
 
     if (RelativeToPrimary &&
         (Function->getTemplateSpecializationKind() ==
@@ -867,7 +892,7 @@ MultiLevelTemplateArgumentList Sema::getTemplateInstantiationArgs(
     } else if (const auto *Function = dyn_cast<FunctionDecl>(CurDecl)) {
       R = HandleFunction(*this, Function, Result, Pattern, RelativeToPrimary,
                          ForConstraintInstantiation,
-                         ForDefaultArgumentSubstitution);
+                         ForDefaultArgumentSubstitution, Function != ND);
     } else if (const auto *Rec = dyn_cast<CXXRecordDecl>(CurDecl)) {
       R = HandleRecordDecl(*this, Rec, Result, Context,
                            ForConstraintInstantiation);
@@ -1646,6 +1671,9 @@ namespace {
     // substituted with the arguments of the class. A constraint is not
     // evaluated, but it names the parameters that the code has now.
     bool StaysInTemplate = false;
+    // Whether the constraints of the lambdas stay as they are written then: see
+    // TemplateInstArgsHelpers::HandleFunction.
+    bool KeepsLambdaConstraints = false;
     // Whether Substitution was Incomplete, that is, we tried to substitute in
     // any user provided template arguments which were null.
     bool IsIncomplete = false;
@@ -1722,7 +1750,9 @@ namespace {
       EvaluateConstraints = B;
     }
     bool getEvaluateConstraints() { return EvaluateConstraints; }
-    void setStaysInTemplate() {
+    void setStaysInTemplate(const FunctionTemplateDecl *Template) {
+      KeepsLambdaConstraints =
+          TemplateInstArgsHelpers::getDefinitionInClass(Template) != nullptr;
       StaysInTemplate = true;
       EvaluateConstraints = false;
     }
@@ -2519,7 +2549,8 @@ namespace {
     }
 
     ExprResult TransformLambdaConstraint(Expr *AC) {
-      if (AC && (EvaluateLambdaConstraint || StaysInTemplate))
+      if (AC && (EvaluateLambdaConstraint ||
+                 (StaysInTemplate && !KeepsLambdaConstraints)))
         return TransformExpr(const_cast<Expr *>(AC));
 
       return AC;
@@ -2661,8 +2692,8 @@ namespace {
       DeclContext *Owner = OrigTPL->getParam(0)->getDeclContext();
       TemplateDeclInstantiator  DeclInstantiator(getSema(),
                         /* DeclContext *Owner */ Owner, TemplateArgs);
-      DeclInstantiator.setEvaluateConstraints(EvaluateConstraints ||
-                                              StaysInTemplate);
+      DeclInstantiator.setEvaluateConstraints(
+          EvaluateConstraints || (StaysInTemplate && !KeepsLambdaConstraints));
       return DeclInstantiator.SubstTemplateParams(OrigTPL);
     }
 
@@ -4328,7 +4359,8 @@ ParmVarDecl *TemplateInstantiator::TransformFunctionTypeParam(
     bool ExpectParameterPack) {
   auto NewParm = SemaRef.SubstParmVarDecl(
       OldParm, TemplateArgs, indexAdjustment, NumExpansions,
-      ExpectParameterPack, EvaluateConstraints || StaysInTemplate);
+      ExpectParameterPack,
+      EvaluateConstraints || (StaysInTemplate && !KeepsLambdaConstraints));
   if (NewParm && SemaRef.getLangOpts().OpenCL)
     SemaRef.deduceOpenCLAddressSpace(NewParm);
   return NewParm;
@@ -4652,6 +4684,8 @@ TemplateInstantiator::TransformExprRequirement(concepts::ExprRequirement *Req) {
                                         OrigTPL->getSourceRange());
     if (TPLInst.isInvalid())
       return nullptr;
+    // (The requirement is no lambda: its type-constraint is substituted.)
+    llvm::SaveAndRestore _(KeepsLambdaConstraints, false);
     TemplateParameterList *TPL = TransformTemplateParameterList(OrigTPL);
     if (!TPL || Trap.hasErrorOccurred())
       TransRetReq.emplace(createSubstDiag(SemaRef, Info,
@@ -4704,9 +4738,12 @@ TemplateInstantiator::TransformNestedRequirement(
     if (TransConstraint.get()->isInstantiationDependent())
       return new (SemaRef.Context)
           concepts::NestedRequirement(TransConstraint.get());
-    ConstraintSatisfaction Satisfaction;
-    return new (SemaRef.Context) concepts::NestedRequirement(
-        SemaRef.Context, TransConstraint.get(), Satisfaction);
+    // (One that names only what was substituted has a value now.)
+    if (!StaysInTemplate) {
+      ConstraintSatisfaction Satisfaction;
+      return new (SemaRef.Context) concepts::NestedRequirement(
+          SemaRef.Context, TransConstraint.get(), Satisfaction);
+    }
   }
 
   Expr *Constraint = Req->getConstraintExpr();
@@ -6468,7 +6505,7 @@ Sema::SubstStmt(Stmt *S, const MultiLevelTemplateArgumentList &TemplateArgs) {
   if (const auto *Function = dyn_cast<FunctionDecl>(CurContext);
       Function && Function->getDescribedFunctionTemplate() &&
       isa<ContractStmt>(S))
-    Instantiator.setStaysInTemplate();
+    Instantiator.setStaysInTemplate(Function->getDescribedFunctionTemplate());
   return Instantiator.TransformStmt(S);
 }
 
