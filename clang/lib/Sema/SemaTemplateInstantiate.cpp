@@ -1954,6 +1954,8 @@ namespace {
                                            SemaRef.CurContext;
                        }))
         return false;
+      if (isInArgumentsOfPartialSpecialization(SemaRef.CurContext))
+        return false;
       // A do-expression in the declaration of a template that is a member of
       // what is instantiated is transformed again with the arguments of that
       // template. (Its body is a context of its own, which is no dependent
@@ -2279,6 +2281,31 @@ namespace {
                       .getAssociatedDecl(
                           TemplateArgs.getNumRetainedOuterLevels())
                       .first));
+    }
+
+    /// The arguments of a partial specialization of a class template are
+    /// substituted in the context of the partial specialization, which is
+    /// dependent, and what is made does not depend on anything if none of the
+    /// arguments that were deduced does (the partial ordering has some that
+    /// do).
+    bool isInArgumentsOfPartialSpecialization(const DeclContext *DC) const {
+      while (isDoExprBodyContext(DC))
+        DC = DC->getParent();
+      const auto *Partial =
+          dyn_cast<ClassTemplatePartialSpecializationDecl>(DC);
+      return Partial &&
+             llvm::any_of(
+                 SemaRef.CodeSynthesisContexts,
+                 [&](const Sema::CodeSynthesisContext &Ctx) {
+                   return Ctx.Kind == Sema::CodeSynthesisContext::
+                                          DeducedTemplateArgumentSubstitution &&
+                          Ctx.Entity == Partial &&
+                          llvm::none_of(Ctx.template_arguments(),
+                                        [](const TemplateArgument &Arg) {
+                                          return Arg.isNull() ||
+                                                 Arg.isInstantiationDependent();
+                                        });
+                 });
     }
 
     /// The declaration of a specialization of the call operator of a generic

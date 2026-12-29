@@ -1042,6 +1042,12 @@ public:
   /// no longer depends on anything.
   bool isGenericLambdaFullySubstituted(const DeclContext *DC) { return false; }
 
+  /// Whether \p DC is the context of the arguments of a partial specialization
+  /// that are substituted with arguments that do not depend on anything.
+  bool isInArgumentsOfPartialSpecialization(const DeclContext *DC) const {
+    return false;
+  }
+
   /// Whether what is substituted depends on the parameters of another template
   /// (the default template argument of 'X<U>', where 'U' is a template
   /// parameter), or is the body of an expansion statement that is in a template
@@ -18487,6 +18493,7 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
        (InGenericLambda
             ? getDerived().isGenericLambdaFullySubstituted(DC)
             : (DC->isFileContext() ||
+               getDerived().isInArgumentsOfPartialSpecialization(DC) ||
                (!DC->getParent()->isDependentContext() &&
                 !(isDoExprBodyContext(DC) && DC->isDependentContext()))))))
     // (A lambda in a default template argument has no context that tells that
