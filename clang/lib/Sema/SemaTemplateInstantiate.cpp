@@ -3567,7 +3567,7 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   if (auto *Tag = dyn_cast<TagDecl>(D);
       Tag && TagContext->isFunctionOrMethod() &&
       (!isa<CXXRecordDecl>(Tag) || !cast<CXXRecordDecl>(Tag)->isLambda())) {
-    if (OfNonTemplate && !Tag->dependsOnPattern())
+    if (OfNonTemplate && !LocalTag->dependsOnPattern())
       return D;
     if (declaresEntitiesOfCopies()) {
       // A class that is declared before it is defined is the class that is
