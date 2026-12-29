@@ -100,8 +100,21 @@ public:
   };
 
   void CodeCompleteModuleImport(SourceLocation ImportLoc, ModuleIdPath Path);
-  void CodeCompleteOrdinaryName(Scope *S,
-                                ParserCompletionContext CompletionContext);
+  /// The case condition (P2688) that can begin where code completion occurs,
+  /// with what follows its pattern.
+  enum class CaseConditionStart {
+    None,
+    /// `case pattern = subject`, in a condition.
+    Condition,
+    /// `case pattern : range`, in the heading of a for statement.
+    Range,
+    /// `case pattern`, the last operand of `match (subject, case pattern)`.
+    Operand,
+  };
+
+  void CodeCompleteOrdinaryName(
+      Scope *S, ParserCompletionContext CompletionContext,
+      CaseConditionStart CaseStart = CaseConditionStart::None);
   void CodeCompleteDeclSpec(Scope *S, DeclSpec &DS, bool AllowNonIdentifiers,
                             bool AllowNestedNameSpecifiers,
                             bool IsTrailingReturnType = false);
@@ -112,8 +125,9 @@ public:
   /// enumerators, members) and the keywords of builtin types.
   void CodeCompleteReflectOperand(Scope *S);
   void CodeCompleteExpression(Scope *S, const CodeCompleteExpressionData &Data);
-  void CodeCompleteExpression(Scope *S, QualType PreferredType,
-                              bool IsParenthesized = false);
+  void CodeCompleteExpression(
+      Scope *S, QualType PreferredType, bool IsParenthesized = false,
+      CaseConditionStart CaseStart = CaseConditionStart::None);
   void CodeCompleteMemberReferenceExpr(Scope *S, Expr *Base, Expr *OtherOpBase,
                                        SourceLocation OpLoc, bool IsArrow,
                                        bool IsBaseExprStatement,

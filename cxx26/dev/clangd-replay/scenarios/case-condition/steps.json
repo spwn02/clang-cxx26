@@ -1,0 +1,5 @@
+[
+ {"line": 1, "col": 0, "request": "textDocument/semanticTokens/full", "legend": true, "label": "semantic-tokens", "pre": 2000, "wait": 500},
+ {"input":"3Go<Esc>","pre":200,"wait":300},
+ {"input":"iif (ca","show":true,"pre":200,"report":"condition","wait":3000}
+]

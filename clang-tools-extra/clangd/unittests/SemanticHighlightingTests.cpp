@@ -370,9 +370,13 @@ TEST(SemanticHighlighting, PatternMatching) {
   checkHighlightings(R"cpp(
       struct $Class_def[[P]] { int $Field_decl[[a]], $Field_decl[[b]]; };
       int $Function_def[[f]](int $Parameter_def[[x]], $Class[[P]] $Parameter_def[[p]]) {
-        if (case [0, $Primitive_deduced_defaultLibrary[[auto]] $LocalVariable_def[[b]]] = $Parameter[[p]])
+        if ($Keyword[[case]] [0, $Primitive_deduced_defaultLibrary[[auto]] $LocalVariable_def[[b]]] = $Parameter[[p]])
           return $LocalVariable[[b]];
-        return match ($Parameter[[x]]) {
+        if ($Keyword[[match]] ($Parameter[[x]], $Keyword[[case]] 1))
+          return 1;
+        while ($Keyword[[case]] [0, 1] or [1, 0] = $Parameter[[p]] $Operator[[and]] $Keyword[[case]] 2 = $Parameter[[x]])
+          return 2;
+        return $Keyword[[match]] ($Parameter[[x]]) {
           case $Primitive_deduced_defaultLibrary[[auto]] $LocalVariable_def[[y]] if ($LocalVariable[[y]] $Operator[[>]] 5) => $LocalVariable[[y]];
           case _ => 0;
         };

@@ -1,0 +1,3 @@
+# `case` begins a condition (#678): it is offered, and it is a keyword.
+condition        must   case
+semantic-tokens  must-contain 3:7:4:keyword

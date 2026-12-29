@@ -4819,8 +4819,34 @@ void SemaCodeCompletion::CodeCompleteModuleImport(SourceLocation ImportLoc,
                             Results.size());
 }
 
+/// Adds the case condition (P2688) that can begin here.
+static void
+addCaseConditionResult(SemaCodeCompletion::CaseConditionStart CaseStart,
+                       const LangOptions &LangOpts, ResultBuilder &Results) {
+  using CaseConditionStart = SemaCodeCompletion::CaseConditionStart;
+  if (CaseStart == CaseConditionStart::None || !LangOpts.PatternMatching)
+    return;
+  // The keyword alone too: an editor may rank it above the names that match
+  // what is typed, and a snippet below them.
+  Results.AddResult(CodeCompletionResult("case"));
+  if (!Results.includeCodePatterns())
+    return;
+  CodeCompletionBuilder Builder(Results.getAllocator(),
+                                Results.getCodeCompletionTUInfo());
+  Builder.AddTypedTextChunk("case");
+  Builder.AddChunk(CodeCompletionString::CK_HorizontalSpace);
+  Builder.AddPlaceholderChunk("pattern");
+  if (CaseStart != CaseConditionStart::Operand) {
+    bool IsRange = CaseStart == CaseConditionStart::Range;
+    Builder.AddTextChunk(IsRange ? " : " : " = ");
+    Builder.AddPlaceholderChunk(IsRange ? "range" : "subject");
+  }
+  Results.AddResult(CodeCompletionResult(Builder.TakeString()));
+}
+
 void SemaCodeCompletion::CodeCompleteOrdinaryName(
-    Scope *S, SemaCodeCompletion::ParserCompletionContext CompletionContext) {
+    Scope *S, SemaCodeCompletion::ParserCompletionContext CompletionContext,
+    CaseConditionStart CaseStart) {
   ResultBuilder Results(SemaRef, CodeCompleter->getAllocator(),
                         CodeCompleter->getCodeCompletionTUInfo(),
                         mapCodeCompletionContext(SemaRef, CompletionContext));
@@ -4882,6 +4908,7 @@ void SemaCodeCompletion::CodeCompleteOrdinaryName(
                              CodeCompleter->loadExternal());
 
   AddOrdinaryNameResults(CompletionContext, S, SemaRef, Results);
+  addCaseConditionResult(CaseStart, getLangOpts(), Results);
   Results.ExitScope();
 
   switch (CompletionContext) {
@@ -5176,6 +5203,7 @@ struct SemaCodeCompletion::CodeCompleteExpressionData {
   bool IsParenthesized;
   /// A pattern of a match case (P2688): names, types and the pattern forms.
   bool IsMatchPattern = false;
+  CaseConditionStart CaseStart = CaseConditionStart::None;
   SmallVector<Decl *, 4> IgnoreDecls;
 };
 
@@ -5316,6 +5344,7 @@ void SemaCodeCompletion::CodeCompleteExpression(
 
   Results.EnterNewScope();
   AddOrdinaryNameResults(PCC, S, SemaRef, Results);
+  addCaseConditionResult(Data.CaseStart, getLangOpts(), Results);
   if (Data.IsMatchPattern) {
     // The forms of a pattern that are not an expression or a type.
     CodeCompletionBuilder Builder(Results.getAllocator(),
@@ -5392,9 +5421,11 @@ void SemaCodeCompletion::CodeCompleteReflectOperand(Scope *S) {
 
 void SemaCodeCompletion::CodeCompleteExpression(Scope *S,
                                                 QualType PreferredType,
-                                                bool IsParenthesized) {
-  return CodeCompleteExpression(
-      S, CodeCompleteExpressionData(PreferredType, IsParenthesized));
+                                                bool IsParenthesized,
+                                                CaseConditionStart CaseStart) {
+  CodeCompleteExpressionData Data(PreferredType, IsParenthesized);
+  Data.CaseStart = CaseStart;
+  return CodeCompleteExpression(S, Data);
 }
 
 void SemaCodeCompletion::CodeCompletePostfixExpression(Scope *S, ExprResult E,

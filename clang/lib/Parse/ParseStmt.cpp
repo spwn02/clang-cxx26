@@ -2597,8 +2597,10 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   if (Tok.is(tok::code_completion)) {
     cutOffParsing();
     Actions.CodeCompletion().CodeCompleteOrdinaryName(
-        getCurScope(), C99orCXXorObjC ? SemaCodeCompletion::PCC_ForInit
-                                      : SemaCodeCompletion::PCC_Expression);
+        getCurScope(),
+        C99orCXXorObjC ? SemaCodeCompletion::PCC_ForInit
+                       : SemaCodeCompletion::PCC_Expression,
+        SemaCodeCompletion::CaseConditionStart::Range);
     return StmtError();
   }
 

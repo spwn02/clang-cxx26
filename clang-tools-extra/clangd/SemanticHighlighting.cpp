@@ -673,6 +673,16 @@ public:
   }
   const SourceManager &getSourceManager() const { return SourceMgr; }
 
+  /// The token that is written in the main file before the one at \p Loc.
+  const syntax::Token *getTokenBefore(SourceLocation Loc) const {
+    if (Loc.isInvalid() || !Loc.isFileID() || !isInsideMainFile(Loc, SourceMgr))
+      return nullptr;
+    auto Tokens = TB.spelledTokens(SourceMgr.getMainFileID());
+    auto *Next = llvm::partition_point(
+        Tokens, [&](const syntax::Token &Tok) { return Tok.location() < Loc; });
+    return Next == Tokens.begin() ? nullptr : std::prev(Next);
+  }
+
 private:
   std::optional<Range> getRangeForSourceLocation(SourceLocation Loc) {
     Loc = getHighlightableSpellingToken(Loc, SourceMgr);
@@ -944,6 +954,24 @@ public:
     auto &Token = H.addToken(Op->getOperatorLoc(), HighlightingKind::Operator);
     if (Op->getLHS()->isTypeDependent() || Op->getRHS()->isTypeDependent())
       Token.addModifier(HighlightingModifier::UserDefined);
+    return true;
+  }
+
+  // An editor's grammar does not know these keywords: `match` is one only
+  // here, and `case` begins a label everywhere else.
+  bool VisitMatchSelectExpr(MatchSelectExpr *E) {
+    H.addToken(E->getMatchLoc(), HighlightingKind::Keyword);
+    return true;
+  }
+
+  // (The location of a case condition is that of its `case`.)
+  bool VisitMatchTestExpr(MatchTestExpr *E) {
+    H.addToken(E->getMatchLoc(), HighlightingKind::Keyword);
+    if (!isa<CaseConditionExpr>(E))
+      if (const syntax::Token *Case =
+              H.getTokenBefore(E->getPattern()->getBeginLoc());
+          Case && Case->kind() == tok::kw_case)
+        H.addToken(Case->location(), HighlightingKind::Keyword);
     return true;
   }
 

@@ -590,6 +590,14 @@ ExprResult Parser::ParseRHSExprOfBinaryExpression(
   RHSIsInitList = false;
   if (CaseState && ThisPrec == prec::LogicalAnd && Tok.is(tok::kw_case)) {
     RHS = ParseCaseConditionOperand(*CaseState);
+  } else if (CaseState && ThisPrec == prec::LogicalAnd &&
+             Tok.is(tok::code_completion)) {
+    cutOffParsing();
+    Actions.CodeCompletion().CodeCompleteExpression(
+        getCurScope(), PreferredType.get(Tok.getLocation()),
+        /*IsParenthesized=*/false,
+        SemaCodeCompletion::CaseConditionStart::Condition);
+    RHS = ExprError();
   } else if (getLangOpts().CPlusPlus11 && Tok.is(tok::l_brace)) {
     RHS = ParseBraceInitializer();
     RHSIsInitList = true;

@@ -25,6 +25,7 @@
 #include "clang/Parse/RAIIObjectsForParser.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
+#include "clang/Sema/Lookup.h"
 #include "clang/Sema/ParsedTemplate.h"
 #include "clang/Sema/Scope.h"
 #include "clang/Sema/ScopeInfo.h"
@@ -2257,8 +2258,12 @@ Parser::ParseCXXCondition(StmtResult *InitStmt, SourceLocation Loc,
 
   if (Tok.is(tok::code_completion)) {
     cutOffParsing();
+    // (`switch` has no case condition.)
     Actions.CodeCompletion().CodeCompleteOrdinaryName(
-        getCurScope(), SemaCodeCompletion::PCC_Condition);
+        getCurScope(), SemaCodeCompletion::PCC_Condition,
+        CK == Sema::ConditionKind::Switch
+            ? SemaCodeCompletion::CaseConditionStart::None
+            : SemaCodeCompletion::CaseConditionStart::Condition);
     return Sema::ConditionError();
   }
 
@@ -4521,6 +4526,12 @@ Sema::ConditionResult Parser::ParseCaseConditionChain(
         if (auto *ND = dyn_cast<NamedDecl>(D); ND && ND->getDeclName())
           Actions.PushOnScopeChains(ND, getCurScope(),
                                     /*AddToContext=*/false);
+    } else if (Tok.is(tok::code_completion)) {
+      cutOffParsing();
+      Actions.CodeCompletion().CodeCompleteExpression(
+          getCurScope(), Actions.Context.BoolTy, /*IsParenthesized=*/false,
+          SemaCodeCompletion::CaseConditionStart::Condition);
+      return Sema::ConditionError();
     } else {
       Element = ParseCastExpression(CastParseKind::AnyCastExpr);
       if (!Element.isInvalid())
@@ -4884,6 +4895,14 @@ bool Parser::isPrefixMatchTestExpression() {
     ConsumeToken();
     if (Tok.is(tok::kw_case))
       return true;
+    // `case` can be what is being typed, if this is no call of a function that
+    // the program declares.
+    if (Tok.is(tok::code_completion)) {
+      LookupResult Function(Actions, Ident_match, SourceLocation(),
+                            Sema::LookupOrdinaryName);
+      Function.suppressDiagnostics();
+      return !Actions.LookupName(Function, getCurScope());
+    }
   }
   return false;
 }
@@ -5169,6 +5188,13 @@ ExprResult Parser::ParseMatchTestExpression() {
     checkPotentialAngleBracketDelimiter(Comma);
     if (Tok.is(tok::kw_case))
       break;
+    if (Tok.is(tok::code_completion)) {
+      cutOffParsing();
+      Actions.CodeCompletion().CodeCompleteExpression(
+          getCurScope(), QualType(), /*IsParenthesized=*/false,
+          SemaCodeCompletion::CaseConditionStart::Operand);
+      return ExprError();
+    }
   }
   if (ExpectAndConsume(tok::kw_case)) {
     SkipUntil(tok::r_paren, StopBeforeMatch);
