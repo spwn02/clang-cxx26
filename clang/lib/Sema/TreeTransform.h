@@ -21589,6 +21589,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     // is (a lambda in it has a closure type for each copy).
     std::optional<CaseCopyScope> CopyOfGuard;
     CopyOfGuard.emplace(*this);
+    // (A pack that the arm names is expanded by what holds the match, also by
+    // a later transformation, as when the arm is parsed.)
+    Sema::MatchArmPackScope PacksOfArm(getSema(), !E->isStatement());
     StmtResult GuardInit;
     if (Case.Guard.Init) {
       GuardInit = getDerived().TransformStmt(Case.Guard.Init);

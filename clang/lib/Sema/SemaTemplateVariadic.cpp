@@ -399,7 +399,49 @@ class CollectUnexpandedParameterPacksVisitor
         return true;
 
       SaveAndRestore _(InLambdaOrBlock, true);
-      return DynamicRecursiveASTVisitor::TraverseMatchSelectExpr(E);
+      if (E->getCaseInstantiations().empty())
+        return DynamicRecursiveASTVisitor::TraverseMatchSelectExpr(E);
+
+      // A match that was transformed keeps the arms as they were written, which
+      // name the packs of the template that it was transformed from. The next
+      // transformation starts from the transformed ones (see
+      // TreeTransform::TransformMatchSelectExpr).
+      TraverseStmt(E->getInitStmt());
+      const VarDecl *HoldingVar = E->getHoldingVar();
+      TraverseStmt(HoldingVar && HoldingVar->getInit()
+                       ? const_cast<Expr *>(HoldingVar->getInit())
+                       : E->getSubject());
+      for (Stmt *Statement : E->getPreamble())
+        TraverseStmt(Statement);
+      for (const MatchCaseInstantiation &Case : E->getCaseInstantiations()) {
+        for (const Attr *Attribute : Case.Attributes)
+          TraverseAttr(const_cast<Attr *>(Attribute));
+        traverseTransformedPattern(Case.Pattern);
+        if (Case.Guard.hasGuard()) {
+          TraverseStmt(Case.Guard.Init);
+          TraverseDecl(Case.Guard.ConditionVariable);
+          TraverseStmt(Case.Guard.Condition);
+        }
+        TraverseStmt(Case.Handler);
+      }
+      return true;
+    }
+
+    void traverseTransformedPattern(MatchPattern *P) {
+      if (auto *Expression = dyn_cast<ExpressionPattern>(P)) {
+        TraverseStmt(Expression->getExpr());
+      } else if (auto *Declaration = dyn_cast<DeclarationPattern>(P)) {
+        TraverseDecl(Declaration->getDeclaration());
+      } else if (auto *Type = dyn_cast<TypePattern>(P)) {
+        TraverseTypeLoc(Type->getTypeSourceInfo()->getTypeLoc());
+      } else if (auto *Alternative = dyn_cast<AlternativePattern>(P)) {
+        if (Alternative->getTypeConstraintSelector())
+          TraverseConceptReference(Alternative->getTypeConstraintSelector());
+        else if (Alternative->getSelector())
+          traverseTransformedPattern(Alternative->getSelector());
+      }
+      for (MatchPattern *Child : P->children())
+        traverseTransformedPattern(Child);
     }
 
     bool TraverseMatchTestExpr(MatchTestExpr *E) override {
