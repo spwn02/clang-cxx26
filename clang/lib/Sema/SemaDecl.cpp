@@ -10297,9 +10297,30 @@ static bool isStdBuiltin(ASTContext &Ctx, FunctionDecl *FD,
   }
 }
 
+/// True if \p FD is declared by tokens that were injected into an entity that
+/// was instantiated from a template: it is created in a templated entity
+/// ([temp.pre]p8), like what the same tokens declare in the template itself.
+/// (Nothing else declares a function there. An out-of-line declaration has
+/// another lexical context.)
+static bool isInjectedIntoInstantiation(const FunctionDecl *FD) {
+  for (const DeclContext *DC = FD->getLexicalDeclContext();
+       DC && !DC->isFileContext(); DC = DC->getLexicalParent()) {
+    TemplateSpecializationKind Kind = TSK_Undeclared;
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(DC))
+      Kind = Class->getTemplateSpecializationKind();
+    else if (const auto *Function = dyn_cast<FunctionDecl>(DC))
+      Kind = Function->getTemplateSpecializationKind();
+    // What an explicit specialization declares is no longer a template's, unless
+    // the specialization is itself a member of one.
+    if (Kind != TSK_Undeclared && Kind != TSK_ExplicitSpecialization)
+      return true;
+  }
+  return false;
+}
+
 bool Sema::isTemplatedEntity(const FunctionDecl *FD, Scope *S) const {
   if (!FD->isTemplated())
-    return false;
+    return isInjectedIntoInstantiation(FD);
   for (const DeclContext *DC = FD->getDeclContext(); DC && !DC->isFileContext();
        DC = DC->getParent())
     if (const auto *Tag = dyn_cast<TagDecl>(DC); Tag && Tag->dependsOnPattern())
@@ -11163,6 +11184,22 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
                diag::err_constrained_non_templated_function);
         }
       }
+    }
+
+    // As for the members that the instantiation of a class declares: which of
+    // the special member functions are eligible, and with it whether the class
+    // is trivial, is computed when the class is complete and all of them are
+    // known. (Those of a class that is no template's have no constraints, and
+    // destructors start as not selected everywhere.)
+    if (auto *Method = dyn_cast<CXXMethodDecl>(NewFD);
+        Method && Method->getParent()->isBeingDefined() &&
+        isInjectedIntoInstantiation(Method)) {
+      const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+      if (Constructor ? Constructor->isDefaultConstructor() ||
+                            Constructor->isCopyOrMoveConstructor()
+                      : Method->isCopyAssignmentOperator() ||
+                            Method->isMoveAssignmentOperator())
+        Method->setIneligibleOrNotSelected(true);
     }
 
     // We do not add HD attributes to specializations here because

@@ -226,13 +226,15 @@ public:
     SourceLocation SavedPrevTokLocation;
     bool RestorePrevTokLocation;
     bool Finished = false;
+    Preprocessor::NestedStreamMark Mark;
 
   public:
     InjectedTokenStreamScope(Parser &P, ArrayRef<Token> Toks,
                              bool RestorePrevTokLocation = false)
         : P(P), SavedTok(P.Tok),
           SavedPrevTokLocation(P.PrevTokLocation),
-          RestorePrevTokLocation(RestorePrevTokLocation) {
+          RestorePrevTokLocation(RestorePrevTokLocation),
+          Mark(P.PP.markNestedStream()) {
       for (const Token &T : Toks)
         if (T.is(tok::code_completion)) {
           CompletionTokenLoc = T.getLocation();
@@ -280,6 +282,7 @@ public:
         } while (P.Tok.isNot(tok::eof));
       }
 
+      P.PP.forgetNestedStream(Mark);
       P.Tok = SavedTok;
       if (RestorePrevTokLocation)
         P.PrevTokLocation = SavedPrevTokLocation;
@@ -5261,6 +5264,13 @@ private:
   /// ... where the all but the last component of the nested-name-specifier
   /// has already been parsed, and the base expression is not of a non-dependent
   /// class type.
+  /// The name of a template parameter in a token sequence is replaced by the
+  /// argument when the sequence is instantiated. After `.` or `->` in an
+  /// expression it is the name of a member that is spelled alike: make the
+  /// current token the identifier that was written.
+  void RestoreInjectedMemberName(Expr *Base, bool IsArrow);
+  void RestoreInjectedMemberName(QualType ObjectType, bool AfterTilde);
+
   ExprResult ParseCXXPseudoDestructor(Expr *Base, SourceLocation OpLoc,
                                       tok::TokenKind OpKind, CXXScopeSpec &SS,
                                       ParsedType ObjectType);

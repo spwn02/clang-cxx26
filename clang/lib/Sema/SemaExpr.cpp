@@ -22424,6 +22424,13 @@ MarkVarDeclODRUsed(ValueDecl *V, SourceLocation Loc, Sema &SemaRef,
     }
   }
 
+  // The definition of an injected member is emitted if it is odr-used, as that
+  // of a member that is instantiated is.
+  if (Var && !Var->isUsed(/*CheckUsedAttr=*/false))
+    if (const VarDecl *Def = Var->getInjectedMemberDefinition())
+      SemaRef.Consumer.HandleCXXStaticMemberVarInstantiation(
+          const_cast<VarDecl *>(Def));
+
   V->markUsed(SemaRef.Context);
 }
 

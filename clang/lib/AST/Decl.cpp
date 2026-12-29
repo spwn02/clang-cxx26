@@ -2528,6 +2528,20 @@ VarDecl *VarDecl::getDefinition(ASTContext &C) {
   return nullptr;
 }
 
+const VarDecl *VarDecl::getInjectedMemberDefinition() const {
+  if (!isStaticDataMember() || getTemplateSpecializationKind() != TSK_Undeclared)
+    return nullptr;
+  const VarDecl *Def = getDefinition();
+  if (!Def || !Def->isInline())
+    return nullptr;
+  for (const DeclContext *DC = Def->getLexicalDeclContext();
+       DC && !DC->isFileContext(); DC = DC->getLexicalParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC);
+        RD && isTemplateInstantiation(RD->getTemplateSpecializationKind()))
+      return Def;
+  return nullptr;
+}
+
 VarDecl::DefinitionKind VarDecl::hasDefinition(ASTContext &C) const {
   DefinitionKind Kind = DeclarationOnly;
 

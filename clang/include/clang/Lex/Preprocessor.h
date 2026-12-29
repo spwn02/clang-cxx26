@@ -2019,6 +2019,23 @@ public:
     }
   }
 
+  /// Where in the cached tokens the streams begin that are no part of the text
+  /// that is parsed around them.
+  struct NestedStreamMark {
+    size_t CachedPos = 0;
+    size_t NumAhead = 0;
+    size_t NumUnannotated = 0;
+  };
+
+  /// Call this before EnterTokenStream() for tokens that are parsed for a
+  /// different purpose than the current ones: a declaration that is injected
+  /// while the parser is looking ahead.
+  NestedStreamMark markNestedStream() const;
+
+  /// Forget the tokens of the streams that were entered since \p Mark, all of
+  /// which were consumed: backtracking must not read them again.
+  void forgetNestedStream(const NestedStreamMark &Mark);
+
   /// We notify the Preprocessor that if it is caching tokens (because
   /// backtrack is enabled) it should replace the most recent cached tokens
   /// with the given annotation token. This function has no effect if

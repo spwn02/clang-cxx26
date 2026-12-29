@@ -1272,18 +1272,28 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation OperatorLoc,
 }
 
 /// True if the identifier at \p Tokens[I] follows a member access or a
-/// nested-name-specifier ('x.N', 'p->N', 'T::N', 'x.template N', 'x.~N'),
-/// where it names a member rather than whatever unqualified lookup finds.
+/// nested-name-specifier ('x.N', 'p->N', 'T::N', 'x.template N'), where it
+/// names a member rather than whatever unqualified lookup finds.
+///
+/// The tokens do not always tell: 'f() -> N' is the declaration of a function
+/// that returns an N or an access to a member of what the call 'f()' returns,
+/// and the N of 'p->N::f()' is looked up in the class of the object and in the
+/// scope of the expression. Such a name is bound to the parameter, and the
+/// parser takes it for the identifier that was written where it names a member
+/// (see Parser::RestoreInjectedMemberName).
 static bool isMemberNameToken(ArrayRef<Token> Tokens, unsigned I) {
-  auto IsAccess = [&](unsigned J) {
-    return Tokens[J].isOneOf(tok::period, tok::arrow, tok::coloncolon);
+  auto Is = [&](unsigned Distance, auto... Kinds) {
+    return I >= Distance && Tokens[I - Distance].isOneOf(Kinds...);
   };
-  if (I == 0)
-    return false;
-  if (IsAccess(I - 1))
+  if (Is(1, tok::kw_template))
+    return Is(2, tok::period, tok::arrow, tok::coloncolon);
+  if (Is(1, tok::coloncolon))
     return true;
-  return I >= 2 && Tokens[I - 1].isOneOf(tok::kw_template, tok::tilde) &&
-         IsAccess(I - 2);
+  if (!Is(1, tok::period, tok::arrow))
+    return false;
+  if (I + 1 != Tokens.size() && Tokens[I + 1].is(tok::coloncolon))
+    return false;
+  return Is(1, tok::period) || Is(2, tok::identifier, tok::kw_this);
 }
 
 /// Record the identifier tokens of \p Tokens that name template parameters
@@ -2679,8 +2689,13 @@ ExprResult Sema::BuildCXXReflectExpr(SourceLocation OperatorLoc,
       T = UT->desugar();
   }
 
-  if (auto *STTPTy = T->getAs<SubstTemplateTypeParmType>())
-    T = STTPTy->getReplacementType().getCanonicalType();
+  // (The type of the parser can carry its source information with it, which is
+  // no sugar that can be looked through.)
+  if (QualType Named = GetTypeFromParser(ParsedType::make(T)); !Named.isNull())
+    if (auto *STTPTy = Named->getAs<SubstTemplateTypeParmType>())
+      T = Context.getQualifiedType(
+          STTPTy->getReplacementType().getCanonicalType(),
+          Named.getQualifiers());
 
   APValue RV(ReflectionKind::Type, T.getAsOpaquePtr());
   return CXXReflectExpr::Create(Context, OperatorLoc, OperandLoc, RV);

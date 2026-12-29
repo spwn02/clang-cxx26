@@ -92,6 +92,9 @@ public:
     HasSeenNoTrivialPPDirective =
         0x1000, // Whether we've seen any 'no-trivial' pp-directives before
                 // current position.
+    IsTemplateParameterName = 0x2000, // This annotation is the argument of a
+                                      // template parameter, whose name is what
+                                      // is written here in a token sequence.
   };
 
   tok::TokenKind getKind() const { return Kind; }

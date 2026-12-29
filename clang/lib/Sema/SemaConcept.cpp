@@ -1775,6 +1775,12 @@ bool Sema::FriendConstraintsDependOnEnclosingTemplate(const FunctionDecl *FD) {
   assert(FD->getDescribedFunctionTemplate() &&
          "Non-function templates don't need to be checked");
 
+  // There is no parameter of an enclosing template to depend on in a friend that
+  // is not in a template, or that was injected into the instantiation of one.
+  if (FD->getDescribedFunctionTemplate()->getTemplateParameters()->getDepth() ==
+      0)
+    return false;
+
   SmallVector<AssociatedConstraint, 3> ACs;
   FD->getDescribedFunctionTemplate()->getAssociatedConstraints(ACs);
 

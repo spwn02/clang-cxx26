@@ -20,6 +20,7 @@
 #include "clang/Basic/PrettyStackTrace.h"
 #include "clang/Basic/TemplateKinds.h"
 #include "clang/Basic/TokenKinds.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/LiteralSupport.h"
 #include "clang/Parse/Parser.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
@@ -1991,6 +1992,57 @@ ExprResult Parser::ParseCXXUuidof() {
   return Result;
 }
 
+void Parser::RestoreInjectedMemberName(Expr *Base, bool IsArrow) {
+  QualType T = Base ? Base->getType() : QualType();
+  if (!T.isNull() && IsArrow && T->isPointerType())
+    T = T->getPointeeType();
+  RestoreInjectedMemberName(T, /*AfterTilde=*/false);
+}
+
+void Parser::RestoreInjectedMemberName(QualType T, bool AfterTilde) {
+  if (!Tok.isOneOf(tok::annot_typename, tok::annot_token_seq_expr,
+                   tok::annot_template_name) ||
+      !Tok.getFlag(Token::IsTemplateParameterName) ||
+      Tok.getLocation().isInvalid() ||
+      Tok.getLocation() != Tok.getAnnotationEndLoc())
+    return;
+  const SourceManager &SM = PP.getSourceManager();
+  Token Written;
+  if (Lexer::getRawToken(SM.getSpellingLoc(Tok.getLocation()), Written, SM,
+                         getLangOpts()) ||
+      Written.isNot(tok::raw_identifier))
+    return;
+  IdentifierInfo *Name = PP.LookUpIdentifierInfo(Written);
+
+  // In `p->T::f()` the name is that of a member of the class of the object, if
+  // there is one, and that of the parameter otherwise.
+  if (AfterTilde || NextToken().is(tok::coloncolon)) {
+    // `p->~T()` is that of whichever names the type of the object.
+    if (AfterTilde && !T.isNull() && Tok.is(tok::annot_typename)) {
+      TypeResult Argument = getTypeAnnotation(Tok);
+      if (Argument.isInvalid() ||
+          Actions.getASTContext().hasSameUnqualifiedType(
+              Sema::GetTypeFromParser(Argument.get()), T))
+        return;
+    }
+    CXXRecordDecl *Class = T.isNull() ? nullptr : T->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition())
+      return;
+    LookupResult Members(Actions, Name, Tok.getLocation(),
+                         Sema::LookupNestedNameSpecifierName);
+    Members.suppressDiagnostics();
+    if (!Actions.LookupQualifiedName(Members, Class))
+      return;
+  }
+
+  SourceLocation Loc = Tok.getLocation();
+  Tok.startToken();
+  Tok.setKind(tok::identifier);
+  Tok.setIdentifierInfo(Name);
+  Tok.setLocation(Loc);
+  Tok.setLength(Written.getLength());
+}
+
 ExprResult
 Parser::ParseCXXPseudoDestructor(Expr *Base, SourceLocation OpLoc,
                                  tok::TokenKind OpKind,
@@ -2061,6 +2113,21 @@ Parser::ParseCXXPseudoDestructor(Expr *Base, SourceLocation OpLoc,
         Base, OpLoc, OpKind, CXXScopeSpec(), /*ScopeType=*/nullptr,
         /*CCLoc=*/SourceLocation(), TildeLoc,
         PseudoDestructorTypeStorage(TSI));
+  }
+
+  // The argument of a template parameter that a token sequence names.
+  if (Tok.is(tok::annot_typename) && !FirstTypeName.isValid()) {
+    TypeResult Named = getTypeAnnotation(Tok);
+    SourceLocation NameLoc = ConsumeAnnotationToken();
+    if (Named.isInvalid())
+      return ExprError();
+    TypeSourceInfo *TSI = nullptr;
+    QualType T = Sema::GetTypeFromParser(Named.get(), &TSI);
+    if (!TSI)
+      TSI = Actions.getASTContext().getTrivialTypeSourceInfo(T, NameLoc);
+    return Actions.BuildPseudoDestructorExpr(
+        Base, OpLoc, OpKind, CXXScopeSpec(), /*ScopeType=*/nullptr,
+        /*CCLoc=*/SourceLocation(), TildeLoc, PseudoDestructorTypeStorage(TSI));
   }
 
   if (!Tok.is(tok::identifier)) {
@@ -3265,6 +3332,23 @@ bool Parser::ParseUnqualifiedId(CXXScopeSpec &SS, ParsedType ObjectType,
         return true;
       if (ParsedType Type = Actions.getDestructorTypeForSplice(
               TildeLoc, SpliceTy.get(), ObjectType)) {
+        Result.setDestructorName(TildeLoc, Type, EndLoc);
+        return false;
+      }
+      return true;
+    }
+
+    // The argument of a template parameter that a token sequence names.
+    if (ObjectType)
+      RestoreInjectedMemberName(Sema::GetTypeFromParser(ObjectType),
+                                /*AfterTilde=*/true);
+    if (Tok.is(tok::annot_typename)) {
+      TypeResult Named = getTypeAnnotation(Tok);
+      SourceLocation EndLoc = ConsumeAnnotationToken();
+      if (Named.isInvalid())
+        return true;
+      if (ParsedType Type = Actions.getDestructorTypeForSplice(
+              TildeLoc, Named.get(), ObjectType)) {
         Result.setDestructorName(TildeLoc, Type, EndLoc);
         return false;
       }

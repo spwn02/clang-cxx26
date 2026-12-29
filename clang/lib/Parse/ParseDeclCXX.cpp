@@ -1234,6 +1234,13 @@ void Parser::ProcessDeferredInjectedDecls(const Decl *ForClass,
   llvm::SaveAndRestore<Scope *> ScopeSwap(Actions.CurScope, FileScope);
   llvm::SaveAndRestore<unsigned> DepthReset(TemplateParameterDepth, 0u);
 
+  // Nor are the tokens of the late pieces part of what the parser reads, or
+  // looks ahead at, where the instantiation was triggered.
+  llvm::SaveAndRestore<SourceLocation> PrevTokReset(PrevTokLocation);
+  Preprocessor::NestedStreamMark Mark = PP.markNestedStream();
+  auto ForgetTokens =
+      llvm::make_scope_exit([&] { PP.forgetNestedStream(Mark); });
+
   for (auto &PC : WorkList) {
     // The class is now complete, so late-parsed member pieces that reference it
     // (e.g. default arguments, noexcept-expressions, member initializers, and

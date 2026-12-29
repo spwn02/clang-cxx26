@@ -2150,6 +2150,7 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
       // postfix-expression: p-e '.' template[opt] id-expression
       tok::TokenKind OpKind = Tok.getKind();
       SourceLocation OpLoc = ConsumeToken();  // Eat the "." or "->" token.
+      RestoreInjectedMemberName(LHS.get(), OpKind == tok::arrow);
 
       CXXScopeSpec SS;
       ParsedType ObjectType;

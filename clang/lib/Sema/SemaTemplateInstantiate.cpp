@@ -286,6 +286,14 @@ HandleClassTemplateSpec(const ClassTemplateSpecializationDecl *ClassTemplSpec,
     if (ClassTemplSpec->getSpecializedTemplate()->isMemberSpecialization())
       return Response::Done();
 
+    // The parameters of a class template that was injected into the
+    // instantiation of another one are at depth 0: the arguments of the
+    // enclosing class are not another level.
+    if (Sema::isInjectedIntoSpecialization(
+            ClassTemplSpec->getSpecializedTemplate()->getDeclContext(),
+            ClassTemplSpec->getSpecializedTemplate()))
+      return Response::Done();
+
     // The implicit class templates that CTAD synthesizes for the guides
     // inherited from a base class are declared in an already instantiated
     // enclosing class. Their template parameters are numbered relative to that
@@ -668,6 +676,9 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
           const_cast<CXXRecordDecl *>(Rec),
           ClassTemplate->getInjectedTemplateArgs(SemaRef.Context),
           /*Final=*/false);
+    if (Sema::isInjectedIntoSpecialization(ClassTemplate->getDeclContext(),
+                                           ClassTemplate))
+      return Response::Done();
   }
 
   if (const MemberSpecializationInfo *MSInfo =
@@ -807,8 +818,8 @@ Response HandleGenericDeclContext(const Decl *CurDecl) {
 
 bool Sema::isInjectedIntoSpecialization(
     const DeclContext *DC, const RedeclarableTemplateDecl *Pattern) {
-  const auto *Spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(DC);
-  if (!Spec || !Pattern)
+  const auto *Class = dyn_cast_or_null<CXXRecordDecl>(DC);
+  if (!Class || Class->isLambda() || !Pattern)
     return false;
 
   // The function of the body of a variable template that is a member of the
@@ -833,12 +844,22 @@ bool Sema::isInjectedIntoSpecialization(
   if (!Name)
     return false;
 
-  ClassTemplateDecl *CTD = Spec->getSpecializedTemplate();
-  if (!CTD)
-    return false;
+  if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(Class)) {
+    const CXXRecordDecl *PatternRD =
+        Spec->getSpecializedTemplate()->getTemplatedDecl();
+    return PatternRD && PatternRD->lookup(Name).empty();
+  }
 
-  const CXXRecordDecl *PatternRD = CTD->getTemplatedDecl();
-  return PatternRD && PatternRD->lookup(Name).empty();
+  // A member class of a specialization has such a pattern as well. If it has
+  // none, it was itself injected, with everything that is in it.
+  if (const CXXRecordDecl *PatternRD = Class->getInstantiatedFromMemberClass())
+    return PatternRD->lookup(Name).empty();
+  for (const DeclContext *Outer = Class->getLexicalParent();
+       Outer && !Outer->isFileContext(); Outer = Outer->getLexicalParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(Outer);
+        RD && isTemplateInstantiation(RD->getTemplateSpecializationKind()))
+      return true;
+  return false;
 }
 
 MultiLevelTemplateArgumentList Sema::getTemplateInstantiationArgs(
@@ -868,6 +889,13 @@ MultiLevelTemplateArgumentList Sema::getTemplateInstantiationArgs(
     // has a depth of 0.
     if (const auto *TTP = dyn_cast<TemplateTemplateParmDecl>(CurDecl))
       HandleDefaultTempArgIntoTempTempParam(TTP, Result);
+    // A template that was injected into the instantiation of a class template has
+    // no arguments but these.
+    if (const auto *Injected = dyn_cast<RedeclarableTemplateDecl>(CurDecl);
+        Injected &&
+        !isa_and_nonnull<CXXDeductionGuideDecl>(Injected->getTemplatedDecl()) &&
+        isInjectedIntoSpecialization(Injected->getDeclContext(), Injected))
+      return Result;
     CurDecl = DC ? Decl::castFromDeclContext(DC)
                  : Response::UseNextDecl(CurDecl).NextDecl;
   } else if (!CurDecl)
@@ -4286,6 +4314,7 @@ TemplateInstantiator::TransformCXXTokenSequenceExpr(CXXTokenSequenceExpr *E) {
       return ExprError();
     }
 
+    Tok.setFlag(Token::IsTemplateParameterName);
     if (auto *TTP = dyn_cast<TemplateTypeParmDecl>(B.Param)) {
       QualType T = TransformType(QualType(TTP->getTypeForDecl(), 0));
       if (T.isNull())
@@ -4303,8 +4332,17 @@ TemplateInstantiator::TransformCXXTokenSequenceExpr(CXXTokenSequenceExpr *E) {
       Tok.setKind(tok::annot_token_seq_expr);
       Tok.setAnnotationEndLoc(Loc);
       Tok.setAnnotationValue(static_cast<void *>(Ref.get()));
+    } else if (auto *TTP = dyn_cast<TemplateTemplateParmDecl>(B.Param)) {
+      NestedNameSpecifierLoc NoQualifier;
+      TemplateName Name = TransformTemplateName(
+          NoQualifier, /*TemplateKWLoc=*/SourceLocation(), TemplateName(TTP),
+          Loc);
+      if (Name.isNull())
+        return ExprError();
+      Tok.setKind(tok::annot_template_name);
+      Tok.setAnnotationEndLoc(Loc);
+      Tok.setAnnotationValue(Name.getAsVoidPointer());
     }
-    // A template template parameter is left to lookup in the expansion.
   }
 
   TokenSequenceData NewTSD = CreateTokenSequenceData(Ctx, NewTokens);
@@ -6316,7 +6354,10 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
           continue;
 
         MemberSpecializationInfo *MSInfo = Var->getMemberSpecializationInfo();
-        assert(MSInfo && "No member specialization information?");
+        // A member that was injected is not instantiated from anything: it is
+        // defined already. (So are the classes and enumerations below.)
+        if (!MSInfo)
+          continue;
         if (MSInfo->getTemplateSpecializationKind()
                                                  == TSK_ExplicitSpecialization)
           continue;
@@ -6359,7 +6400,8 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
         continue;
 
       MemberSpecializationInfo *MSInfo = Record->getMemberSpecializationInfo();
-      assert(MSInfo && "No member specialization information?");
+      if (!MSInfo)
+        continue;
 
       if (MSInfo->getTemplateSpecializationKind()
                                                 == TSK_ExplicitSpecialization)
@@ -6427,7 +6469,8 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
                                 TSK);
     } else if (auto *Enum = dyn_cast<EnumDecl>(D)) {
       MemberSpecializationInfo *MSInfo = Enum->getMemberSpecializationInfo();
-      assert(MSInfo && "No member specialization information?");
+      if (!MSInfo)
+        continue;
 
       if (MSInfo->getTemplateSpecializationKind()
             == TSK_ExplicitSpecialization)
@@ -6468,7 +6511,8 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
         DeclContext::lookup_result Lookup =
             ClassPattern->lookup(Field->getDeclName());
         FieldDecl *Pattern = Lookup.find_first<FieldDecl>();
-        assert(Pattern);
+        if (!Pattern)
+          continue; // Injected, with its initializer.
         InstantiateInClassInitializer(PointOfInstantiation, Field, Pattern,
                                       TemplateArgs);
       }

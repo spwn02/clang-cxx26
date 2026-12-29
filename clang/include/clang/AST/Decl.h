@@ -1354,6 +1354,12 @@ public:
     return const_cast<VarDecl*>(this)->getActingDefinition();
   }
 
+  /// The definition of a static data member that was injected into the
+  /// instantiation of a class template, or null for any other variable. It is
+  /// not a declaration of the translation unit, nor is it instantiated from a
+  /// template when it is used: whoever uses it has to have it emitted.
+  const VarDecl *getInjectedMemberDefinition() const;
+
   /// Get the real (not just tentative) definition for this declaration.
   VarDecl *getDefinition(ASTContext &);
   const VarDecl *getDefinition(ASTContext &C) const {

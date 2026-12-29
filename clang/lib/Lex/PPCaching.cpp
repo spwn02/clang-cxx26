@@ -73,6 +73,35 @@ void Preprocessor::Backtrack() {
   recomputeCurLexerKind();
 }
 
+Preprocessor::NestedStreamMark Preprocessor::markNestedStream() const {
+  NestedStreamMark Mark;
+  Mark.CachedPos = CachedLexPos;
+  Mark.NumAhead = CachedTokens.size() - CachedLexPos;
+  if (isUnannotatedBacktrackEnabled())
+    Mark.NumUnannotated = UnannotatedBacktrackTokens.back().first.size();
+  return Mark;
+}
+
+void Preprocessor::forgetNestedStream(const NestedStreamMark &Mark) {
+  if (!isBacktrackEnabled())
+    return;
+  assert(CachedLexPos >= Mark.CachedPos && "read back beyond the stream?");
+  CachedTokens.erase(CachedTokens.begin() + Mark.CachedPos,
+                     CachedTokens.begin() + CachedLexPos);
+  CachedLexPos = Mark.CachedPos;
+  if (!isUnannotatedBacktrackEnabled())
+    return;
+  // What was lexed since are the tokens of the streams, and then those behind
+  // them that the parser looked at. (A stream that was inserted into the cache
+  // was not lexed.)
+  CachedTokensTy &Unannotated = UnannotatedBacktrackTokens.back().first;
+  size_t NumAhead = CachedTokens.size() - CachedLexPos;
+  size_t NewAhead = NumAhead > Mark.NumAhead ? NumAhead - Mark.NumAhead : 0;
+  assert(Unannotated.size() >= Mark.NumUnannotated + NewAhead);
+  Unannotated.erase(Unannotated.begin() + Mark.NumUnannotated,
+                    Unannotated.end() - NewAhead);
+}
+
 void Preprocessor::CachingLex(Token &Result) {
   if (!InCachingLexMode())
     return;
