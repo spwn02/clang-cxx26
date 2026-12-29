@@ -1335,6 +1335,29 @@ public:
   bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
 };
 
+/// Finds the variable that holds the subject of a match in the subject of
+/// another match.
+class VariableOfMatchFinder : public DynamicRecursiveASTVisitor {
+  bool Found = false;
+
+  VariableOfMatchFinder() { ShouldVisitImplicitCode = true; }
+
+public:
+  static bool isIn(Expr *Subject) {
+    VariableOfMatchFinder Finder;
+    Finder.TraverseStmt(Subject);
+    return Finder.Found;
+  }
+
+  bool VisitMatchSelectExpr(MatchSelectExpr *E) override {
+    return !(Found |= E->getHoldingVar() != nullptr);
+  }
+  bool VisitMatchTestExpr(MatchTestExpr *E) override {
+    return !(Found |= E->getHoldingVar() != nullptr);
+  }
+  bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
+};
+
 class MatchSubjectLifetimeRebuilder
     : public TreeTransform<MatchSubjectLifetimeRebuilder> {
   using Inherited = TreeTransform<MatchSubjectLifetimeRebuilder>;
@@ -1525,8 +1548,10 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   bool MaterializeConstantPrValue = IsConstant && Subject->isPRValue() &&
                                     Subject->getType()->isRecordType() &&
                                     !TellsPlaceOfUse;
+  // (A subject without a variable is evaluated by each arm that names it: the
+  // variables that it declares itself would be declared by each of them.)
   if (IsConstant && !MaterializeConstantPrValue && !ContainsDefaultArg &&
-      !TellsPlaceOfUse)
+      !TellsPlaceOfUse && !VariableOfMatchFinder::isIn(Subject))
     return Subject;
 
   QualType Deduced = Subject->refersToBitField() ? Context.getAutoDeductType()

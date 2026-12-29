@@ -147,6 +147,56 @@ toConstevalConditionKind(ConstevalIfKind Kind) {
 /// accurately. It is deliberately *stricter* than -Wreturn-type for a `switch`
 /// that covers every enumerator of its enumeration; see the note on
 /// AssumeReachableDefaultInSwitchStatements below.
+namespace {
+/// Finds what decides only in the instantiation whether control falls off the
+/// end of the body of a do-expression in a template.
+class DependentControlFlowFinder
+    : public RecursiveASTVisitor<DependentControlFlowFinder> {
+  /// Whether an expression names a variable that is not a constant.
+  class VariableFinder : public RecursiveASTVisitor<VariableFinder> {
+  public:
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      const auto *Var = dyn_cast<VarDecl>(E->getDecl());
+      return !Var || !Var->hasLocalStorage() || Var->isConstexpr();
+    }
+  };
+
+  /// Whether the condition can turn out to be a constant.
+  static bool mayBeConstant(Expr *Condition) {
+    return Condition && Condition->isValueDependent() &&
+           VariableFinder().TraverseStmt(Condition);
+  }
+
+public:
+  bool VisitIfStmt(IfStmt *S) {
+    if (S->isConstexpr())
+      return !S->getCond() || !S->getCond()->isInstantiationDependent();
+    return !mayBeConstant(S->getCond());
+  }
+  bool VisitWhileStmt(WhileStmt *S) { return !mayBeConstant(S->getCond()); }
+  bool VisitDoStmt(DoStmt *S) { return !mayBeConstant(S->getCond()); }
+  bool VisitForStmt(ForStmt *S) { return !mayBeConstant(S->getCond()); }
+
+  // The arms of a match cover all values or not.
+  bool VisitMatchSelectExpr(MatchSelectExpr *E) {
+    return E->isFullyCovered() ||
+           (!E->getSubject()->isInstantiationDependent() &&
+            llvm::none_of(E->getCases(), [](const MatchCase &Case) {
+              return static_cast<bool>(Case.Pattern->getDependence() &
+                                       ExprDependence::Instantiation);
+            }));
+  }
+
+  // The function can be one that does not return.
+  bool VisitCallExpr(CallExpr *E) { return !E->isTypeDependent(); }
+
+  // (These leave the body whatever they evaluate.)
+  bool TraverseDoReturnStmt(DoReturnStmt *) { return true; }
+  bool TraverseReturnStmt(ReturnStmt *) { return true; }
+  bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+};
+} // namespace
+
 static bool doExprBodyMayFallThrough(Sema &S, CompoundStmt *Body,
                                      ConstevalIfKind ConstevalKind) {
   CFG::BuildOptions Options;
@@ -1019,9 +1069,12 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
   // `do_return`, an outer-scope return/break/continue, a throw, or a
   // [[noreturn]] call. (Void do-expressions are like void functions:
   // falling off the end is fine.) Skip the check for dependent types so the
-  // analysis runs on each instantiation rather than on the template.
+  // analysis runs on each instantiation rather than on the template. So does
+  // the one of a body whose control flow depends on what is substituted.
   if (!ResultType->isVoidType() && !ResultType->isDependentType() &&
-      doExprBodyMayFallThrough(*this, Compound, getConstevalIfKind(*this))) {
+      doExprBodyMayFallThrough(*this, Compound, getConstevalIfKind(*this)) &&
+      (!CurContext->isDependentContext() ||
+       DependentControlFlowFinder().TraverseStmt(Compound))) {
     Diag(RBraceLoc, diag::err_do_expr_falls_off_end) << ResultType;
     return ExprError();
   }
