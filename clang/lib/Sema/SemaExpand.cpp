@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CheckExprLifetime.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
@@ -314,6 +315,8 @@ bool tryMakeCXXIterableExpansionSelectExpr(
       SelectResult = ExprError();
       return true;
     }
+    if (QT->isReferenceType() && !RangeVar->isConstexpr())
+      sema::extendMatchSubjects(RangeVar);
 
     // The iterator is declared once, in what the statement is in, as the
     // structured binding of a destructuring statement is.
@@ -487,6 +490,8 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
   S.AddInitializerToDecl(DD, takeRangeOfFullExpr(S, Range), false);
   if (DD->isInvalidDecl())
     return ExprError();
+  if (!DD->isConstexpr())
+    sema::extendMatchSubjects(DD);
 
   return CXXDestructurableExpansionSelectExpr::Create(S.Context, DD,
                                                       TParamRef, ExpansionVar);

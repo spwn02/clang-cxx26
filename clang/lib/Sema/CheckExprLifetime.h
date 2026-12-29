@@ -57,6 +57,13 @@ void checkCaptureByLifetime(Sema &SemaRef, const CapturingEntity &Entity,
 void checkExprLifetimeMustTailArg(Sema &SemaRef,
                                   const InitializedEntity &Entity, Expr *Init);
 
+/// The initializer of \p Var, a variable that extends the lifetime of the
+/// temporaries in it (the hidden object of a match, the range of a loop),
+/// extends that of the objects that hold the subjects of the matches in it,
+/// too: they are the temporaries of the full-expression, which the initializer
+/// is not then.
+void extendMatchSubjects(VarDecl *Var);
+
 } // namespace clang::sema
 
 #endif // LLVM_CLANG_SEMA_CHECK_EXPR_LIFETIME_H

@@ -132,12 +132,12 @@ void CodeGenFunction::EmitCaseConditionChainImpl(
 /// case conditions in \p Condition, or none if there is nothing to clean up:
 /// destructors, and the end of the storage of a temporary.
 static std::optional<CleanupKind>
-getSubjectCleanupKind(const CodeGenFunction &CGF, const Expr *Condition) {
+getSubjectCleanupKind(const Expr *Condition, bool EmitsLifetimeMarkers) {
   std::optional<CleanupKind> Kind;
   auto VisitType = [&](QualType Type) {
     if (Type.isDestructedType())
       Kind = NormalAndEHCleanup;
-    else if (!Kind && CGF.CGM.getCodeGenOpts().OptimizationLevel != 0)
+    else if (!Kind && EmitsLifetimeMarkers)
       Kind = NormalCleanup;
   };
   auto VisitInit = [&](const Stmt *S, auto &Self) -> void {
@@ -146,6 +146,14 @@ getSubjectCleanupKind(const CodeGenFunction &CGF, const Expr *Condition) {
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(S);
         Temporary && Temporary->getExtendingDecl())
       VisitType(Temporary->getType());
+    // The subject of a match in the subject lives as long.
+    if (const auto *Match = dyn_cast<MatchSelectExpr>(S)) {
+      if (const VarDecl *HoldingVar = Match->getHoldingVar()) {
+        if (!HoldingVar->getType()->isReferenceType())
+          VisitType(HoldingVar->getType());
+        Self(HoldingVar->getInit(), Self);
+      }
+    }
     for (const Stmt *Child : S->children())
       Self(Child, Self);
   };
@@ -1077,7 +1085,8 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
     RunCleanupsScope SubjectsScope(*this);
     std::optional<CleanupKind> SubjectCleanupKind;
     if (Else)
-      SubjectCleanupKind = getSubjectCleanupKind(*this, S.getCond());
+      SubjectCleanupKind =
+          getSubjectCleanupKind(S.getCond(), ShouldEmitLifetimeMarkers);
     if (SubjectCleanupKind)
       PushIfSubjectCleanups(*SubjectCleanupKind, Subjects);
 

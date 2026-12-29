@@ -8,6 +8,7 @@
 
 #include "CheckExprLifetime.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
@@ -1787,6 +1788,47 @@ void checkCaptureByLifetime(Sema &SemaRef, const CapturingEntity &Entity,
                                /*ExtendingEntity=*/nullptr, LK_LifetimeCapture,
                                /*AEntity=*/nullptr,
                                /*CapEntity=*/&Entity, Init);
+}
+
+void extendMatchSubjects(VarDecl *Var) {
+  auto *Full = dyn_cast_or_null<ExprWithCleanups>(Var->getInit());
+  if (!Full || Full->getNumObjects())
+    return;
+
+  struct SubjectFinder : EvaluatedExprVisitor<SubjectFinder> {
+    using Inherited = EvaluatedExprVisitor<SubjectFinder>;
+    bool Found = false;
+    explicit SubjectFinder(const ASTContext &Context) : Inherited(Context) {}
+
+    void VisitMatchSelectExpr(MatchSelectExpr *E) {
+      if (!E->isStatement() && (E->getInitStmt() || E->getHoldingVar()))
+        Found = true;
+      else
+        VisitStmt(E);
+    }
+    void VisitMatchTestExpr(MatchTestExpr *E) {
+      if (E->getHoldingVar())
+        Found = true;
+      else
+        VisitStmt(E);
+    }
+    void VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
+      if (E->hasRewrittenInit())
+        Visit(E->getRewrittenExpr());
+    }
+    // These have full-expressions of their own.
+    void VisitExprWithCleanups(ExprWithCleanups *) {}
+    void VisitDoExpr(DoExpr *) {}
+    void VisitStmtExpr(StmtExpr *) {}
+  } Finder(Var->getASTContext());
+  Finder.Visit(Full->getSubExpr());
+  if (!Finder.Found)
+    return;
+  // (What is known of the value of the initializer stays.)
+  if (EvaluatedStmt *Evaluated = Var->getEvaluatedStmt())
+    Evaluated->Value = Full->getSubExpr();
+  else
+    Var->setInit(Full->getSubExpr());
 }
 
 } // namespace clang::sema

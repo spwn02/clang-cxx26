@@ -552,6 +552,11 @@ namespace {
 
   /// A scope at the end of which an object can need to be destroyed.
   enum class ScopeKind {
+    /// The object that holds the subject of a case condition, until it is known
+    /// whether the condition holds: the scopes that end where it does not
+    /// (those of the patterns in front of it) leave the object to the
+    /// controlled statement.
+    CaseSubject,
     Block,
     FullExpression,
     Call
@@ -1720,15 +1725,25 @@ namespace {
 
       // Compact any retained cleanups.
       auto NewEnd = Info.CleanupStack.begin() + OldStackSize;
-      if (Kind != ScopeKind::Block)
-        NewEnd =
-            std::remove_if(NewEnd, Info.CleanupStack.end(), [](Cleanup &C) {
-              return C.isDestroyedAtEndOf(Kind);
-            });
+      NewEnd = std::remove_if(NewEnd, Info.CleanupStack.end(), [](Cleanup &C) {
+        return C.isDestroyedAtEndOf(Kind);
+      });
       Info.CleanupStack.erase(NewEnd, Info.CleanupStack.end());
       return Success;
     }
   };
+
+  /// The objects that have been created since the cleanup \p First are
+  /// destroyed at the end of a scope of the kind \p Kind.
+  static void setScopeOfObjectsSince(EvalInfo &Info, uint64_t First,
+                                     ScopeKind Kind) {
+    for (Cleanup &C : llvm::reverse(Info.CleanupStack)) {
+      if (C.getSequence() < First)
+        break;
+      C.setDestroyedAtEndOf(Kind);
+    }
+  }
+
   typedef ScopeRAII<ScopeKind::Block> BlockScopeRAII;
   typedef ScopeRAII<ScopeKind::FullExpression> FullExpressionRAII;
   typedef ScopeRAII<ScopeKind::Call> CallScopeRAII;
@@ -6889,6 +6904,18 @@ static EvalStmtResult EvaluateLoopBody(StmtResult &Result, EvalInfo &Info,
   return ESR;
 }
 
+/// The objects that the initializer of \p Range, the variable that holds the
+/// range of a loop, has created since the cleanup \p First live as long as the
+/// loop if the initializer is not a full-expression (see
+/// sema::extendMatchSubjects).
+static void extendObjectsOfRange(EvalInfo &Info, const VarDecl *Range,
+                                 uint64_t First) {
+  if (Info.getLangOpts().PatternMatching &&
+      Range->getType()->isReferenceType() && Range->getInit() &&
+      !isa<ExprWithCleanups>(Range->getInit()))
+    setScopeOfObjectsSince(Info, First, ScopeKind::Block);
+}
+
 /// Evaluate a case-condition chain and invoke \p OnSuccess while all pattern
 /// scopes selected along the chain are still active.
 static EvalStmtResult EvaluateCaseConditionChain(
@@ -6940,6 +6967,7 @@ static EvalStmtResult EvaluateCaseConditionChain(
     return ESR_Failed;
   }
 
+  const uint64_t FirstOfSubject = Info.NextCleanupSequence;
   if (const VarDecl *HoldingVar = Match->getHoldingVar()) {
     if (!EvaluateDecl(Info, HoldingVar))
       return ESR_Failed;
@@ -6947,6 +6975,9 @@ static EvalStmtResult EvaluateCaseConditionChain(
              !EvaluateIgnoredValue(Info, Match->getSubject())) {
     return ESR_Failed;
   }
+  // The subject survives through the controlled statement, including the else
+  // branch, where the scopes of the patterns in front of it have ended.
+  setScopeOfObjectsSince(Info, FirstOfSubject, ScopeKind::CaseSubject);
 
   MatchProjectionEvaluationCache ProjectionCache;
   auto EvaluateCandidate =
@@ -6955,6 +6986,11 @@ static EvalStmtResult EvaluateCaseConditionChain(
           const MatchGuard &Guard, const MatchTestInstantiation *Instantiation)
       -> std::optional<EvalStmtResult> {
     std::optional<BlockScopeRAII> CaseScope;
+    // (An exception destroys the objects in the reverse order.)
+    llvm::scope_exit EndSubjects([&, First = Info.NextCleanupSequence] {
+      if (Info.PendingException)
+        setScopeOfObjectsSince(Info, First, ScopeKind::Block);
+    });
     bool PatternMatched;
     if (!EvaluateMatchPattern(Pattern, PatternInstantiation, PatternMatched,
                               Info, &ProjectionCache, &CaseScope))
@@ -7038,6 +7074,13 @@ EvaluateMatchTestCondition(StmtResult &Result, EvalInfo &Info,
                            const Expr *Condition, const Stmt *DefaultHandler,
                            const Expr *DefaultIncrement, bool IsLoop,
                            bool EvaluateIncrement, bool &Matched) {
+  // If the condition holds, the subjects are destroyed with the declarations of
+  // the patterns, behind the controlled statement. If it does not, they belong
+  // to the statement.
+  const uint64_t FirstOfCondition = Info.NextCleanupSequence;
+  llvm::scope_exit EndSubjects([&] {
+    setScopeOfObjectsSince(Info, FirstOfCondition, ScopeKind::Block);
+  });
   FullExpressionRAII ConditionScope(Info);
   bool ConditionScopeDestroyed = false;
   EvalStmtResult ESR = EvaluateCaseConditionChain(
@@ -7047,6 +7090,7 @@ EvaluateMatchTestCondition(StmtResult &Result, EvalInfo &Info,
         if (!ConditionScope.destroy())
           return ESR_Failed;
         ConditionScopeDestroyed = true;
+        setScopeOfObjectsSince(Info, FirstOfCondition, ScopeKind::Block);
 
         const Stmt *Handler = Instantiation && Instantiation->Handler
                                   ? Instantiation->Handler
@@ -7677,11 +7721,18 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
     }
 
     // Initialize the __range variable.
-    EvalStmtResult ESR = EvaluateStmt(Result, Info, FS->getRangeStmt());
-    if (ESR != ESR_Succeeded) {
-      if (ESR != ESR_Failed && !Scope.destroy())
+    EvalStmtResult ESR = ESR_Succeeded;
+    {
+      FullExpressionRAII RangeScope(Info);
+      const uint64_t First = Info.NextCleanupSequence;
+      if (!EvaluateDecl(Info, FS->getRangeStmt()->getSingleDecl(),
+                        /*EvaluateConditionDecl=*/true) &&
+          !Info.noteFailure())
         return ESR_Failed;
-      return ESR;
+      extendObjectsOfRange(
+          Info, cast<VarDecl>(FS->getRangeStmt()->getSingleDecl()), First);
+      if (!RangeScope.destroy())
+        return ESR_Failed;
     }
 
     // In error-recovery cases it's possible to get here even if we failed to
@@ -7985,9 +8036,11 @@ static EvalStmtResult EvaluateStmtImpl(StmtResult &Result, EvalInfo &Info,
         if (!Var)
           continue;
         FullExpressionRAII RangeScope(Info);
+        const uint64_t First = Info.NextCleanupSequence;
         if (!EvaluateDecl(Info, Var, /*EvaluateConditionDecl=*/true) &&
             !Info.noteFailure())
           return ESR_Failed;
+        extendObjectsOfRange(Info, Var, First);
         if (!RangeScope.destroy())
           return ESR_Failed;
       }

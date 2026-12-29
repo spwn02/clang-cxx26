@@ -1338,6 +1338,9 @@ static void extendMatchSubjectTemporaries(
   InitializedEntity Entity = InitializedEntity::InitializeVariable(HoldingVar);
   for (MaterializeTemporaryExpr *Temporary : Temporaries)
     Temporary->setExtendingDecl(HoldingVar, Entity.allocateManglingNumber());
+  // (Nothing can tell how long the object of a constant lives.)
+  if (!HoldingVar->isConstexpr())
+    sema::extendMatchSubjects(HoldingVar);
 }
 
 ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,

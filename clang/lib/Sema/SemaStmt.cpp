@@ -2853,6 +2853,8 @@ StmtResult Sema::BuildCXXForRangeStmt(
     for (auto *MTE : LifetimeExtendTemps)
       MTE->setExtendingDecl(RangeVar, Entity.allocateManglingNumber());
   }
+  if (getLangOpts().PatternMatching && !RangeVarType->isDependentType())
+    sema::extendMatchSubjects(RangeVar);
 
   if (RangeVarType->isDependentType()) {
     // The range is implicitly used as a placeholder when it is dependent.
