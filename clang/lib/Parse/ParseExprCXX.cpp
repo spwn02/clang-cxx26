@@ -5110,6 +5110,16 @@ static Sema::ConditionResult FinishMatchGuard(Sema::MatchArmPackScope &ArmScope,
   return Guard;
 }
 
+/// End \p ArmScope, which \p Pattern was parsed in: the type of a variable
+/// that it declares can name a pack that is expanded outside of the match.
+static ActionResult<MatchPattern *>
+FinishMatchPattern(Sema::MatchArmPackScope &ArmScope,
+                   ActionResult<MatchPattern *> Pattern) {
+  if (Pattern.isUsable() && ArmScope.finish(Pattern.get()->getDependence()))
+    return ActionResult<MatchPattern *>(true);
+  return Pattern;
+}
+
 ExprResult Parser::ParseMatchTestExpression() {
   SourceLocation MatchLoc = ConsumeToken();
   ParseScope MatchTestScope(this, Scope::DeclScope);
@@ -5173,7 +5183,10 @@ ExprResult Parser::ParseMatchTestExpression() {
   if (Subject.isInvalid())
     return ExprError();
 
-  ActionResult<MatchPattern *> Pattern = ParsePattern();
+  ActionResult<MatchPattern *> Pattern = [&] {
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/true);
+    return FinishMatchPattern(ArmScope, ParsePattern());
+  }();
   if (Pattern.isUsable() &&
       Actions.CheckConstantExpressionPatterns(Pattern.get())) {
     SkipUntil(tok::r_paren, StopBeforeMatch);
@@ -5402,7 +5415,8 @@ bool Parser::ParseMatchCase(Expr *Subject, TypeLoc OrigResultType,
   ActionResult<MatchPattern *> Pattern = [&] {
     EnterExpressionEvaluationContext ConstantEvaluated(
         Actions, Sema::ExpressionEvaluationContext::ConstantEvaluated);
-    return ParsePattern();
+    Sema::MatchArmPackScope ArmScope(Actions, /*Active=*/!IsStatement);
+    return FinishMatchPattern(ArmScope, ParsePattern());
   }();
   if (Pattern.isInvalid()) {
     SkipUntil(tok::kw_if, tok::equalgreater, tok::r_brace,

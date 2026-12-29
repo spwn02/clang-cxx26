@@ -238,8 +238,12 @@ DeclarationPattern::DeclarationPattern(VarDecl *Declaration,
       PackSourceDeclaration(PackSourceDeclaration ? PackSourceDeclaration
                                                   : Declaration),
       DeclarationRange(WrittenRange) {
-  setDependence(toExprDependenceForImpliedType(
-      Declaration->getType()->getDependence()));
+  ExprDependence Dependence =
+      toExprDependenceForImpliedType(Declaration->getType()->getDependence());
+  // The type is written here: a pack in it is expanded by what holds the match.
+  if (Declaration->getType()->containsUnexpandedParameterPack())
+    Dependence |= ExprDependence::UnexpandedPack;
+  setDependence(Dependence);
 }
 
 AlternativePattern::AlternativePattern(SourceRange Braces,

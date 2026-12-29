@@ -9876,7 +9876,24 @@ TreeTransform<Derived>::TransformDeclStmt(DeclStmt *S) {
     if (Transformed != D)
       DeclChanged = true;
 
-    if (LSI) {
+    // (The type that a declaration in a do-expression or in the guard of a
+    // match names can have a pack that an expansion around that expression
+    // expands. The lambda can be the one that declares the pack.)
+    if (getSema().isInMatchArmPackScope() ||
+        getSema().getDoExprDeferringPackExpansion(
+            getSema().getEnclosingLambdaOrBlock())) {
+      QualType Type;
+      if (auto *TN = dyn_cast<TypedefNameDecl>(Transformed))
+        Type = TN->getUnderlyingType();
+      else if (auto *VD = dyn_cast<VarDecl>(Transformed))
+        Type = VD->getType();
+      if (!Type.isNull() && Type->containsUnexpandedParameterPack()) {
+        SmallVector<UnexpandedParameterPack, 2> Unexpanded;
+        getSema().collectUnexpandedParameterPacks(Type, Unexpanded);
+        getSema().DiagnoseUnexpandedParameterPacks(
+            Transformed->getLocation(), Sema::UPPC_DeclarationType, Unexpanded);
+      }
+    } else if (LSI) {
       if (auto *TD = dyn_cast<TypeDecl>(Transformed)) {
         if (auto *TN = dyn_cast<TypedefNameDecl>(TD)) {
           LSI->ContainsUnexpandedParameterPack |=
