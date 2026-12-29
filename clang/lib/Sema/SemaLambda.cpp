@@ -3126,6 +3126,59 @@ static FunctionDecl *getFunctionInstantiatedFrom(FunctionDecl *FD,
   return FD;
 }
 
+/// The call operator that \p Pattern is the pattern of, if \p FD, a function
+/// around a lambda, is the body of a do-expression in its declaration, which is
+/// being instantiated: the body is in the closure type then, and the operator
+/// that is instantiated is not made yet. (The one that is returned is the one
+/// of the closure type.)
+static CXXMethodDecl *
+getCallOperatorBeingDeclared(FunctionDecl *FD, const FunctionDecl *Pattern) {
+  if (!FD || !Pattern || !isLambdaCallOperator(Pattern) ||
+      !isDoExprBodyContext(FD))
+    return nullptr;
+  auto *Class = dyn_cast<CXXRecordDecl>(FD->getDeclContext());
+  CXXMethodDecl *Call =
+      Class && Class->isLambda() ? Class->getLambdaCallOperator() : nullptr;
+  return Call && Call->getLocation() == Pattern->getLocation() ? Call : nullptr;
+}
+
+/// Map the parameters of \p Pattern to what the scopes around \p Scope have for
+/// those of \p Call, the call operator that is being instantiated.
+/// \returns whether they have any.
+static bool addParametersOfOuterScopes(const FunctionDecl *Call,
+                                       const FunctionDecl *Pattern,
+                                       LocalInstantiationScope &Scope) {
+  bool Any = false;
+  for (const ParmVarDecl *Param : Pattern->parameters()) {
+    // (The one at the same place: a pack of an enclosing template has been
+    // expanded in the call operator.)
+    const auto *Declared =
+        llvm::find_if(Call->parameters(), [&](const ParmVarDecl *P) {
+          return P->getLocation() == Param->getLocation();
+        });
+    if (Declared == Call->param_end())
+      continue;
+    llvm::PointerUnion<Decl *, LocalInstantiationScope::DeclArgumentPack *>
+        *Found = nullptr;
+    for (LocalInstantiationScope *S = Scope.getOuterScope(); S && !Found;
+         S = S->getOuterScope())
+      Found = S->getInstantiationOfIfExists(*Declared);
+    if (!Found)
+      continue;
+    Any = true;
+    if (auto *D = dyn_cast<Decl *>(*Found)) {
+      if (!Param->isParameterPack())
+        Scope.InstantiatedLocal(Param, D);
+      continue;
+    }
+    Scope.MakeInstantiatedLocalArgPack(Param);
+    for (ValueDecl *D :
+         *cast<LocalInstantiationScope::DeclArgumentPack *>(*Found))
+      Scope.InstantiatedLocalPackArg(Param, cast<VarDecl>(D));
+  }
+  return Any;
+}
+
 /// A constraint of a lambda in the body of an expansion statement names what
 /// the body declares as it was parsed: map those declarations to the ones that
 /// were made for the element that the lambda was made for. They are in the
@@ -3290,11 +3343,19 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
 
   llvm::SmallVector<std::pair<FunctionDecl *, FunctionDecl *>, 4>
       InstantiationAndPatterns;
+  // The body of a do-expression, for a call operator that is being declared.
+  llvm::SmallDenseMap<FunctionDecl *, FunctionDecl *, 2> BodyOfDeclaration;
   while (FDPattern && FD) {
     InstantiationAndPatterns.emplace_back(FDPattern, FD);
 
     FDPattern = getFunctionAround(FDPattern);
-    FD = getFunctionInstantiatedFrom(getFunctionAround(FD), FDPattern);
+    FunctionDecl *Around = getFunctionAround(FD);
+    if (CXXMethodDecl *Call = getCallOperatorBeingDeclared(Around, FDPattern)) {
+      BodyOfDeclaration[Call] = Around;
+      FD = Call;
+      continue;
+    }
+    FD = getFunctionInstantiatedFrom(Around, FDPattern);
   }
 
   // Add instantiated parameters and local vars to scopes, starting from the
@@ -3311,8 +3372,17 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
     if (const CXXRecordDecl *Class = getOutermostClassInFunction(FD))
       if (const CXXRecordDecl *Pattern = getOutermostClassInFunction(FDPattern))
         addLocalsOfExpansionStmtsToScope(SemaRef, Class, Pattern, Scope);
-    SemaRef.addInstantiatedParametersToScope(FD, FDPattern, Scope, MLTAL);
-    SemaRef.addInstantiatedLocalVarsToScope(FD, FDPattern, Scope);
+    if (FunctionDecl *Body = BodyOfDeclaration.lookup(FD)) {
+      addParametersOfOuterScopes(FD, FDPattern, Scope);
+      SemaRef.addInstantiatedLocalVarsToScope(Body, FDPattern, Scope);
+    } else {
+      // (A lambda in the declaration of a generic lambda is in the call
+      // operator that is a template while the declaration is instantiated.)
+      if (!FD->getDescribedFunctionTemplate() ||
+          !addParametersOfOuterScopes(FD, FDPattern, Scope))
+        SemaRef.addInstantiatedParametersToScope(FD, FDPattern, Scope, MLTAL);
+      SemaRef.addInstantiatedLocalVarsToScope(FD, FDPattern, Scope);
+    }
 
     if (isLambdaCallOperator(FD))
       SemaRef.addInstantiatedCapturesToScope(FD, FDPattern, Scope, MLTAL);

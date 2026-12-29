@@ -723,6 +723,47 @@ Response HandleRecordDecl(Sema &SemaRef, const CXXRecordDecl *Rec,
   return Response::UseNextDecl(Rec);
 }
 
+/// The closure type of a lambda-expression in the declaration of a generic
+/// lambda (its trailing return type) is in the call operator that is a template
+/// or, in the body of a do-expression, in the closure type of the generic
+/// lambda while the declaration is substituted: the call operator that is made
+/// with the arguments is not there yet, and the substitution has them.
+void HandleDeclarationOfGenericLambda(Sema &SemaRef, const Decl *CurDecl,
+                                      const Decl *Inner,
+                                      MultiLevelTemplateArgumentList &Result) {
+  if (!Inner)
+    return;
+  const FunctionTemplateDecl *Template = nullptr;
+  if (const auto *Rec = dyn_cast<CXXRecordDecl>(CurDecl)) {
+    if (Rec->isGenericLambda() &&
+        (isa<CXXRecordDecl>(Inner) ||
+         (isa<FunctionDecl>(Inner) &&
+          isDoExprBodyContext(cast<FunctionDecl>(Inner)))) &&
+        Inner->getDeclContext()->getRedeclContext() == Rec)
+      Template = Rec->getLambdaCallOperator()->getDescribedFunctionTemplate();
+  } else if (const auto *Method = dyn_cast<CXXMethodDecl>(CurDecl);
+             Method && isLambdaCallOperator(Method)) {
+    Template = Method->getDescribedFunctionTemplate();
+  }
+  if (!Template)
+    return;
+  for (auto &Inst : llvm::reverse(SemaRef.CodeSynthesisContexts)) {
+    if (Inst.Kind !=
+            Sema::CodeSynthesisContext::DeducedTemplateArgumentSubstitution &&
+        Inst.Kind !=
+            Sema::CodeSynthesisContext::ExplicitTemplateArgumentSubstitution)
+      continue;
+    const auto *Substituted =
+        dyn_cast_or_null<FunctionTemplateDecl>(Inst.Entity);
+    if (!Substituted || !declaresSameEntity(Substituted, Template))
+      continue;
+    Result.addOuterTemplateArguments(
+        const_cast<FunctionTemplateDecl *>(Substituted),
+        Inst.template_arguments(), /*Final=*/false);
+    return;
+  }
+}
+
 Response HandleImplicitConceptSpecializationDecl(
     const ImplicitConceptSpecializationDecl *CSD,
     MultiLevelTemplateArgumentList &Result) {
@@ -786,6 +827,8 @@ MultiLevelTemplateArgumentList Sema::getTemplateInstantiationArgs(
 
   using namespace TemplateInstArgsHelpers;
   const Decl *CurDecl = ND;
+  // What is in \c CurDecl, and is on the way out from the declaration.
+  const Decl *Inner = nullptr;
 
   if (Innermost) {
     Result.addOuterTemplateArguments(const_cast<NamedDecl *>(ND), *Innermost,
@@ -807,6 +850,9 @@ MultiLevelTemplateArgumentList Sema::getTemplateInstantiationArgs(
 
   while (!CurDecl->isFileContextDecl()) {
     Response R;
+    if (ForConstraintInstantiation)
+      HandleDeclarationOfGenericLambda(*this, CurDecl, Inner, Result);
+    Inner = CurDecl;
     if (const auto *VarTemplSpec =
             dyn_cast<VarTemplateSpecializationDecl>(CurDecl)) {
       R = HandleVarTemplateSpec(VarTemplSpec, Result, SkipForSpecialization);
