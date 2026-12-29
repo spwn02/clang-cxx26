@@ -1185,6 +1185,18 @@ public:
     NumPotentialThisCaptures = NumThisCaptures;
     PotentialThisCaptureLocation = ThisCaptureLocation;
   }
+  /// Drop the potential captures that were recorded since there were
+  /// \p NumVariableCaptures and \p NumThisCaptures of them.
+  void dropPotentialCaptures(unsigned NumVariableCaptures,
+                             unsigned NumThisCaptures,
+                             SourceLocation ThisCaptureLocation) {
+    if (getNumPotentialVariableCaptures() > NumVariableCaptures)
+      PotentiallyCapturingExprs.resize(NumVariableCaptures);
+    if (getNumPotentialThisCaptures() > NumThisCaptures) {
+      NumPotentialThisCaptures = NumThisCaptures;
+      PotentialThisCaptureLocation = ThisCaptureLocation;
+    }
+  }
   unsigned getNumPotentialVariableCaptures() const {
     return PotentiallyCapturingExprs.size();
   }

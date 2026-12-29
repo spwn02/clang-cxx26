@@ -8199,11 +8199,16 @@ ExprResult Sema::ActOnFinishFullExpr(Expr *FE, SourceLocation CC,
     const SourceLocation SavedThisCaptureLocation =
         IsSameCaptureContext ? Rec.PotentialThisCaptureLocation
                              : SourceLocation();
+    // (The code of a do-expression or a match can be in an unevaluated operand:
+    // nothing that it names is captured.)
+    if (isUnevaluatedContext())
+      CurrentLSI->dropPotentialCaptures(FirstVariableCapture, FirstThisCapture,
+                                        SavedThisCaptureLocation);
     // An expression that an error dropped leaves its captures pending. Those of
     // the body of an expansion statement are found by an expression that
     // follows the statement, whose context need not be dependent.
-    if (!CurContext->isDependentContext() &&
-        getDiagnostics().hasUncompilableErrorOccurred())
+    else if (!CurContext->isDependentContext() &&
+             getDiagnostics().hasUncompilableErrorOccurred())
       CurrentLSI->clearPotentialCaptures(FirstVariableCapture, FirstThisCapture,
                                          SavedThisCaptureLocation);
     else if (CurrentLSI->hasPotentialCaptures(FirstVariableCapture,

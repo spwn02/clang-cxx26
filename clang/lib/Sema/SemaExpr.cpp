@@ -21705,6 +21705,14 @@ void Sema::PopExpressionEvaluationContext() {
     Diag(BO->getBeginLoc(), diag::warn_deprecated_simple_assign_volatile)
         << BO->getType();
 
+  // Nothing that is named in an unevaluated operand is captured by a lambda
+  // around the operand. (The initializer of an init-capture in it is parsed as
+  // code that is evaluated.)
+  if (TailRec.isUnevaluated() && TailRec.PotentialCaptureContext)
+    TailRec.PotentialCaptureContext->dropPotentialCaptures(
+        TailRec.NumPotentialVariableCaptures, TailRec.NumPotentialThisCaptures,
+        TailRec.PotentialThisCaptureLocation);
+
   // When are coming out of an unevaluated context, clear out any
   // temporaries that we may have created as part of the evaluation of
   // the expression in that context: they aren't relevant because they
