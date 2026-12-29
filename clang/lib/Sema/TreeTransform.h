@@ -21039,12 +21039,11 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
   }
   if (LHS.isInvalid())
     return ExprError();
-  bool SubjectIsXValue = HoldingVar
-                             ? HoldingVar->getType()->isRValueReferenceType() ||
-                                   (!HoldingVar->getType()->isReferenceType() &&
-                                    E->getSubject()->isXValue())
-                             : E->getSubject()->isXValue();
-  if (SubjectIsXValue && LHS.get()->isLValue())
+  // The subject that was held has the value category of what is written, which
+  // the one of a dependent expression does not tell. Otherwise the conversion
+  // of the name of an object to an xvalue, an implicit one, is made again.
+  if (!E->getHoldingVar() && isa<ImplicitCastExpr>(E->getSubject()) &&
+      E->getSubject()->isXValue() && LHS.get()->isLValue())
     LHS = ImplicitCastExpr::Create(getSema().Context, LHS.get()->getType(),
                                    CK_NoOp, LHS.get(), nullptr, VK_XValue,
                                    FPOptionsOverride());
@@ -21367,12 +21366,11 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   }
   if (LHS.isInvalid())
     return ExprError();
-  bool SubjectIsXValue = HoldingVar
-                             ? HoldingVar->getType()->isRValueReferenceType() ||
-                                   (!HoldingVar->getType()->isReferenceType() &&
-                                    E->getSubject()->isXValue())
-                             : E->getSubject()->isXValue();
-  if (SubjectIsXValue && LHS.get()->isLValue())
+  // The subject that was held has the value category of what is written, which
+  // the one of a dependent expression does not tell. Otherwise the conversion
+  // of the name of an object to an xvalue, an implicit one, is made again.
+  if (!E->getHoldingVar() && isa<ImplicitCastExpr>(E->getSubject()) &&
+      E->getSubject()->isXValue() && LHS.get()->isLValue())
     LHS = ImplicitCastExpr::Create(getSema().Context, LHS.get()->getType(),
                                    CK_NoOp, LHS.get(), nullptr, VK_XValue,
                                    FPOptionsOverride());
