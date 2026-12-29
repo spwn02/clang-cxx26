@@ -625,8 +625,11 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
     switch (M->getStorageDuration()) {
     case SD_Automatic:
       if (EmitLifetimeStart(Alloca.getPointer())) {
-        pushCleanupAfterFullExpr<CallLifetimeEnd>(NormalEHLifetimeMarker,
-                                                  Alloca);
+        if (IsInInitWithoutFullExpr)
+          pushFullExprCleanup<CallLifetimeEnd>(NormalEHLifetimeMarker, Alloca);
+        else
+          pushCleanupAfterFullExpr<CallLifetimeEnd>(NormalEHLifetimeMarker,
+                                                    Alloca);
       }
       break;
 

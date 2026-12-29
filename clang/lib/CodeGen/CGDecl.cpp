@@ -41,6 +41,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Type.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <optional>
 
 using namespace clang;
@@ -2044,6 +2045,12 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     EnsureInsertPoint();
   }
 
+  // (The hidden object of a match, or the range of a loop.)
+  llvm::SaveAndRestore<bool> InitScope(
+      IsInInitWithoutFullExpr, getLangOpts().PatternMatching &&
+                                   D.isImplicit() &&
+                                   !isa_and_nonnull<ExprWithCleanups>(Init));
+
   // Initialize the structure of a __block variable.
   if (emission.IsEscapingByRef)
     emitByrefStructureInit(emission);
@@ -2461,6 +2468,11 @@ void CodeGenFunction::pushLifetimeExtendedDestroy(CleanupKind cleanupKind,
                                                   Address addr, QualType type,
                                                   Destroyer *destroyer,
                                                   bool useEHCleanupForArray) {
+  // There is no full-expression to outlive.
+  if (IsInInitWithoutFullExpr)
+    return pushDestroy(cleanupKind, addr, type, destroyer,
+                       useEHCleanupForArray);
+
   // If we're not in a conditional branch, we don't need to bother generating a
   // conditional cleanup.
   if (!isInConditionalBranch()) {

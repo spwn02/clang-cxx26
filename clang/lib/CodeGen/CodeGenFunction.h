@@ -1110,6 +1110,7 @@ public:
     size_t LifetimeExtendedCleanupStackSize;
     CleanupDeactivationScope DeactivateCleanups;
     bool OldDidCallStackSave;
+    bool OldIsInInitWithoutFullExpr;
 
   protected:
     bool PerformCleanup;
@@ -1130,6 +1131,8 @@ public:
           CGF.LifetimeExtendedCleanupStack.size();
       OldDidCallStackSave = CGF.DidCallStackSave;
       CGF.DidCallStackSave = false;
+      OldIsInInitWithoutFullExpr = CGF.IsInInitWithoutFullExpr;
+      CGF.IsInInitWithoutFullExpr = false;
       OldCleanupScopeDepth = CGF.CurrentCleanupScopeDepth;
       CGF.CurrentCleanupScopeDepth = CleanupStackDepth;
     }
@@ -1155,6 +1158,7 @@ public:
     ForceCleanup(std::initializer_list<llvm::Value **> ValuesToReload = {}) {
       assert(PerformCleanup && "Already forced cleanup");
       CGF.DidCallStackSave = OldDidCallStackSave;
+      CGF.IsInInitWithoutFullExpr = OldIsInInitWithoutFullExpr;
       DeactivateCleanups.ForceDeactivate();
       CGF.PopCleanupBlocks(CleanupStackDepth, LifetimeExtendedCleanupStackSize,
                            ValuesToReload);
@@ -1162,6 +1166,13 @@ public:
       CGF.CurrentCleanupScopeDepth = OldCleanupScopeDepth;
     }
   };
+
+  /// The initializer of a variable is being emitted that is not a
+  /// full-expression (see sema::extendMatchSubjects), and no scope for cleanups
+  /// has been entered in it: a temporary whose lifetime the variable extends is
+  /// destroyed at the end of the current scope, in the order of construction
+  /// with the subjects of matches in the initializer.
+  bool IsInInitWithoutFullExpr = false;
 
   // Cleanup stack depth of the RunCleanupsScope that was pushed most recently.
   EHScopeStack::stable_iterator CurrentCleanupScopeDepth =
