@@ -1246,10 +1246,44 @@ static ExprResult buildOpenAlternativeTraitsCall(
   return S.BuildCallExpr(nullptr, Callee.get(), Loc, Subject, Loc);
 }
 
+/// The operand that \p E discards, if it is an object that has a destructor:
+/// the object lives until the end of the full-expression, as the other
+/// temporaries do, but no node of the tree is it before it is materialized (see
+/// Sema::IgnoredValueConversions).
+static Expr *getDiscardedTemporary(Expr *E) {
+  Expr *Operand = nullptr;
+  if (auto *Comma = dyn_cast<BinaryOperator>(E);
+      Comma && Comma->getOpcode() == BO_Comma)
+    Operand = Comma->getLHS();
+  else if (auto *Cast = dyn_cast<ExplicitCastExpr>(E);
+           Cast && Cast->getCastKind() == CK_ToVoid)
+    Operand = Cast->getSubExpr();
+  return Operand && Operand->isPRValue() && !Operand->isTypeDependent() &&
+                 Operand->getType().isDestructedType()
+             ? Operand
+             : nullptr;
+}
+
 namespace {
+/// Visits the full-expression that the subject of a match is a part of: not the
+/// statements in it, which have full-expressions of their own, and not another
+/// match, whose subject lives as long as it says itself.
+template <typename Derived>
+class MatchSubjectVisitor : public EvaluatedExprVisitor<Derived> {
+public:
+  explicit MatchSubjectVisitor(ASTContext &Context)
+      : EvaluatedExprVisitor<Derived>(Context) {}
+
+  void VisitExprWithCleanups(ExprWithCleanups *) {}
+  void VisitDoExpr(DoExpr *) {}
+  void VisitStmtExpr(StmtExpr *) {}
+  void VisitMatchSelectExpr(MatchSelectExpr *) {}
+  void VisitMatchTestExpr(MatchTestExpr *) {}
+};
+
 class MatchSubjectDefaultArgFinder
-    : public EvaluatedExprVisitor<MatchSubjectDefaultArgFinder> {
-  using Inherited = EvaluatedExprVisitor<MatchSubjectDefaultArgFinder>;
+    : public MatchSubjectVisitor<MatchSubjectDefaultArgFinder> {
+  using Inherited = MatchSubjectVisitor<MatchSubjectDefaultArgFinder>;
 
 public:
   bool ContainsDefaultArg = false;
@@ -1262,10 +1296,17 @@ public:
     ContainsDefaultArg = true;
     NeedsRebuild |= !E->hasRewrittenInit();
   }
+
+  void VisitExpr(Expr *E) {
+    NeedsRebuild |= getDiscardedTemporary(E) != nullptr;
+    Inherited::VisitExpr(E);
+  }
 };
 
 class MatchSubjectLifetimeRebuilder
     : public TreeTransform<MatchSubjectLifetimeRebuilder> {
+  using Inherited = TreeTransform<MatchSubjectLifetimeRebuilder>;
+
 public:
   explicit MatchSubjectLifetimeRebuilder(Sema &S) : TreeTransform(S) {}
 
@@ -1276,6 +1317,73 @@ public:
   ExprResult TransformLambdaExpr(LambdaExpr *E) { return E; }
   ExprResult TransformBlockExpr(BlockExpr *E) { return E; }
   ExprResult TransformOpaqueValueExpr(OpaqueValueExpr *E) { return E; }
+  // (See MatchSubjectVisitor.)
+  ExprResult TransformExprWithCleanups(ExprWithCleanups *E) { return E; }
+  ExprResult TransformDoExpr(DoExpr *E) { return E; }
+  ExprResult TransformStmtExpr(StmtExpr *E) { return E; }
+  ExprResult TransformMatchSelectExpr(MatchSelectExpr *E) { return E; }
+  using Inherited::TransformMatchTestExpr;
+  ExprResult TransformMatchTestExpr(MatchTestExpr *E) { return E; }
+
+  // (The operators are not built again: what is wrong with them was told.)
+  ExprResult TransformBinaryOperator(BinaryOperator *E) {
+    if (!getDiscardedTemporary(E))
+      return Inherited::TransformBinaryOperator(E);
+    ExprResult LHS = transformDiscarded(E->getLHS());
+    ExprResult RHS = TransformExpr(E->getRHS());
+    if (LHS.isInvalid() || RHS.isInvalid())
+      return ExprError();
+    return BinaryOperator::Create(SemaRef.Context, LHS.get(), RHS.get(),
+                                  BO_Comma, E->getType(), E->getValueKind(),
+                                  E->getObjectKind(), E->getOperatorLoc(),
+                                  E->getFPFeatures());
+  }
+
+  ExprResult TransformCStyleCastExpr(CStyleCastExpr *E) {
+    if (!getDiscardedTemporary(E))
+      return Inherited::TransformCStyleCastExpr(E);
+    ExprResult Operand = transformDiscarded(E->getSubExpr());
+    if (Operand.isInvalid())
+      return ExprError();
+    return CStyleCastExpr::Create(
+        SemaRef.Context, E->getType(), E->getValueKind(), CK_ToVoid,
+        Operand.get(), /*BasePath=*/nullptr, E->getFPFeatures(),
+        E->getTypeInfoAsWritten(), E->getLParenLoc(), E->getRParenLoc());
+  }
+
+  ExprResult TransformCXXFunctionalCastExpr(CXXFunctionalCastExpr *E) {
+    if (!getDiscardedTemporary(E))
+      return Inherited::TransformCXXFunctionalCastExpr(E);
+    ExprResult Operand = transformDiscarded(E->getSubExpr());
+    if (Operand.isInvalid())
+      return ExprError();
+    return CXXFunctionalCastExpr::Create(
+        SemaRef.Context, E->getType(), E->getValueKind(),
+        E->getTypeInfoAsWritten(), CK_ToVoid, Operand.get(), /*Path=*/nullptr,
+        E->getFPFeatures(), E->getLParenLoc(), E->getRParenLoc());
+  }
+
+  ExprResult TransformCXXStaticCastExpr(CXXStaticCastExpr *E) {
+    if (!getDiscardedTemporary(E))
+      return Inherited::TransformCXXStaticCastExpr(E);
+    ExprResult Operand = transformDiscarded(E->getSubExpr());
+    if (Operand.isInvalid())
+      return ExprError();
+    return CXXStaticCastExpr::Create(
+        SemaRef.Context, E->getType(), E->getValueKind(), CK_ToVoid,
+        Operand.get(), /*Path=*/nullptr, E->getTypeInfoAsWritten(),
+        E->getFPFeatures(), E->getOperatorLoc(), E->getRParenLoc(),
+        E->getAngleBrackets());
+  }
+
+  ExprResult transformDiscarded(Expr *Operand) {
+    MatchSubjectDefaultArgFinder Finder(SemaRef.Context);
+    Finder.Visit(Operand);
+    ExprResult Res = Finder.NeedsRebuild ? TransformExpr(Operand) : Operand;
+    return Res.isInvalid()
+               ? Res
+               : SemaRef.TemporaryMaterializationConversion(Res.get());
+  }
 
   bool ReplacingOriginal() { return true; }
   bool AllowSkippingCXXConstructExpr() { return false; }
@@ -1309,8 +1417,8 @@ static ExprResult rebuildMatchSubjectForLifetimeExtension(
 static void extendMatchSubjectTemporaries(
     Sema &S, VarDecl *HoldingVar,
     SmallVectorImpl<MaterializeTemporaryExpr *> &Temporaries) {
-  class TemporaryCollector : public EvaluatedExprVisitor<TemporaryCollector> {
-    using Inherited = EvaluatedExprVisitor<TemporaryCollector>;
+  class TemporaryCollector : public MatchSubjectVisitor<TemporaryCollector> {
+    using Inherited = MatchSubjectVisitor<TemporaryCollector>;
     SmallVectorImpl<MaterializeTemporaryExpr *> &Temporaries;
 
   public:
@@ -1330,7 +1438,11 @@ static void extendMatchSubjectTemporaries(
     }
   };
 
-  TemporaryCollector(S.Context, Temporaries).Visit(HoldingVar->getInit());
+  // (The initializer is a full-expression, that of the variable.)
+  Expr *Init = HoldingVar->getInit();
+  if (auto *Full = dyn_cast<ExprWithCleanups>(Init))
+    Init = Full->getSubExpr();
+  TemporaryCollector(S.Context, Temporaries).Visit(Init);
   llvm::SmallPtrSet<MaterializeTemporaryExpr *, 8> Seen;
   llvm::erase_if(Temporaries, [&](MaterializeTemporaryExpr *Temporary) {
     return Temporary->getExtendingDecl() || !Seen.insert(Temporary).second;
