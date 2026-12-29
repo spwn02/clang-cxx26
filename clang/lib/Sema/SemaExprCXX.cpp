@@ -7232,6 +7232,20 @@ ExprResult Sema::ActOnStartCXXMemberReference(Scope *S, Expr *Base,
       if (const PointerType *Ptr = BaseType->getAs<PointerType>())
         BaseType = Ptr->getPointeeType();
 
+    // A local class of a template is dependent, but it is declared and defined
+    // in the template: if it is not complete here, it is not in an
+    // instantiation either.
+    if (BaseType->isIncompleteType()) {
+      auto *Class =
+          dyn_cast_or_null<CXXRecordDecl>(computeDeclContext(BaseType));
+      if (Class && !Class->isBeingDefined()) {
+        Diag(OpLoc, diag::err_incomplete_member_access) << BaseType;
+        Diag(Class->getLocation(), diag::note_forward_declaration) << BaseType;
+        return CreateRecoveryExpr(Base->getBeginLoc(), Base->getEndLoc(),
+                                  {Base});
+      }
+    }
+
     ObjectType = ParsedType::make(BaseType);
     MayBePseudoDestructor = true;
     return Base;
