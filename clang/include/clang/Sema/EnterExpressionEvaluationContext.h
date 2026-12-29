@@ -93,7 +93,12 @@ public:
     if (!Entered)
       return;
     Actions.leaveImmediateInvocationsToParentContext();
+    // What the match creates is destroyed with the enclosing full-expression,
+    // in a constant expression as well: the end of a constant-evaluated context
+    // drops it.
+    const CleanupInfo OfMatch = Actions.Cleanup;
     Actions.PopExpressionEvaluationContext();
+    Actions.Cleanup.mergeFrom(OfMatch);
   }
   EnterMatchEvaluationContext(const EnterMatchEvaluationContext &) = delete;
   EnterMatchEvaluationContext &
