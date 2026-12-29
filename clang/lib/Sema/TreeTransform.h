@@ -1185,13 +1185,6 @@ public:
     return getDerived().TransformStmt(Handler, SDK);
   }
 
-  /// Whether the arguments of the call \p E are transformed before its callee.
-  /// A callee that is a specialization of a function template whose template
-  /// arguments are types that the arguments introduce (the closure type of a
-  /// lambda-expression passed to it) is transformed with the types that the
-  /// transformation of the arguments made.
-  bool transformsArgumentsBeforeCallee(const CallExpr *E) { return false; }
-
 #define GEN_CLANG_CLAUSE_CLASS
 #define CLAUSE_CLASS(Enum, Str, Class)                                         \
   LLVM_ATTRIBUTE_NOINLINE                                                      \
@@ -15999,23 +15992,17 @@ TreeTransform<Derived>::TransformOMPIteratorExpr(OMPIteratorExpr *E) {
 template<typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformCallExpr(CallExpr *E) {
-  ExprResult Callee;
+  // Transform the callee.
+  ExprResult Callee = getDerived().TransformExpr(E->getCallee());
+  if (Callee.isInvalid())
+    return ExprError();
+
+  // Transform arguments.
   bool ArgChanged = false;
   SmallVector<Expr*, 8> Args;
-  auto TransformCallee = [&] {
-    Callee = getDerived().TransformExpr(E->getCallee());
-    return Callee.isInvalid();
-  };
-  auto TransformArguments = [&] {
-    return getDerived().TransformExprs(E->getArgs(), E->getNumArgs(), true,
-                                       Args, &ArgChanged);
-  };
-  if (getDerived().transformsArgumentsBeforeCallee(E)) {
-    if (TransformArguments() || TransformCallee())
-      return ExprError();
-  } else if (TransformCallee() || TransformArguments()) {
+  if (getDerived().TransformExprs(E->getArgs(), E->getNumArgs(), true, Args,
+                                  &ArgChanged))
     return ExprError();
-  }
 
   if (!getDerived().AlwaysRebuild() &&
       Callee.get() == E->getCallee() &&

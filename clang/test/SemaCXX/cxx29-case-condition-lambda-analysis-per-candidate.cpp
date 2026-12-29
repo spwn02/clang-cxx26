@@ -2,13 +2,11 @@
 // RUN:   -Wunreachable-code-aggressive -verify %s
 
 // P2688R6 [stmt.pre]: the handler of an expanded case condition is
-// transformed once for every candidate, and a lambda in it with it. The lambda
-// that is parsed in the handler is only the pattern of those transformations: it
-// is not analyzed as it is parsed, and the lambdas that the transformations
-// build are the analysis of it, one for each candidate. What an analysis finds
-// is told once, at the place that the code is written at, however many
-// candidates (and copies of the handlers that hold it) there are: the copies
-// are one code (see cxx29-case-condition-copy-diagnostics-once.cpp).
+// transformed once for every candidate. A lambda in it that depends on no name
+// without a type is one lambda for all of them: it is analyzed as it is parsed.
+// What an analysis finds is told once, at the place that the code is written
+// at, however many candidates (and copies of the handlers that hold it) there
+// are (see cxx29-case-condition-copy-diagnostics-once.cpp).
 
 struct P { int a, b; };
 
@@ -117,12 +115,12 @@ int nested_handlers(P p, P q) {
   return 0;
 }
 
-// A lambda that holds an expanded statement, in a handler: the lambda of every
-// candidate of the outer statement holds the statement expanded for every
-// candidate of the inner one, and the lambda in that.
+// A lambda that holds an expanded statement, in a handler: the one lambda holds
+// the statement expanded for every candidate of the inner condition, and the
+// lambda in that.
 int lambda_with_nested_handler(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
-    auto l = [&] { // expected-note {{while substituting into a lambda expression here}}
+    auto l = [&] {
       if (case [0, int w] or [int w, 0] = q) {
         auto m = [&] {
           int x; // expected-note {{initialize the variable 'x' to silence this warning}}

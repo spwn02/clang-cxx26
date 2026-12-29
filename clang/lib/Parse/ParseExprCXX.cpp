@@ -1753,6 +1753,11 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   // analyzed (see FunctionScopeInfo::InCaseExpansionHandler).
   if (sema::FunctionScopeInfo *FSI = Actions.getCurFunction())
     FSI->InCaseExpansionHandler = isParsingCaseStatementHandler();
+  // (Nor is the body of any other lambda in the header of a statement.)
+  llvm::SaveAndRestore SavedHeaderDepth(CaseHeaderDepth);
+  if (auto *Method = dyn_cast<CXXMethodDecl>(Actions.CurContext);
+      Method && !Method->getParent()->isDependentContext())
+    CaseHeaderDepth = 0;
   // Mirrors the same fix in ParseDecl.cpp (see its comment there): without
   // the code-completion half of this guard, a completion request right at
   // this position (e.g. `[] () pre(x) <cursor>`) never reaches

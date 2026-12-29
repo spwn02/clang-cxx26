@@ -13587,6 +13587,19 @@ Decl *Sema::ActOnUsingDeclaration(Scope *S, AccessSpecifier AS,
   return UD;
 }
 
+/// Whether \p EnumTy, which a using-enum-declaration in the scope \p S names,
+/// is a type of a template that is not known yet. The local enumeration of a
+/// function that is not a template is known, also where it is declared again
+/// for the types that the alternatives of a pattern give the names (see
+/// TagDecl::dependsOnPattern): the declaration is made again with it.
+static bool isDependentUsingEnum(Scope *S, QualType EnumTy) {
+  if (!EnumTy->isDependentType())
+    return false;
+  const auto *Enum = dyn_cast_if_present<EnumDecl>(EnumTy->getAsTagDecl());
+  return !Enum || !Enum->dependsOnPattern() ||
+         !Sema::isInScopeOfUnexpandedPattern(S);
+}
+
 Decl *Sema::ActOnUsingEnumDeclaration(Scope *S, AccessSpecifier AS,
                                       SourceLocation UsingLoc,
                                       SourceLocation EnumLoc, SourceRange TyLoc,
@@ -13605,7 +13618,7 @@ Decl *Sema::ActOnUsingEnumDeclaration(Scope *S, AccessSpecifier AS,
     return nullptr;
   }
 
-  if (EnumTy->isDependentType()) {
+  if (isDependentUsingEnum(S, EnumTy)) {
     Diag(IdentLoc, diag::err_using_enum_is_dependent);
     return nullptr;
   }
@@ -13621,7 +13634,7 @@ Decl *Sema::ActOnUsingEnumDeclaration(Scope *S, AccessSpecifier AS,
                                       QualType EnumTy,
                                       TypeSourceInfo *TSI) {
   // [enum.udecl]: the declarator shall designate a non-dependent type.
-  if (EnumTy->isDependentType()) {
+  if (isDependentUsingEnum(S, EnumTy)) {
     Diag(IdentLoc, diag::err_using_enum_is_dependent);
     return nullptr;
   }

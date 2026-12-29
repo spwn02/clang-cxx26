@@ -1227,9 +1227,6 @@ StmtResult Sema::BuildDoReturnStmt(SourceLocation DoReturnLoc, Expr *Operand) {
   // conversions on scalar operands; for class operands, the operand stays an
   // lvalue and the deduced type is its non-reference type.
   QualType ResultType;
-  // (The type that the parsed code of a handler deduced from a lambda is that
-  // of the copy being made.)
-  Entry.DeducedType = getTypeInCopyOfCaseCode(Entry.DeducedType);
   if (Entry.TypeIsExplicit && Entry.ExplicitType->getContainedAutoType()) {
     sema::TemplateDeductionInfo Info(Operand->getExprLoc());
     TemplateDeductionResult Res =

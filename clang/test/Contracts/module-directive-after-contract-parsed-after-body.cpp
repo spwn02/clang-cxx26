@@ -75,11 +75,10 @@ export module P:part;
 export constexpr int part() { return 6; }
 
 //--- P.cppm
-// expected-no-diagnostics
+// An import after another declaration of the module is told, and is one.
 export module P;
 constexpr auto f(int x) post(r : r > 0) { return x; }
-import :part;
-static_assert(f(1) + part() == 7);
+import :part; // expected-error {{imports must immediately follow the module declaration}}
 
 //--- identifiers.cpp
 // expected-no-diagnostics

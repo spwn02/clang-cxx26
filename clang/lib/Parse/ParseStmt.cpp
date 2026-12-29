@@ -1602,10 +1602,10 @@ struct MisleadingIndentationChecker {
 static bool isInCaseExpansionHandler(ArrayRef<DeclContext *> Roots,
                                      DeclContext *CurContext) {
   for (DeclContext *Root : Roots) {
-    // A lambda in the handler is transformed with the handler, the way its body
-    // is when the handler is instantiated, and so is the body of a block and
-    // the region of a captured statement (an OpenMP construct): they hold
-    // statements of the handler. Any other context is not (a local class).
+    // The body of a block and the region of a captured statement (an OpenMP
+    // construct) are transformed with the handler, and so is a lambda whose
+    // closure type the copies of the handler declare: they hold statements of
+    // the handler. Any other context is not (another lambda, a local class).
     for (DeclContext *DC = CurContext; DC;) {
       if (DC == Root)
         return true;
@@ -1614,7 +1614,8 @@ static bool isInCaseExpansionHandler(ArrayRef<DeclContext *> Roots,
         continue;
       }
       auto *Method = dyn_cast<CXXMethodDecl>(DC);
-      if (!Method || !Method->getParent()->isLambda())
+      if (!Method || !Method->getParent()->isLambda() ||
+          !Method->getParent()->isDependentContext())
         break;
       DC = Method->getParent()->getDeclContext();
     }
@@ -1736,6 +1737,16 @@ public:
       : Visit(Visit) {}
   bool dataTraverseStmtPre(Stmt *S) {
     Visit(S);
+    return true;
+  }
+  // The body of a lambda whose closure type is the one that was parsed is code
+  // of its own: no expansion transforms it.
+  bool TraverseLambdaExpr(LambdaExpr *E) {
+    if (E->getLambdaClass()->isDependentContext())
+      return RecursiveASTVisitor::TraverseLambdaExpr(E);
+    for (unsigned I = 0, N = E->capture_size(); I != N; ++I)
+      TraverseLambdaCapture(E, E->capture_begin() + I,
+                            E->capture_init_begin()[I]);
     return true;
   }
 };

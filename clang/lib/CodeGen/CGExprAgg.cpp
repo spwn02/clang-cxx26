@@ -1521,7 +1521,13 @@ AggExprEmitter::VisitLambdaExpr(LambdaExpr *E) {
     // Emit initialization
     LValue LV = CGF.EmitLValueForFieldInitialization(SlotLV, *CurField);
     if (CurField->hasCapturedVLAType()) {
-      CGF.EmitLambdaVLACapture(CurField->getCapturedVLAType(), LV);
+      // The lambda in a copy of the handler of a case condition has the closure
+      // type that was parsed, and the array is the one that the copy declares.
+      const VariableArrayType *Array = CurField->getCapturedVLAType();
+      if (const auto *Size = cast_or_null<UnaryExprOrTypeTraitExpr>(*i))
+        Array =
+            CGF.getContext().getAsVariableArrayType(Size->getArgumentType());
+      CGF.EmitLambdaVLACapture(Array, LV);
       continue;
     }
 

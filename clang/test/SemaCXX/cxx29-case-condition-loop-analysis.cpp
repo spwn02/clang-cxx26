@@ -92,7 +92,7 @@ int handler_twin(P p) {
 }
 int handler_lambda(P p) {
   if (case [0, int v] or [int v, 0] or [3, int v] = p) {
-    auto l = [&] { // expected-note {{while substituting into a lambda expression here}}
+    auto l = [&] {
       for (int i = 0; i < 10;) { // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
         int j = 0;
         j++;

@@ -6,17 +6,12 @@
 // RUN:   -Wthread-safety -Wconsumed -Wloop-analysis -verify %s
 
 // P2688R6 [stmt.pre]: the handler of an expanded case condition is
-// transformed once for every candidate, and a lambda in it with it. A lambda
-// that holds a case condition of its own is parsed as the pattern of those
-// transformations, with that condition left as a template has it, and is not
-// analyzed as it is parsed: the lambdas that the transformations build are the
-// only analysis of it, one for each candidate of the enclosing condition. They
-// are template instantiations of the pattern (the pattern is their template),
-// but the function that holds them does not depend on template arguments, and
-// what the analysis of unreachable code leaves to a template does not apply:
-// the code that is dead in a lambda is reported as it is where the statements
-// of the enclosing condition are written for each candidate, and told once, at
-// the place that it is written at, however many copies there are (see
+// transformed once for every candidate. A lambda in it that depends on no name
+// without a type is one lambda for all of them, and a case condition that the
+// lambda holds is expanded in it as in any other lambda. The code that is dead
+// in a lambda is reported as it is where the statements of the enclosing
+// condition are written for each candidate, and told once, at the place that it
+// is written at, however many copies there are (see
 // cxx29-case-condition-copy-diagnostics-once.cpp).
 
 struct P { int a, b; };
@@ -145,13 +140,11 @@ int for_in_for_by_hand(P p, P q) {
   return 0;
 }
 
-// The lambdas nest: the inner one is built for each candidate of the outer
-// condition from the copy of the lambda that holds it. A diagnostic of one that
-// is built while the outer lambda is transformed has the note that every
-// diagnostic of the code that is built there has.
+// The lambdas nest: the outer one is one lambda for all candidates, and the
+// inner one is as well. No diagnostic has a note about a substitution.
 int nested_lambdas(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
-    auto outer = [&] { // expected-note {{while substituting into a lambda expression here}}
+    auto outer = [&] {
       auto inner = [&] {
         if (case [0, int w] or [int w, 0] = q) {
           return v + w;
@@ -168,7 +161,7 @@ int nested_lambdas(P p, P q) {
 
 int three_levels(P p, P q, P r) {
   if (case [0, int v] or [int v, 0] = p) {
-    auto outer = [&] { // expected-note {{while substituting into a lambda expression here}}
+    auto outer = [&] {
       if (case [0, int w] or [int w, 0] = q) {
         auto inner = [&] {
           if (case [0, int u] or [int u, 0] = r) {
@@ -186,10 +179,7 @@ int three_levels(P p, P q, P r) {
   return 0;
 }
 
-// A lambda that holds no condition of its own is in the handler of every
-// candidate as well, and is analyzed for each of them, like the statements of
-// the handler: the lambda that is parsed in the handler is not analyzed in
-// addition to those.
+// A lambda that holds no condition of its own.
 int lambda_without_a_condition(P p, P q) {
   if (case [0, int v] or [int v, 0] = p) {
     auto l = [&] {

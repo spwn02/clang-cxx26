@@ -3998,9 +3998,7 @@ bool Sema::DeduceAutoTypeFromExpr(TypeLoc OrigResultType,
     E = &VoidVal;
   }
 
-  // The type that the code of the handler deduced when it was parsed is that
-  // of the copy being made (a lambda-expression has one closure type).
-  Deduced = getTypeInCopyOfCaseCode(AT->getDeducedType());
+  Deduced = AT->getDeducedType();
   {
     //  Otherwise, [...] deduce a value for U using the rules of template
     //  argument deduction.

@@ -1086,14 +1086,6 @@ public:
   /// template.
   static bool isInScopeOfDependentParameter(Scope *S);
 
-  /// The type that the copy of the code of a case condition has in the place of
-  /// \p T, which the code that was parsed deduced (the return type of a
-  /// function, of a match, of a do expression): the closure type of a
-  /// lambda-expression of the handler is the one of its copies, and the type
-  /// that the parsed code deduced from the lambda-expression is the type that
-  /// the copies deduce.
-  QualType getTypeInCopyOfCaseCode(QualType T);
-
   /// Records a diagnostic of the code that a case condition copies (see
   /// CaseCodeDiagnostics), and tells whether it is the one of a copy that was
   /// emitted, or queued to be, already: a copy that is being made does not

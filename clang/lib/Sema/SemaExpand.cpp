@@ -1170,6 +1170,19 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier) {
   if (!Function)
     return;
 
+  // The variables that hold the elements of a structured binding are declared
+  // with it.
+  if (auto *Bindings = dyn_cast<DecompositionDecl>(Var)) {
+    SmallVector<BindingDecl *, 8> Old;
+    if (Earlier)
+      Old = cast<DecompositionDecl>(Earlier)->all_bindings();
+    for (auto [Index, Binding] : llvm::enumerate(Bindings->all_bindings())) {
+      VarDecl *Of = Index < Old.size() ? Old[Index]->getHoldingVar() : nullptr;
+      if (VarDecl *Holding = Binding->getHoldingVar(); Holding && Holding != Of)
+        numberStaticLocalOfCaseCopy(Holding, Of);
+    }
+  }
+
   // A number that no other variable of the function with this name has: the
   // numbers of the function's variables with the name are made in order, in
   // the numbering of the function (for a function that is an instantiation,
@@ -1184,7 +1197,12 @@ void Sema::numberStaticLocalOfCaseCopy(VarDecl *Var, VarDecl *Earlier) {
     // and the mangler gives the names its own.
     MangleNumberingContext &Numbering =
         MCtx ? *MCtx : Context.getManglingNumberContext(Function);
-    return std::max(2u, Offset + Numbering.getManglingNumber(D, 0) + (MCtx ? 0 : 1));
+    // (The first number is the one of a variable that has none.)
+    unsigned Number;
+    do
+      Number = Offset + Numbering.getManglingNumber(D, 0) + (MCtx ? 0 : 1);
+    while (Number < 2);
+    return Number;
   };
 
   if (Earlier) {

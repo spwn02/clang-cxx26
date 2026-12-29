@@ -616,13 +616,6 @@ enum class TemplateSubstitutionKind : char {
     bool isLambdaOrBlock() const { return InstantiatingLambdaOrBlock; }
   };
 
-  /// Whether \p E calls a specialization of a function template that has a
-  /// template argument that names a type that is local to a function or
-  /// unnamed. Where code is copied, the closure type of a lambda-expression
-  /// that is an argument of the call is another one, and so is the function:
-  /// the arguments are transformed first.
-  bool callsSpecializationForLocalType(const CallExpr *E);
-
   /// The function that holds what the body of the do-expression or the match
   /// \p E declares, if it is the one of a body that is in no function of the
   /// program (see FunctionDecl::isDoExprBody).

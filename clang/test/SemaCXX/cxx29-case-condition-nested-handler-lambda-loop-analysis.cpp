@@ -14,7 +14,7 @@ void sink(int);
 
 int depth1(P p, int k) {
   if (case [0, int v] or [int v, 0] = p)
-    return [&] { // expected-note {{while substituting into a lambda expression here}}
+    return [&] {
       for (int i = 0; i < 3; ++k) // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
         sink(i);
       return v;
@@ -25,7 +25,7 @@ int depth1(P p, int k) {
 int depth2(P p, P q, int k) {
   if (case [0, int v] or [int v, 0] = p)
     if (case [0, int w] or [int w, 0] = q)
-      return [&] { // expected-note {{while substituting into a lambda expression here}}
+      return [&] {
         for (int i = 0; i < 3; ++k) // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
           sink(i);
         return v + w;
@@ -37,7 +37,7 @@ int depth3(P p, P q, P r, int k) {
   if (case [0, int v] or [int v, 0] = p)
     if (case [0, int w] or [int w, 0] = q)
       if (case [0, int x] or [int x, 0] = r)
-        return [&] { // expected-note {{while substituting into a lambda expression here}}
+        return [&] {
           for (int i = 0; i < 3; ++k) // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
             sink(i);
           return v + w + x;
@@ -49,8 +49,8 @@ int depth3(P p, P q, P r, int k) {
 int lambda_in_lambda(P p, P q, int k) {
   if (case [0, int v] or [int v, 0] = p)
     if (case [0, int w] or [int w, 0] = q)
-      return [&] { // expected-note {{while substituting into a lambda expression here}}
-        return [&] { // expected-note {{while substituting into a lambda expression here}}
+      return [&] {
+        return [&] {
           for (int i = 0; i < 3; ++k) // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
             sink(i);
           return v + w;
@@ -63,7 +63,7 @@ int lambda_in_lambda(P p, P q, int k) {
 int nested_in_handler(P p, P q, int k) {
   while (case [0, int v] or [int v, 0] = p) {
     if (case [0, int w] or [int w, 0] = q) {
-      auto l = [&] { // expected-note {{while substituting into a lambda expression here}}
+      auto l = [&] {
         for (int i = 0; i < 3; ++k) // expected-warning {{variable 'i' used in loop condition not modified in loop body}}
           sink(i);
         return v + w;

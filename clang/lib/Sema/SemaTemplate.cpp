@@ -76,14 +76,10 @@ unsigned Sema::getTemplateDepth(Scope *S) const {
   // depth.)
   for (FunctionScopeInfo *FSI : llvm::reverse(getFunctionScopes())) {
     if (auto *LSI = dyn_cast<LambdaScopeInfo>(FSI)) {
-      if (!LSI->TemplateParams.empty()) {
+      if (!LSI->TemplateParams.empty())
         ParamsAtDepth(LSI->AutoTemplateParameterDepth);
-        break;
-      }
-      if (LSI->GLTemplateParameterList) {
+      else if (LSI->GLTemplateParameterList)
         ParamsAtDepth(LSI->GLTemplateParameterList->getDepth());
-        break;
-      }
     }
   }
 
@@ -91,10 +87,8 @@ unsigned Sema::getTemplateDepth(Scope *S) const {
   // create a template parameter scope for these either.
   for (const InventedTemplateParameterInfo &Info :
        getInventedParameterInfos()) {
-    if (!Info.TemplateParams.empty()) {
+    if (!Info.TemplateParams.empty())
       ParamsAtDepth(Info.AutoTemplateParameterDepth);
-      break;
-    }
   }
 
   return Depth;
