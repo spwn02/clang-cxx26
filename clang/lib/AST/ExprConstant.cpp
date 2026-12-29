@@ -23228,6 +23228,9 @@ EvaluateMatchPattern(const MatchPattern *Pattern,
     const MatchPatternInfo *PatternInfo = Instantiation->find(P);
     assert(PatternInfo && PatternInfo->Condition &&
            "expected expression pattern state");
+    // (A constant subject is held by no variable: each condition evaluates it,
+    // and the temporaries in it are other objects each time.)
+    TempVersionRAII Version(*Info.CurrentCall);
     return (!PatternInfo->Projection ||
             EvaluateProjectionCondition(PatternInfo->Projection, Info,
                                         ProjectionCache)) &&
@@ -23354,8 +23357,11 @@ static bool EvaluatePatternDeclarations(
     if (!ProjectionCache.Declarations.insert(Declaration).second)
       return true;
     Info.MatchExprLocalVarDecls.insert(Declaration);
-    if (!EvaluateDecl(Info, Declaration))
-      return false;
+    {
+      TempVersionRAII Version(*Info.CurrentCall);
+      if (!EvaluateDecl(Info, Declaration))
+        return false;
+    }
     if (const auto *Decomposition = dyn_cast<DecompositionDecl>(Declaration))
       for (const BindingDecl *Binding : Decomposition->all_bindings())
         if (const VarDecl *HoldingVar = Binding->getHoldingVar())

@@ -5867,9 +5867,11 @@ struct PlaceOfUseVisitor : RecursiveASTVisitor<PlaceOfUseVisitor> {
   bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
     return TraverseStmt(E->getExpr());
   }
+  // (Also one that is no immediate invocation: the default argument that has it
+  // tells the place, and a part of the initializer can be evaluated alone.)
   bool VisitSourceLocExpr(SourceLocExpr *) {
-    Found |= InImmediateInvocation;
-    return !Found;
+    Found = true;
+    return false;
   }
   bool VisitCallExpr(CallExpr *E) {
     const FunctionDecl *FD = E->getDirectCallee();
@@ -5906,6 +5908,18 @@ struct PlaceOfUseVisitor : RecursiveASTVisitor<PlaceOfUseVisitor> {
   }
 };
 
+/// The hidden function that holds the variables that \p Pattern declares.
+DeclContext *getHiddenBodyOfPattern(const MatchPattern *Pattern) {
+  if (const auto *Declaration = dyn_cast<DeclarationPattern>(Pattern))
+    if (const VarDecl *Var = Declaration->getDeclaration();
+        isDoExprBodyContext(Var->getDeclContext()))
+      return const_cast<DeclContext *>(Var->getDeclContext());
+  for (const MatchPattern *Child : Pattern->children())
+    if (DeclContext *Body = getHiddenBodyOfPattern(Child))
+      return Body;
+  return nullptr;
+}
+
 struct EnsureImmediateInvocationInDefaultArgs
     : TreeTransform<EnsureImmediateInvocationInDefaultArgs> {
   /// Whether the initializer was instantiated.
@@ -5935,6 +5949,12 @@ struct EnsureImmediateInvocationInDefaultArgs
       Subject = Select->getHoldingVar();
     if (Subject && isDoExprBodyContext(Subject->getDeclContext()))
       return const_cast<DeclContext *>(Subject->getDeclContext());
+    // (The arms that were written are those of a template if the initializer
+    // was instantiated: what they declare is in a dependent context.)
+    if (const auto *Select = dyn_cast<MatchSelectExpr>(E))
+      for (const MatchCaseInstantiation &Arm : Select->getCaseInstantiations())
+        if (DeclContext *Body = getHiddenBodyOfPattern(Arm.Pattern))
+          return Body;
     return getHiddenBodyOf(E);
   }
 

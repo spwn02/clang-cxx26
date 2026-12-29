@@ -14,6 +14,7 @@
 #include "CheckExprLifetime.h"
 #include "StdLookup.h"
 #include "TreeTransform.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MatchPattern.h"
@@ -1310,6 +1311,30 @@ public:
   }
 };
 
+/// Whether the value of the subject of a match in a default argument is the
+/// place where that one is used.
+class PlaceInSubjectFinder : public DynamicRecursiveASTVisitor {
+  bool Found = false;
+
+  PlaceInSubjectFinder() { ShouldVisitImplicitCode = true; }
+
+public:
+  static bool isIn(Expr *Subject) {
+    PlaceInSubjectFinder Finder;
+    Finder.TraverseStmt(Subject);
+    return Finder.Found;
+  }
+
+  bool VisitSourceLocExpr(SourceLocExpr *) override { return !(Found = true); }
+  bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) override {
+    return TraverseStmt(E->getExpr());
+  }
+  bool VisitCXXDefaultInitExpr(CXXDefaultInitExpr *E) override {
+    return TraverseStmt(E->getExpr());
+  }
+  bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
+};
+
 class MatchSubjectLifetimeRebuilder
     : public TreeTransform<MatchSubjectLifetimeRebuilder> {
   using Inherited = TreeTransform<MatchSubjectLifetimeRebuilder>;
@@ -1493,9 +1518,15 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   APValue ConstantValue;
   bool IsConstant = !Subject->isValueDependent() &&
                     Subject->isCXX11ConstantExpr(Context, &ConstantValue);
-  bool MaterializeConstantPrValue =
-      IsConstant && Subject->isPRValue() && Subject->getType()->isRecordType();
-  if (IsConstant && !MaterializeConstantPrValue && !ContainsDefaultArg)
+  // (The place of a call in a default argument is where that one is used: the
+  // object has another value there.)
+  bool TellsPlaceOfUse = IsConstant && isDoExprBodyContext(CurContext) &&
+                         PlaceInSubjectFinder::isIn(Subject);
+  bool MaterializeConstantPrValue = IsConstant && Subject->isPRValue() &&
+                                    Subject->getType()->isRecordType() &&
+                                    !TellsPlaceOfUse;
+  if (IsConstant && !MaterializeConstantPrValue && !ContainsDefaultArg &&
+      !TellsPlaceOfUse)
     return Subject;
 
   QualType Deduced = Subject->refersToBitField() ? Context.getAutoDeductType()
@@ -1512,6 +1543,14 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   SmallVector<MaterializeTemporaryExpr *, 8> Temporaries =
       std::move(RebuiltTemporaries);
   extendMatchSubjectTemporaries(*this, HoldingVar, Temporaries);
+
+  // (The value is the one for the place where the initializer was written.)
+  if (TellsPlaceOfUse && !HoldingVar->isConstexpr()) {
+    EvaluatedStmt *Value = HoldingVar->ensureEvaluatedStmt();
+    Value->WasEvaluated = true;
+    Value->HasConstantInitialization = false;
+    Value->Evaluated = APValue();
+  }
 
   ExprResult Ref = BuildDeclRefExpr(
       HoldingVar, HoldingVar->getType().getNonReferenceType(), VK_LValue,
