@@ -2045,10 +2045,11 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     EnsureInsertPoint();
   }
 
-  // (The hidden object of a match, or the range of a loop.)
+  // (The hidden object of a match, the range of a loop, or an element of an
+  // expansion statement.)
   llvm::SaveAndRestore<bool> InitScope(
       IsInInitWithoutFullExpr, getLangOpts().PatternMatching &&
-                                   D.isImplicit() &&
+                                   (D.isImplicit() || D.isCXXForRangeDecl()) &&
                                    !isa_and_nonnull<ExprWithCleanups>(Init));
 
   // Initialize the structure of a __block variable.

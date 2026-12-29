@@ -9,6 +9,7 @@
 //
 //===----------------------------------------------------------------------===/
 
+#include "CheckExprLifetime.h"
 #include "TreeTransform.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -7388,6 +7389,9 @@ void Sema::InstantiateVariableInitializer(
         }
         bool DirectInit = OldVar->isDirectInit();
         AddInitializerToDecl(Var, InitExpr, DirectInit);
+        // So does the subject of a match in them.
+        if (ExtendTemporaries && !Var->isInvalidDecl() && !Var->isConstexpr())
+          sema::extendMatchSubjects(Var);
       } else
         ActOnUninitializedDecl(Var);
     } else {

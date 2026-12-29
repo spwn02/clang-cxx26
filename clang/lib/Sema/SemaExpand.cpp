@@ -483,6 +483,7 @@ ExprResult makeCXXDestructurableExpansionSelectExpr(
                                                     Range->getBeginLoc(),
                                                     QT, TSI,
                                                     SC_Auto, Bindings);
+  DD->setImplicit();
   if (ExpansionVar->isConstexpr())
     DD->setConstexpr(true);
 
