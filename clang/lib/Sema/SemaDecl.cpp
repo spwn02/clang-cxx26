@@ -6731,9 +6731,13 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
     // If the declaration we're planning to build will be declared with
     // external linkage in the translation unit, create any builtin with
     // the same name.
+    // (The body of an expansion statement is a block of what holds it.)
+    const DeclContext *Block = CurContext;
+    while (isa<ExpansionStmtDecl>(Block))
+      Block = Block->getParent();
     if (D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_typedef)
       /* Do nothing*/;
-    else if (CurContext->isFunctionOrMethod() &&
+    else if (Block->isFunctionOrMethod() &&
              (D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_extern ||
               R->isFunctionType())) {
       IsLinkageLookup = true;
@@ -7240,7 +7244,10 @@ isOutOfScopePreviousDeclaration(NamedDecl *PrevDecl, DeclContext *DC,
     //   outside the innermost enclosing namespace scope, the block
     //   scope declaration declares that same entity and receives the
     //   linkage of the previous declaration.
+    // (The body of an expansion statement is a block of what holds it.)
     DeclContext *OuterContext = DC->getRedeclContext();
+    while (isa<ExpansionStmtDecl>(OuterContext))
+      OuterContext = OuterContext->getParent()->getRedeclContext();
     if (!OuterContext->isFunctionOrMethod())
       // This rule only applies to block-scope declarations.
       return false;

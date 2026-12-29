@@ -1343,6 +1343,10 @@ NamedDecl::getExplicitVisibility(ExplicitVisibilityKind kind) const {
 LinkageInfo LinkageComputer::getLVForClosure(const DeclContext *DC,
                                              Decl *ContextDecl,
                                              LVComputationKind computation) {
+  // The body of an expansion statement is a block of what holds it.
+  while (isa<ExpansionStmtDecl>(DC))
+    DC = DC->getParent()->getRedeclContext();
+
   // This lambda has its linkage/visibility determined by its owner.
   const NamedDecl *Owner;
   if (!ContextDecl)
@@ -1591,7 +1595,12 @@ LinkageInfo LinkageComputer::computeLVForDecl(const NamedDecl *D,
   //   one such matching entity, the program is ill-formed. Otherwise,
   //   if no matching entity is found, the block scope entity receives
   //   external linkage.
-  if (D->getDeclContext()->isFunctionOrMethod())
+  //
+  // (The body of an expansion statement is a block of what holds it.)
+  const DeclContext *Block = D->getDeclContext();
+  while (isa<ExpansionStmtDecl>(Block))
+    Block = Block->getParent();
+  if (Block->isFunctionOrMethod())
     return getLVForLocalDecl(D, computation);
 
   // C++ [basic.link]p6:
