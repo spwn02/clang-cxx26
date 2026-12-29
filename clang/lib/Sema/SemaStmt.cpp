@@ -4123,6 +4123,14 @@ Sema::ActOnReturnStmt(SourceLocation ReturnLoc, Expr *RetValExp,
 
   if (isInSyntheticDoExprFunctionScope())
     return StmtError(Diag(ReturnLoc, diag::err_return_outside_function));
+  // The predicate of a function contract specifier is not in the body of the
+  // function, also when it is parsed in the scope of the function.
+  if (llvm::any_of(ContractScopeStack, [&](const ContractScopeRecord &Record) {
+        return Record.Kind != ContractKind::Assert &&
+               Record.ContextAtPush == CurContext &&
+               Record.FunctionScopeAtPush == FSI;
+      }))
+    return StmtError(Diag(ReturnLoc, diag::err_return_outside_function));
 
   StmtResult R =
       BuildReturnStmt(ReturnLoc, RetVal.get(), /*AllowRecovery=*/true);

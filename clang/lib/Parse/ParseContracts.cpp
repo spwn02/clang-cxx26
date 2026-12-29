@@ -500,7 +500,10 @@ bool Parser::isResultNamedInDefinition() {
   }
   while (HasResultName && Tok.is(tok::kw___attribute)) {
     ConsumeToken();
-    if (!TryConsumeToken(tok::l_paren) || !SkipUntil(tok::r_paren, StopAtSemi))
+    if (Tok.isNot(tok::l_paren))
+      return false;
+    ConsumeParen();
+    if (!SkipUntil(tok::r_paren, StopAtSemi))
       return false;
   }
   return HasResultName && Tok.isOneOf(tok::l_brace, tok::kw_try);

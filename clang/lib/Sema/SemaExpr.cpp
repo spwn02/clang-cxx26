@@ -23236,6 +23236,15 @@ bool Sema::tryCaptureVariable(
     CapturingContext = CapturingContext->getParent();
 
   do {
+    // A lambda in a requires-expression that is not in a function (it is in a
+    // contract, say) is no local lambda and captures nothing, as one in a
+    // requires-expression of a function body: there is no scope around it.
+    if (DC->isRequiresExprBody() && !FunctionScopes.empty() &&
+        FunctionScopesIndex >= FunctionScopes.size()) {
+      getParentOfCapturingContextOrNull(DC, Var, ExprLoc, BuildAndDiagnose,
+                                        *this);
+      return true;
+    }
 
     LambdaScopeInfo *LSI = nullptr;
     if (!FunctionScopes.empty())

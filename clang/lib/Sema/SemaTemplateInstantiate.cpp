@@ -1641,6 +1641,11 @@ namespace {
     // Whether to evaluate the C++20 constraints or simply substitute into them.
     bool EvaluateConstraints = true;
     bool EvaluateLambdaConstraint = false;
+    // Whether what is made is code of a template again, with other parameters
+    // than the pattern: the contracts of a friend function template are
+    // substituted with the arguments of the class. A constraint is not
+    // evaluated, but it names the parameters that the code has now.
+    bool StaysInTemplate = false;
     // Whether Substitution was Incomplete, that is, we tried to substitute in
     // any user provided template arguments which were null.
     bool IsIncomplete = false;
@@ -1717,6 +1722,10 @@ namespace {
       EvaluateConstraints = B;
     }
     bool getEvaluateConstraints() { return EvaluateConstraints; }
+    void setStaysInTemplate() {
+      StaysInTemplate = true;
+      EvaluateConstraints = false;
+    }
 
     inline static struct ForParameterMappingSubstitution_t {
     } ForParameterMappingSubstitution;
@@ -2305,7 +2314,7 @@ namespace {
                                           SubstBuiltinTemplatePackTypeLoc TL);
 
     bool substitutesDependentArguments() const {
-      return TemplateArgs.isAnyArgInstantiationDependent() ||
+      return StaysInTemplate || TemplateArgs.isAnyArgInstantiationDependent() ||
              (TemplateArgs.getNumRetainedOuterLevels() != 0 &&
               TemplateArgs.getNumSubstitutedLevels() == 1 &&
               isa_and_nonnull<ExpansionStmtDecl>(
@@ -2510,7 +2519,7 @@ namespace {
     }
 
     ExprResult TransformLambdaConstraint(Expr *AC) {
-      if (AC && EvaluateLambdaConstraint)
+      if (AC && (EvaluateLambdaConstraint || StaysInTemplate))
         return TransformExpr(const_cast<Expr *>(AC));
 
       return AC;
@@ -2530,12 +2539,19 @@ namespace {
         LocalInstantiationScope Scope(SemaRef, /*CombineWithOuterScope=*/true,
                                       /*InstantiatingLambdaOrBlock=*/true);
         llvm::SaveAndRestore RAII(EvaluateConstraints,
-                                  EvaluateLambdaConstraint);
+                                  EvaluateLambdaConstraint && !StaysInTemplate);
         Result = inherited::TransformLambdaExpr(E);
       }
       if (declaresEntitiesOfCopies() && !Result.isInvalid())
         Result = ShareClosureTypeOfCopy(E, Result);
       return Result;
+    }
+
+    StmtResult TransformContractStmt(ContractStmt *S) {
+      // The contracts of a lambda are substituted when its body is, and the
+      // same holds for them (see TransformLambdaBody).
+      llvm::SaveAndRestore _(EvaluateConstraints, !StaysInTemplate);
+      return inherited::TransformContractStmt(S);
     }
 
     ExprResult TransformBlockExpr(BlockExpr *E) {
@@ -2578,7 +2594,7 @@ namespace {
       // `true` to temporarily fix this issue.
       // FIXME: This temporary fix can be removed after fully implementing
       // p0588r1.
-      llvm::SaveAndRestore _(EvaluateConstraints, true);
+      llvm::SaveAndRestore _(EvaluateConstraints, !StaysInTemplate);
       // A lambda that is rebuilt although nothing in it depends on the
       // template arguments (one in the handler of a case condition) has labels
       // of its own, as each of its copies does.
@@ -2645,7 +2661,8 @@ namespace {
       DeclContext *Owner = OrigTPL->getParam(0)->getDeclContext();
       TemplateDeclInstantiator  DeclInstantiator(getSema(),
                         /* DeclContext *Owner */ Owner, TemplateArgs);
-      DeclInstantiator.setEvaluateConstraints(EvaluateConstraints);
+      DeclInstantiator.setEvaluateConstraints(EvaluateConstraints ||
+                                              StaysInTemplate);
       return DeclInstantiator.SubstTemplateParams(OrigTPL);
     }
 
@@ -4311,7 +4328,7 @@ ParmVarDecl *TemplateInstantiator::TransformFunctionTypeParam(
     bool ExpectParameterPack) {
   auto NewParm = SemaRef.SubstParmVarDecl(
       OldParm, TemplateArgs, indexAdjustment, NumExpansions,
-      ExpectParameterPack, EvaluateConstraints);
+      ExpectParameterPack, EvaluateConstraints || StaysInTemplate);
   if (NewParm && SemaRef.getLangOpts().OpenCL)
     SemaRef.deduceOpenCLAddressSpace(NewParm);
   return NewParm;
@@ -4663,9 +4680,6 @@ TemplateInstantiator::TransformNestedRequirement(
 
   ASTContext &C = SemaRef.Context;
 
-  Expr *Constraint = Req->getConstraintExpr();
-  ConstraintSatisfaction Satisfaction;
-
   auto NestedReqWithDiag = [&C, this](Expr *E,
                                       ConstraintSatisfaction Satisfaction) {
     Satisfaction.IsSatisfied = false;
@@ -4695,6 +4709,8 @@ TemplateInstantiator::TransformNestedRequirement(
         SemaRef.Context, TransConstraint.get(), Satisfaction);
   }
 
+  Expr *Constraint = Req->getConstraintExpr();
+  ConstraintSatisfaction Satisfaction;
   bool Success;
   Expr *NewConstraint;
   {
@@ -6449,6 +6465,10 @@ Sema::SubstStmt(Stmt *S, const MultiLevelTemplateArgumentList &TemplateArgs) {
   TemplateInstantiator Instantiator(*this, TemplateArgs,
                                     SourceLocation(),
                                     DeclarationName());
+  if (const auto *Function = dyn_cast<FunctionDecl>(CurContext);
+      Function && Function->getDescribedFunctionTemplate() &&
+      isa<ContractStmt>(S))
+    Instantiator.setStaysInTemplate();
   return Instantiator.TransformStmt(S);
 }
 
