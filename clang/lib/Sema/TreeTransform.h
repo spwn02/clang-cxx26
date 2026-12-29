@@ -18275,6 +18275,7 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // operator, in the middle of it), and the template parameters of a generic
   // lambda that is not substituted yet are no level of what encloses it.
   std::optional<Sema::ContextRAII> ParameterContext;
+  bool InParameterOfGenericLambda = false;
   auto WrittenInCallOperator = [&](const CXXMethodDecl *CallOperator) {
     // (The call operator that is being made is where the original is.)
     for (const DeclContext *Outer = E->getLambdaClass()->getDeclContext();
@@ -18287,11 +18288,16 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   };
   if (const auto *CallOperator = dyn_cast<CXXMethodDecl>(getSema().CurContext);
       CallOperator && CallOperator->getParent()->isLambda() &&
-      CallOperator->getType().isNull() && !WrittenInCallOperator(CallOperator))
+      CallOperator->getType().isNull() &&
+      !WrittenInCallOperator(CallOperator)) {
     ParameterContext.emplace(
         getSema(),
         const_cast<DeclContext *>(CallOperator->getParent()->getDeclContext()),
         /*NewThisContext=*/false);
+    // The template parameters of a generic lambda are not substituted yet: a
+    // call of the lambda in the parameter is not resolved before they are.
+    InParameterOfGenericLambda = CallOperator->getDescribedFunctionTemplate();
+  }
 
   // Transform any init-capture expressions before entering the scope of the
   // lambda body, because they are not semantically within that scope.
@@ -18508,7 +18514,7 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   // placeholder type, has a member of that type: it cannot be laid out, and is
   // not until the contract is built again with the type that is deduced.
   if (DependencyKind != CXXRecordDecl::LDK_AlwaysDependent &&
-      getDerived().copiesPlaceholderResult(E))
+      (InParameterOfGenericLambda || getDerived().copiesPlaceholderResult(E)))
     DependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *OldClass = E->getLambdaClass();
