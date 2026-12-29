@@ -13595,9 +13595,20 @@ Decl *Sema::ActOnUsingDeclaration(Scope *S, AccessSpecifier AS,
 static bool isDependentUsingEnum(Scope *S, QualType EnumTy) {
   if (!EnumTy->isDependentType())
     return false;
-  const auto *Enum = dyn_cast_if_present<EnumDecl>(EnumTy->getAsTagDecl());
-  return !Enum || !Enum->dependsOnPattern() ||
-         !Sema::isInScopeOfUnexpandedPattern(S);
+  // (So is one of a local class.)
+  const TagDecl *Tag = EnumTy->getAsTagDecl();
+  if (!isa_and_present<EnumDecl>(Tag))
+    return true;
+  while (!Tag->dependsOnPattern()) {
+    Tag = dyn_cast<TagDecl>(Tag->getDeclContext());
+    if (!Tag)
+      return true;
+  }
+  // (The declaration can be in a member function of a local class.)
+  for (; S; S = S->getParent())
+    if (Sema::isInScopeOfUnexpandedPattern(S))
+      return false;
+  return true;
 }
 
 Decl *Sema::ActOnUsingEnumDeclaration(Scope *S, AccessSpecifier AS,
