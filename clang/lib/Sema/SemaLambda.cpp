@@ -1239,6 +1239,10 @@ static bool
 isInScopeOfUnexpandedPattern(Scope *S,
                              llvm::function_ref<bool(ValueDecl *)> Consider) {
   for (; S; S = S->getParent()) {
+    // (The subject of a case condition is evaluated once, for all alternatives
+    // of the pattern in front of it.)
+    if (S->isPatternSubjectScope())
+      continue;
     for (Decl *D : S->decls())
       if (auto *Value = dyn_cast<ValueDecl>(D);
           Value && isa<VarDecl, BindingDecl>(Value) &&

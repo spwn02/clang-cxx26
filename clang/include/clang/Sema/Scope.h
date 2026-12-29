@@ -182,6 +182,12 @@ public:
 
     /// The scope of an expansion statement.
     ExpansionStmtScope = 0x200000000,
+
+    /// The scope of the pattern of a case condition whose subject is being
+    /// parsed. As with ContractAssertScope, the flag is not one of the entire
+    /// scope: it is set while the subject, which is not a part of the code that
+    /// is expanded for the alternatives of the pattern, is parsed.
+    PatternSubjectScope = 0x400000000,
   };
   using UT = std::underlying_type_t<ScopeFlags>;
   static_assert(std::is_unsigned_v<UT>, "ScopeFlags must be an unsigned type");
@@ -356,6 +362,13 @@ public:
   }
 
   bool isContractScope() const { return Flags & ContractAssertScope; }
+
+  void setIsPatternSubjectScope(bool InSubject) {
+    Flags = (Flags & ~PatternSubjectScope) |
+            (InSubject ? PatternSubjectScope : NoScope);
+  }
+
+  bool isPatternSubjectScope() const { return Flags & PatternSubjectScope; }
 
   /// getBreakParent - Return the closest scope that a break statement
   /// would be affected by.

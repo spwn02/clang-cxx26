@@ -4346,12 +4346,18 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
     for (NamedDecl *D : PatternDecls)
       Actions.IdResolver.AddDecl(D);
   });
+  Scope *PatternScope = getCurScope();
+  PatternScope->setIsPatternSubjectScope(true);
+  llvm::scope_exit EndOfSubject(
+      [&] { PatternScope->setIsPatternSubjectScope(false); });
 
   if (FRI && Tok.is(tok::colon)) {
     FRI->Pattern = Pattern;
     FRI->PatternCaseLoc = CaseLoc;
     FRI->ColonLoc = ConsumeToken();
     ParseForRangeInitializerAfterColon(*FRI, /*VarDeclSpec=*/nullptr);
+    EndOfSubject.release();
+    PatternScope->setIsPatternSubjectScope(false);
 
     Scope::decl_range DR = getCurScope()->decls();
     InjectedDeclSet Decls = {DR.begin(), DR.end()};
@@ -4387,6 +4393,8 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
   ExprResult Subject = ParseCastExpression(CastParseKind::AnyCastExpr);
   if (!Subject.isInvalid())
     Subject = ParseRHSOfBinaryExpression(Subject, prec::InclusiveOr);
+  EndOfSubject.release();
+  PatternScope->setIsPatternSubjectScope(false);
   if (Subject.isInvalid())
     return Sema::ConditionError();
   if (Actions.CheckMatchSubjectBindingReferences(Subject.get(), Pattern))
