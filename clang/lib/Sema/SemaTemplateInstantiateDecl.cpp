@@ -2663,8 +2663,51 @@ Decl *TemplateDeclInstantiator::VisitConstevalBlockDecl(ConstevalBlockDecl *D) {
   return Result;
 }
 
+/// The depth of the templates that the arguments that are substituted depend
+/// on: one more than that of the innermost template parameter they name, 0 if
+/// they do not depend on any.
+static unsigned getTemplateDepthOfArguments(
+    const MultiLevelTemplateArgumentList &TemplateArgs) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    unsigned Depth = 0;
+    bool shouldVisitImplicitCode() const { return true; }
+    void add(unsigned D) { Depth = std::max(Depth, D + 1); }
+    bool VisitTemplateTypeParmType(TemplateTypeParmType *T) {
+      add(T->getDepth());
+      return true;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (const auto *NTTP = dyn_cast<NonTypeTemplateParmDecl>(E->getDecl()))
+        add(NTTP->getDepth());
+      return true;
+    }
+    bool TraverseTemplateName(TemplateName Name,
+                              bool TraverseQualifier = true) {
+      if (const auto *TTP = dyn_cast_or_null<TemplateTemplateParmDecl>(
+              Name.getAsTemplateDecl()))
+        add(TTP->getDepth());
+      return RecursiveASTVisitor::TraverseTemplateName(Name, TraverseQualifier);
+    }
+  } F;
+  bool AnyDependent = false;
+  for (const auto &Level : TemplateArgs)
+    for (const TemplateArgument &Arg : Level.Args)
+      if (!Arg.isNull() && Arg.isInstantiationDependent()) {
+        AnyDependent = true;
+        F.TraverseTemplateArgument(Arg);
+      }
+  return AnyDependent ? std::max(F.Depth, 1u) : 0;
+}
+
 Decl *TemplateDeclInstantiator::VisitExpansionStmtDecl(ExpansionStmtDecl *D) {
   Decl *NTTP = VisitNonTypeTemplateParmDecl(D->getTemplateParm());
+  // The arguments of a template-id in another template depend on the parameters
+  // of that one (a default template argument, an alias template, the ordering
+  // of partial specializations): the parameter of the statement is in it.
+  if (unsigned Depth = getTemplateDepthOfArguments(TemplateArgs))
+    if (auto *Param = cast_or_null<NonTypeTemplateParmDecl>(NTTP);
+        Param && !TemplateArgs.getNumRetainedOuterLevels())
+      Param->setDepth(Param->getDepth() + Depth);
 
   ExpansionStmtDecl *Result =
       cast<ExpansionStmtDecl>(
