@@ -16,6 +16,7 @@
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/Type.h"
+#include "clang/Basic/DiagnosticAST.h"
 #include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/TargetInfo.h"
@@ -66,11 +67,24 @@ Expr *takeRangeOfFullExpr(Sema &S, Expr *Range) {
   return Full->getSubExpr();
 }
 
+/// What the number of expansions of an iterating expansion statement is
+/// evaluated from ([stmt.expand]p5): how often an iterator is incremented until
+/// it equals the end.
+///
+///   [&] consteval {
+///     std::ptrdiff_t result = 0;
+///     auto b = begin-expr;
+///     auto e = end-expr;
+///     for (; b != e; ++b) ++result;
+///     return result; // distance from begin to end
+///   }()
+///
+/// (The body is the one of a do-expression, which needs no closure type and no
+/// capture of the range.) If the iterators depend on a template parameter, the
+/// result is one that does.
 ExprResult makeIterableExpansionSizeExpr(Sema &S, VarDecl *RangeVar) {
-  auto Ctx = Sema::ExpressionEvaluationContext::PotentiallyEvaluated;
-  if (RangeVar->isConstexpr())
-    Ctx = Sema::ExpressionEvaluationContext::ImmediateFunctionContext;
-  EnterExpressionEvaluationContext ExprEvalCtx(S, Ctx);
+  EnterExpressionEvaluationContext ExprEvalCtx(
+      S, Sema::ExpressionEvaluationContext::ImmediateFunctionContext);
 
   SourceLocation RangeLoc = RangeVar->getBeginLoc();
 
@@ -131,20 +145,71 @@ ExprResult makeIterableExpansionSizeExpr(Sema &S, VarDecl *RangeVar) {
   }
   Expr *End = EndResult.get();
 
-  OverloadedOperatorKind Op = OO_Minus;
-  DeclarationName OpName(S.Context.DeclarationNames.getCXXOperatorName(Op));
+  if (Begin->isValueDependent())
+    return Begin;
+  if (End->isValueDependent())
+    return End;
 
-  Expr *Args[2] = {EndResult.get(), BeginResult.get()};
-  OverloadCandidateSet CandidateSet(RangeLoc,
-                                    OverloadCandidateSet::CSK_Operator);
-  S.AddArgumentDependentLookupCandidates(OpName, RangeLoc, Args, nullptr,
-                                         CandidateSet);
+  ASTContext &Context = S.Context;
+  auto Declare = [&](StringRef Name, QualType Type, Expr *Init) -> VarDecl * {
+    auto *Var =
+        VarDecl::Create(Context, RangeVar->getDeclContext(), RangeLoc, RangeLoc,
+                        &Context.Idents.get(Name), Type,
+                        Context.getTrivialTypeSourceInfo(Type), SC_Auto);
+    Var->setImplicit();
+    S.AddInitializerToDecl(Var, Init, /*DirectInit=*/false);
+    return Var->isInvalidDecl() ? nullptr : Var;
+  };
+  QualType ResultTy = Context.getPointerDiffType();
+  VarDecl *Result =
+      Declare("__result", ResultTy,
+              IntegerLiteral::Create(
+                  Context, llvm::APInt(Context.getTypeSize(ResultTy), 0),
+                  ResultTy, RangeLoc));
+  VarDecl *B = Declare("__b", Context.getAutoDeductType(), Begin);
+  VarDecl *E = Declare("__e", Context.getAutoDeductType(), End);
+  if (!Result || !B || !E)
+    return ExprError();
+  auto Name = [&](VarDecl *Var) {
+    return S.BuildDeclRefExpr(Var, Var->getType().getNonReferenceType(),
+                              VK_LValue, RangeLoc);
+  };
 
-  UnresolvedSet<4> Fns;
-  S.AddFunctionCandidates(Fns, Args, CandidateSet);
+  UnresolvedSet<1> NoFns;
+  ExprResult Cond =
+      S.CreateOverloadedBinOp(RangeLoc, BO_NE, NoFns, Name(B), Name(E));
+  if (Cond.isUsable())
+    Cond = S.PerformContextuallyConvertToBool(Cond.get());
+  if (Cond.isUsable())
+    Cond = S.ActOnFinishFullExpr(Cond.get(), RangeLoc,
+                                 /*DiscardedValue=*/false);
+  if (!Cond.isUsable())
+    return ExprError();
+  ExprResult Increment =
+      S.CreateOverloadedUnaryOp(RangeLoc, UO_PreInc, NoFns, Name(B));
+  if (Increment.isUsable())
+    Increment = S.ActOnFinishFullExpr(Increment.get(), RangeLoc,
+                                      /*DiscardedValue=*/false);
+  ExprResult Count = S.CreateBuiltinUnaryOp(RangeLoc, UO_PreInc, Name(Result));
+  ExprResult Value = S.DefaultLvalueConversion(Name(Result));
+  if (!Increment.isUsable() || !Count.isUsable() || !Value.isUsable())
+    return ExprError();
 
-  return S.MaybeCreateExprWithCleanups(
-      S.CreateOverloadedBinOp(RangeLoc, BO_Sub, Fns, End, Begin));
+  Decl *Vars[] = {Result, B, E};
+  Stmt *Body[] = {
+      new (Context)
+          DeclStmt(DeclGroupRef::Create(Context, Vars, std::size(Vars)),
+                   RangeLoc, RangeLoc),
+      new (Context) ForStmt(Context, /*Init=*/nullptr, Cond.get(),
+                            /*condVar=*/nullptr, Increment.get(), Count.get(),
+                            RangeLoc, RangeLoc, RangeLoc),
+      new (Context) DoReturnStmt(RangeLoc, Value.get())};
+  return new (Context) DoExpr(
+      /*InitStmt=*/nullptr,
+      CompoundStmt::Create(Context, Body, FPOptionsOverride(), RangeLoc,
+                           RangeLoc),
+      ResultTy, VK_PRValue, /*ExplicitType=*/nullptr, RangeLoc, RangeLoc,
+      RangeLoc, /*TemplateDepth=*/0);
 }
 
 // Returns 'true' if the 'Range' is an iterable expression, and 'false'
@@ -296,10 +361,40 @@ bool tryMakeCXXIterableExpansionSelectExpr(
                                Range->getBeginLoc());
   }
 
+  // The iterator of an expansion is `begin + decltype(begin - begin){i}`, where
+  // i is a prvalue of type std::ptrdiff_t.
+  Expr *Index = TParamRef;
+  {
+    QualType IndexTy;
+    {
+      EnterExpressionEvaluationContext Unevaluated(
+          S, Sema::ExpressionEvaluationContext::Unevaluated,
+          /*LambdaContextDecl=*/nullptr,
+          Sema::ExpressionEvaluationContextRecord::EK_Decltype);
+      ExprResult Difference = S.CreateOverloadedBinOp(
+          RangeLoc, BO_Sub, UnresolvedSet<1>(), Begin, Begin);
+      if (Difference.isInvalid())
+        return true;
+      IndexTy = S.getDecltypeForExpr(Difference.get());
+    }
+    if (!S.Context.hasSameType(IndexTy, TParamRef->getType())) {
+      ExprResult ER = S.ActOnInitList(RangeLoc, Index, RangeLoc);
+      if (!ER.isUsable())
+        return true;
+      Index = ER.get();
+      ER = S.BuildCXXTypeConstructExpr(
+          S.Context.getTrivialTypeSourceInfo(IndexTy, RangeLoc), RangeLoc,
+          Index, RangeLoc, /*ListInitialization=*/true);
+      if (!ER.isUsable())
+        return true;
+      Index = ER.get();
+    }
+  }
+
   OverloadedOperatorKind Op = OO_Plus;
   DeclarationName OpName(S.Context.DeclarationNames.getCXXOperatorName(Op));
 
-  Expr *Args[2] = {Begin, TParamRef};
+  Expr *Args[2] = {Begin, Index};
   OverloadCandidateSet CandidateSet(RangeLoc,
                                     OverloadCandidateSet::CSK_Operator);
   S.AddArgumentDependentLookupCandidates(OpName, RangeLoc, Args, nullptr,
@@ -308,8 +403,7 @@ bool tryMakeCXXIterableExpansionSelectExpr(
   UnresolvedSet<4> Fns;
   S.AddFunctionCandidates(Fns, Args, CandidateSet);
 
-  ExprResult ER = S.CreateOverloadedBinOp(RangeLoc, BO_Add, Fns, Begin,
-                                          TParamRef);
+  ExprResult ER = S.CreateOverloadedBinOp(RangeLoc, BO_Add, Fns, Begin, Index);
   if (ER.isInvalid())
     return true;
   Expr *UnaryArg[1] = {ER.get()};
@@ -416,8 +510,7 @@ StmtResult Sema::ActOnCXXExpansionStmt(
   }
 
   // Build a 'DeclRefExpr' designating the template parameter '__N'.
-  ExprResult ER = BuildDeclRefExpr(NTTP, Context.getSizeType(), VK_PRValue,
-                                   ColonLoc);
+  ExprResult ER = BuildDeclRefExpr(NTTP, NTTP->getType(), VK_PRValue, ColonLoc);
   if (ER.isInvalid())
     return StmtError();
   Expr *TParamRef = ER.get();
@@ -516,15 +609,24 @@ Sema::BuildCXXIterableExpansionStmt(SourceLocation TemplateKWLoc,
     ER.Diag = &Notes;
 
     if (SizeExpr->EvaluateAsInt(ER, Context, Expr::SE_NoSideEffects,
-                                /*InConstantContext=*/true))
+                                /*InConstantContext=*/true) &&
+        Notes.empty())
       NumExpansions = ER.Val.getInt().getZExtValue();
     else {
+      // The outermost "call" is the loop that counts, which is not written in
+      // the program.
+      if (!Notes.empty() &&
+          Notes.back().second.getDiagID() == diag::note_constexpr_call_here)
+        Notes.pop_back();
       Diag(SizeExpr->getExprLoc(), diag::err_compute_expansion_size_index) << 0;
       for (auto D : Notes)
         Diag(D.first, D.second);
 
       return StmtError();
     }
+    // The number is known, and the loop that counted is not part of the
+    // program: no tool is to see it.
+    SizeExpr = nullptr;
   }
 
   return CXXIterableExpansionStmt::Create(
@@ -789,9 +891,9 @@ StmtResult Sema::FinishCXXExpansionStmt(Stmt *Heading, Stmt *Body) {
         ExpansionStmtSynthesisContext,
         StmtDecl->getParent()->isDependentContext() ? nullptr : DC);
 
+    QualType IndexType = Context.getPointerDiffType();
     TemplateArgument TArgs[] = {
-        { Context, llvm::APSInt::get(Index), Context.getSizeType() }
-    };
+        {Context, Context.MakeIntValue(Index, IndexType), IndexType}};
     MultiLevelTemplateArgumentList MTArgList(StmtDecl, TArgs, true);
     MTArgList.addOuterRetainedLevels(
             ExtractParmVarDeclDepth(Expansion->getTParamRef()));
@@ -1101,7 +1203,8 @@ Decl *Sema::ActOnExpansionStmtDeclaration(Scope *S, unsigned TParamDepth,
 
   // Create a template parameter '__N'.
   IdentifierInfo *ParmName = &Context.Idents.get("__N");
-  QualType ParmTy = Context.getSizeType();
+  // (A prvalue of type std::ptrdiff_t, see [stmt.expand]p5.)
+  QualType ParmTy = Context.getPointerDiffType();
   TypeSourceInfo *ParmTI = Context.getTrivialTypeSourceInfo(ParmTy,
                                                             TemplateKWLoc);
 

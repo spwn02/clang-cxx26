@@ -27,6 +27,11 @@ struct Iterator { // Returns a reference to its own member.
   constexpr Iterator operator+(long n) const { return i + (int)n; }
   constexpr long operator-(const Iterator &o) const { return i - o.i; }
   constexpr const int &operator*() const { return i; }
+  constexpr Iterator &operator++() {
+    ++i;
+    return *this;
+  }
+  constexpr bool operator==(const Iterator &o) const { return i == o.i; }
 };
 struct Range {
   Temp t;

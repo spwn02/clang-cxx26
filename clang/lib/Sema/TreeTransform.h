@@ -10981,20 +10981,13 @@ TreeTransform<Derived>::TransformCXXIterableExpansionStmt(
 
     ExprResult TParamRef =
         getDerived().TransformExpr(cast<Expr>(S->getTParamRef()));
-    ExprResult Size = getDerived().TransformExpr(cast<Expr>(S->getSizeExpr()));
-    if (TParamRef.isInvalid() || Size.isInvalid())
+    if (TParamRef.isInvalid())
       return StmtError();
-    // The iterators can have destructors.
-    Size = SemaRef.MaybeCreateExprWithCleanups(Size);
 
-    SR = SemaRef.BuildCXXIterableExpansionStmt(S->getTemplateKWLoc(),
-                                               S->getForLoc(),
-                                               S->getLParenLoc(),
-                                               Init, ExpansionVarStmt,
-                                               S->getColonLoc(),
-                                               S->getRParenLoc(),
-                                               TParamRef.get(),
-                                               Size.get());
+    // The number of expansions is counted for the range that was transformed.
+    SR = SemaRef.BuildCXXExpansionStmt(
+        S->getTemplateKWLoc(), S->getForLoc(), S->getLParenLoc(), Init,
+        ExpansionVarStmt, S->getColonLoc(), S->getRParenLoc(), TParamRef.get());
   }
   if (SR.isInvalid())
     return StmtError();

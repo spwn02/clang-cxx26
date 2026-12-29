@@ -207,7 +207,7 @@ CXXIterableExpansionStmt *CXXIterableExpansionStmt::Create(const ASTContext &C,
 }
 
 bool CXXIterableExpansionStmt::hasDependentSize() const {
-  return cast<Expr>(getSizeExpr())->isValueDependent();
+  return getSizeExpr() != nullptr;
 }
 
 unsigned CXXIterableExpansionStmt::getNumInstantiations() const {

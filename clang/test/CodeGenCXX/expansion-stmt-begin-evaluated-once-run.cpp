@@ -19,6 +19,11 @@ template <class T> struct Iterator {
   constexpr Iterator operator+(long n) const { return {T(i + n)}; }
   constexpr long operator-(Iterator o) const { return i - o.i; }
   constexpr T operator*() const { return i; }
+  constexpr Iterator &operator++() {
+    ++i;
+    return *this;
+  }
+  constexpr bool operator==(const Iterator &) const = default;
 };
 template <class T, int N> struct Range {
   constexpr Iterator<T> begin() const {
