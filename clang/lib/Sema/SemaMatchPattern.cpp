@@ -1120,8 +1120,15 @@ static ExprResult buildConstantPatternValue(Sema &S, Expr *Pattern,
 
   Expr::EvalResult DirectResult;
   if (Pattern->EvaluateAsConstantExpr(DirectResult, S.Context,
-                                      Expr::ConstantExprKind::Normal))
+                                      Expr::ConstantExprKind::Normal)) {
+    // (The call of a consteval function is one already.)
+    if (auto *Constant = dyn_cast<ConstantExpr>(Pattern)) {
+      if (Constant->hasAPValueResult())
+        return Pattern;
+      Pattern = Constant->getSubExpr();
+    }
     return ConstantExpr::Create(S.Context, Pattern, DirectResult.Val);
+  }
 
   ExprResult Converted = S.DefaultFunctionArrayLvalueConversion(Pattern);
   if (Converted.isInvalid())

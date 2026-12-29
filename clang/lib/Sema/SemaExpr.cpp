@@ -5850,10 +5850,69 @@ struct ImmediateCallVisitor : DynamicRecursiveASTVisitor {
   }
 };
 
+/// Finds an immediate invocation that is not evaluated where it is written:
+/// its value is the place where the default argument or the default member
+/// initializer that it is in is used (`source_location::current()`), or it is
+/// no constant expression, which is an error, or makes the constructor that
+/// uses the initializer an immediate function.
+struct PlaceOfUseVisitor : RecursiveASTVisitor<PlaceOfUseVisitor> {
+  bool InImmediateInvocation = false;
+  bool Found = false;
+
+  bool shouldVisitImplicitCode() const { return true; }
+  bool TraverseConstantExpr(ConstantExpr *E) {
+    llvm::SaveAndRestore<bool> Inside(InImmediateInvocation, true);
+    return TraverseStmt(E->getSubExpr());
+  }
+  bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
+    return TraverseStmt(E->getExpr());
+  }
+  bool VisitSourceLocExpr(SourceLocExpr *) {
+    Found |= InImmediateInvocation;
+    return !Found;
+  }
+  bool VisitCallExpr(CallExpr *E) {
+    const FunctionDecl *FD = E->getDirectCallee();
+    Found |= !InImmediateInvocation && FD && FD->isImmediateFunction();
+    return !Found;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+    Found |=
+        !InImmediateInvocation && E->getConstructor()->isImmediateFunction();
+    return !Found;
+  }
+  // What a lambda-expression calls is not evaluated with it.
+  bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+
+  /// Whether one is in what selects the arm of a match.
+  static bool isInSelectionOfArm(MatchSelectExpr *E) {
+    PlaceOfUseVisitor V;
+    V.TraverseStmt(E->getInitStmt());
+    V.TraverseStmt(E->getHoldingVar() ? E->getHoldingVar()->getInit()
+                                      : E->getSubject());
+    for (Stmt *S : E->getPreamble())
+      V.TraverseStmt(S);
+    // The arms as written, and as they were made for the alternatives that the
+    // subject has.
+    auto Visit = [&V](const auto &Case) {
+      V.TraverseMatchPattern(Case.Pattern);
+      V.TraverseStmt(Case.Guard.Init);
+      V.TraverseDecl(Case.Guard.ConditionVariable);
+      V.TraverseStmt(Case.Guard.Condition);
+    };
+    llvm::for_each(E->getCases(), Visit);
+    llvm::for_each(E->getCaseInstantiations(), Visit);
+    return V.Found;
+  }
+};
+
 struct EnsureImmediateInvocationInDefaultArgs
     : TreeTransform<EnsureImmediateInvocationInDefaultArgs> {
-  EnsureImmediateInvocationInDefaultArgs(Sema &SemaRef)
-      : TreeTransform(SemaRef) {}
+  /// Whether the initializer was instantiated.
+  bool OfTemplate;
+
+  EnsureImmediateInvocationInDefaultArgs(Sema &SemaRef, bool OfTemplate)
+      : TreeTransform(SemaRef), OfTemplate(OfTemplate) {}
 
   bool AlwaysRebuild() { return true; }
 
@@ -5883,7 +5942,23 @@ struct EnsureImmediateInvocationInDefaultArgs
   // are not made again either: the subject, the patterns and the guards are
   // complete (the immediate invocations in them are evaluated where they are
   // written), and the handlers, which name the variables, are transformed.
+  // Only a match whose arm depends on where the initializer is used is made
+  // again as a whole: from the arms that were written, or, where those are the
+  // ones of a template, from the instantiated ones, which have chosen between
+  // the alternatives of their patterns.
+  // FIXME: The latter cannot be made again if there was a choice.
   ExprResult TransformMatchSelectExpr(MatchSelectExpr *E) {
+    auto ChoosesAlternative = [](const MatchCaseInstantiation &Arm) {
+      return Sema::MatchAlternativeSelectionPlan::isRequired(Arm.Pattern);
+    };
+    if (PlaceOfUseVisitor::isInSelectionOfArm(E) &&
+        (!OfTemplate ||
+         llvm::none_of(E->getCaseInstantiations(), ChoosesAlternative))) {
+      std::optional<Sema::ContextRAII> DeclarationContext;
+      if (DeclContext *DC = getContextOfBodyInDeclaration(E))
+        DeclarationContext.emplace(SemaRef, DC, /*NewThisContext=*/false);
+      return SemaRef.ExpandMatchOfInitializer(E, OfTemplate);
+    }
     SmallVector<MatchCaseInstantiation, 8> Arms(E->getCaseInstantiations());
     bool Changed = false;
     {
@@ -6128,7 +6203,8 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
       // CreateMaterializeTemporaryExpr when we rewrite the call argument.
       currentEvaluationContext().InLifetimeExtendingContext =
           parentEvaluationContext().InLifetimeExtendingContext;
-      EnsureImmediateInvocationInDefaultArgs Immediate(*this);
+      EnsureImmediateInvocationInDefaultArgs Immediate(
+          *this, FD->getTemplateInstantiationPattern() != nullptr);
       ExprResult Res;
       runWithSufficientStackSpace(CallLoc, [&] {
         Res = Immediate.TransformInitializer(Param->getInit(),
@@ -6248,7 +6324,8 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
     // CreateMaterializeTemporaryExpr when we rewrite the call argument.
     currentEvaluationContext().InLifetimeExtendingContext =
         parentEvaluationContext().InLifetimeExtendingContext;
-    EnsureImmediateInvocationInDefaultArgs Immediate(*this);
+    EnsureImmediateInvocationInDefaultArgs Immediate(
+        *this, ParentRD->getTemplateInstantiationPattern() != nullptr);
     ExprResult Res;
     runWithSufficientStackSpace(Loc, [&] {
       Res = Immediate.TransformInitializer(Field->getInClassInitializer(),
@@ -24826,12 +24903,27 @@ public:
     };
     if (Pattern)
       DeclareBindings(Pattern, DeclareBindings);
+    // The expression of a pattern is a constant expression, which is folded.
+    // What is evaluated is the condition that was made of it.
+    llvm::SmallPtrSet<const Stmt *, 4> Constants;
+    auto CollectConstants = [&](const MatchPattern *P, auto &Recurse) -> void {
+      if (const auto *Expression = dyn_cast<ExpressionPattern>(P)) {
+        const MatchPatternInfo *Info = Instantiation->find(P);
+        if (Info && Info->Condition)
+          Constants.insert(Expression->getExpr());
+      }
+      for (const MatchPattern *Child : P->children())
+        Recurse(Child, Recurse);
+    };
+    if (Pattern && Instantiation)
+      CollectConstants(Pattern, CollectConstants);
     // The declarations come first: the references in an expression of the
     // pattern, or in the handler, may be to a variable that it declares.
     visitMatchPatternEvaluation(
         Pattern, Instantiation, [&](const Decl *D) { declareVariable(D); },
         [&](const Stmt *Statement) {
-          visitStmt(const_cast<Stmt *>(Statement));
+          if (!Constants.contains(Statement))
+            visitStmt(const_cast<Stmt *>(Statement));
         });
   }
 

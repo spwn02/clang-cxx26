@@ -12299,6 +12299,9 @@ public:
   ArrayRef<const Attr *>
   ActOnMatchCaseAttributes(const ParsedAttributes &Attributes, Stmt *Handler);
   ExprResult ExpandDeferredMatchSelectExpr(MatchSelectExpr *E);
+  /// Make the match \p E of the initializer that is used in the current context
+  /// again (see CodeSynthesisContext::Arms).
+  ExprResult ExpandMatchOfInitializer(MatchSelectExpr *E, bool Instantiated);
 
   ActionResult<MatchPattern *>
   ActOnWildcardPattern(SourceLocation Loc, bool IsPackExpansion = false);
@@ -14838,6 +14841,18 @@ public:
     /// Whether we're substituting into the parameter mapping of a constraint.
     bool InParameterMappingSubstitution;
 
+    /// For PatternMatchingExpansion, which arms a match that was expanded
+    /// already is expanded again from. The initializer that a function or a
+    /// constructor uses (a default argument, a default member initializer) is
+    /// expanded in a context that does not tell whether an instantiation made
+    /// it.
+    enum class ArmsToExpand : unsigned char {
+      /// The written ones if the code around is not instantiated.
+      OfContext,
+      Written,
+      Instantiated
+    } Arms;
+
     /// The point of instantiation or synthesis within the source code.
     SourceLocation PointOfInstantiation;
 
@@ -14883,8 +14898,9 @@ public:
 
     CodeSynthesisContext()
         : Kind(TemplateInstantiation), InConstraintSubstitution(false),
-          InParameterMappingSubstitution(false), Entity(nullptr),
-          Template(nullptr), TemplateArgs(nullptr), NumTemplateArgs(0) {}
+          InParameterMappingSubstitution(false), Arms(ArmsToExpand::OfContext),
+          Entity(nullptr), Template(nullptr), TemplateArgs(nullptr),
+          NumTemplateArgs(0) {}
 
     /// Determines whether this template is an actual instantiation
     /// that should be counted toward the maximum instantiation depth.

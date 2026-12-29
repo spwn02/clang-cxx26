@@ -2021,16 +2021,18 @@ namespace {
     /// lambda in that code is part of the expansion (it is a context of its own,
     /// the only one that the transformation itself pushes).
     bool transformsExpandedMatchFromWrittenArms() const {
-      return TemplateArgs.getNumLevels() == 0 &&
-             llvm::all_of(SemaRef.CodeSynthesisContexts,
-                          [](const Sema::CodeSynthesisContext &Ctx) {
-                            return Ctx.Kind ==
-                                       Sema::CodeSynthesisContext::
-                                           PatternMatchingExpansion ||
-                                   Ctx.Kind ==
-                                       Sema::CodeSynthesisContext::
-                                           LambdaExpressionSubstitution;
-                          });
+      if (TemplateArgs.getNumLevels() != 0)
+        return false;
+      using Context = Sema::CodeSynthesisContext;
+      for (const Context &Ctx : llvm::reverse(SemaRef.CodeSynthesisContexts)) {
+        if (Ctx.Kind == Context::PatternMatchingExpansion) {
+          if (Ctx.Arms != Context::ArmsToExpand::OfContext)
+            return Ctx.Arms == Context::ArmsToExpand::Written;
+        } else if (Ctx.Kind != Context::LambdaExpressionSubstitution) {
+          return false;
+        }
+      }
+      return true;
     }
 
     void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> NewDecls) {
@@ -6715,6 +6717,22 @@ Sema::SubstStmt(Stmt *S, const MultiLevelTemplateArgumentList &TemplateArgs) {
                                     SourceLocation(),
                                     DeclarationName());
   return Instantiator.TransformStmt(S);
+}
+
+ExprResult Sema::ExpandMatchOfInitializer(MatchSelectExpr *E,
+                                          bool Instantiated) {
+  CodeSynthesisContext Ctx;
+  Ctx.Kind = CodeSynthesisContext::PatternMatchingExpansion;
+  Ctx.Arms = Instantiated ? CodeSynthesisContext::ArmsToExpand::Instantiated
+                          : CodeSynthesisContext::ArmsToExpand::Written;
+  Ctx.PointOfInstantiation = E->getMatchLoc();
+  Ctx.Entity = cast<Decl>(CurContext);
+  ScopedCodeSynthesisContext SynthesisContext(*this, Ctx);
+  LocalInstantiationScope Scope(*this);
+  MultiLevelTemplateArgumentList TemplateArgs;
+  TemplateInstantiator Instantiator(*this, TemplateArgs, E->getMatchLoc(),
+                                    DeclarationName());
+  return Instantiator.TransformExpr(E);
 }
 
 ExprResult Sema::ExpandDeferredMatchSelectExpr(MatchSelectExpr *E) {
