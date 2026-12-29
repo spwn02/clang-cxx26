@@ -200,12 +200,23 @@ public:
   LLVM_PREFERRED_TYPE(FirstCoroutineStmtKind)
   unsigned char FirstCoroutineStmtKind : 2;
 
-  /// Whether we found an immediate-escalating expression.
+  /// Whether we found a variable that makes the function an immediate one.
   bool FoundImmediateEscalatingConstruct : 1;
 
   /// Wether we're currently in a contract statement in this function scope.
 
   unsigned ContractScopeIndex = -1;
+
+  /// The immediate-escalating expressions that were found (those that are not
+  /// a subexpression of an immediate invocation, as far as that is known).
+  SmallVector<Expr *, 2> ImmediateEscalatingExprs;
+
+  /// Whether the function, if it is an immediate-escalating one, is an
+  /// immediate function.
+  bool foundImmediateEscalatingConstruct() const {
+    return FoundImmediateEscalatingConstruct ||
+           !ImmediateEscalatingExprs.empty();
+  }
 
   /// First coroutine statement in the current function.
   /// (ex co_return, co_await, co_yield)

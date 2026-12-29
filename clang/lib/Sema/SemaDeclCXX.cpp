@@ -2811,11 +2811,11 @@ bool Sema::CheckImmediateEscalatingFunctionDefinition(
   if (!getLangOpts().CPlusPlus20 || !FD->isImmediateEscalating())
     return true;
   FD->setBodyContainsImmediateEscalatingExpressions(
-      FSI->FoundImmediateEscalatingConstruct);
+      FSI->foundImmediateEscalatingConstruct());
   // [class.virtual]: an immediate virtual function (here: one that was
   // escalated) that overrides a non-immediate virtual function needs a class
   // of consteval-only type.
-  if (FSI->FoundImmediateEscalatingConstruct && !FD->isConsteval())
+  if (FSI->foundImmediateEscalatingConstruct() && !FD->isConsteval())
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
         MD && MD->isVirtual() && !MD->getParent()->isConstevalOnly())
       for (const CXXMethodDecl *V : MD->overridden_methods())
@@ -2824,7 +2824,7 @@ bool Sema::CheckImmediateEscalatingFunctionDefinition(
           Diag(V->getLocation(), diag::note_overridden_virtual_function);
           return false;
         }
-  if (FSI->FoundImmediateEscalatingConstruct) {
+  if (FSI->foundImmediateEscalatingConstruct()) {
     auto it = UndefinedButUsed.find(FD->getCanonicalDecl());
     if (it != UndefinedButUsed.end()) {
       Diag(it->second, diag::err_immediate_function_used_before_definition)

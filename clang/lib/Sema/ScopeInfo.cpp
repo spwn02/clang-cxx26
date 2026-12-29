@@ -41,6 +41,7 @@ void FunctionScopeInfo::Clear() {
   FirstSEHTryLoc = SourceLocation();
   FirstVLALoc = SourceLocation();
   FoundImmediateEscalatingConstruct = false;
+  ImmediateEscalatingExprs.clear();
   ContractScopeIndex = -1;
 
   // Coroutine state

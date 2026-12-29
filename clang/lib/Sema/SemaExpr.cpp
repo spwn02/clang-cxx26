@@ -20623,12 +20623,42 @@ void Sema::MarkExpressionAsImmediateEscalating(Expr *E) {
          "immediate escalating context");
   E = E->IgnoreImplicit();
   if (auto *Call = dyn_cast<CallExpr>(E); Call && Call->getCallee())
-    Call->getCallee()->IgnoreImplicit()->setIsImmediateEscalating(true);
-  else
-    E->setIsImmediateEscalating(true);
+    E = Call->getCallee()->IgnoreImplicit();
+  E->setIsImmediateEscalating(true);
 
   if (FunctionScopeInfo *FI = getCurFunction())
-    FI->FoundImmediateEscalatingConstruct = true;
+    FI->ImmediateEscalatingExprs.push_back(E);
+}
+
+/// \p Invocation is an immediate invocation that is a constant expression: what
+/// is a subexpression of it is not immediate-escalating ([expr.const]), also
+/// where it is an immediate invocation that is no constant expression itself
+/// (the call of `make` in `length(make())` returns an object that owns memory).
+static void forgetImmediateEscalatingIn(Expr *Invocation,
+                                        FunctionScopeInfo &Function) {
+  if (Function.ImmediateEscalatingExprs.empty())
+    return;
+  struct Finder : DynamicRecursiveASTVisitor {
+    llvm::SmallPtrSet<const Expr *, 4> Found;
+    Finder() {
+      ShouldVisitImplicitCode = true;
+      ShouldVisitCaseConditionInstantiations = true;
+    }
+    bool VisitExpr(Expr *E) override {
+      if (E->isImmediateEscalating())
+        Found.insert(E);
+      return true;
+    }
+    // (The body of a lambda is another function.)
+    bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
+  } Search;
+  Search.TraverseStmt(Invocation);
+  llvm::erase_if(Function.ImmediateEscalatingExprs, [&](Expr *E) {
+    if (!Search.Found.contains(E))
+      return false;
+    E->setIsImmediateEscalating(false);
+    return true;
+  });
 }
 
 namespace {
@@ -20721,10 +20751,14 @@ ExprResult Sema::CheckForImmediateInvocation(ExprResult E, FunctionDecl *Decl) {
     return false;
   };
 
-  if (!E.get()->isValueDependent() &&
+  const bool CanEscalate =
+      !E.get()->isValueDependent() &&
       !ExprEvalContexts.back().IsSynthesizedConstexprVarInitContext &&
-      ExprEvalContexts.back().InImmediateEscalatingFunctionContext &&
-      !CheckConstantExpressionAndKeepResult()) {
+      ExprEvalContexts.back().InImmediateEscalatingFunctionContext;
+  if (CanEscalate && CheckConstantExpressionAndKeepResult()) {
+    if (FunctionScopeInfo *FI = getCurFunction())
+      forgetImmediateEscalatingIn(E.get(), *FI);
+  } else if (CanEscalate) {
     MarkExpressionAsImmediateEscalating(E.get());
     // Ordinarily this escalation is the only diagnosis this call needs --
     // evaluating the outer escalating call will naturally surface this
