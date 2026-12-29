@@ -2733,6 +2733,9 @@ public:
   /// The names in the class or enumeration \p D, and in the ones that it was
   /// instantiated from: what is instantiated when it is needed (a constraint, a
   /// default member initializer, an exception specification) is in those only.
+  ///
+  /// The nested classes that are defined after a local class are of the entity
+  /// that the class is.
   void collect(TagDecl *D) {
     // (Any of them can name another, that the copy has not declared yet
     // either.)
@@ -2749,6 +2752,25 @@ public:
     }
     for (TagDecl *Tag : Tags)
       TraverseDecl(Tag);
+    for (TagDecl *Tag : Tags)
+      forEachMemberDefinedLater(Tag, [&](TagDecl *Member) {
+        if (!Definitions.contains(Member->getCanonicalDecl()))
+          collect(Member);
+      });
+  }
+
+  /// Calls \p Visit for each nested class and enumeration of the local class
+  /// \p D that is defined after \p D.
+  static void
+  forEachMemberDefinedLater(TagDecl *D,
+                            llvm::function_ref<void(TagDecl *)> Visit) {
+    if (!D->getParentFunctionOrMethod())
+      return;
+    for (Decl *Member : D->decls())
+      if (auto *Tag = dyn_cast<TagDecl>(Member))
+        if (TagDecl *Definition = Tag->getDefinition();
+            Definition && Definition->isOutOfLine())
+          Visit(Definition);
   }
 
   /// The names in the lambda-expression \p Lambda.
@@ -3477,7 +3499,16 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
   // once where it is written: the body is substituted for each iteration, which
   // declares the class again (and the copies of the handler that the iteration
   // makes share that one).
+  //
+  // A nested class that is defined after its class is of the entity that the
+  // class is.
   const DeclContext *TagContext = D->getDeclContext();
+  auto *LocalTag = dyn_cast<TagDecl>(D);
+  if (LocalTag && D->isOutOfLine() && D->getParentFunctionOrMethod())
+    while (auto *Class = dyn_cast<CXXRecordDecl>(TagContext)) {
+      LocalTag = const_cast<CXXRecordDecl *>(Class);
+      TagContext = Class->getDeclContext();
+    }
   bool InExpansionBody = false;
   while (isa<ExpansionStmtDecl>(TagContext)) {
     TagContext = TagContext->getParent();
@@ -3494,9 +3525,11 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
       // A class that is declared before it is defined is the class that is
       // defined: the declaration is of the entity that the definition makes
       // for the types that the copy has, one entity for each.
-      TagDecl *Defined = Tag->getDefinition();
+      TagDecl *Defined = LocalTag->getDefinition();
+      if (!Defined)
+        Defined = LocalTag;
       NamesThatTheCopyDeclaresAgain Names(SemaRef);
-      Names.collect(Defined ? Defined : Tag);
+      Names.collect(Defined);
       if (Names.Shareable) {
         // The types of the bases and the members that the class has make it
         // another class for a copy where they name something of the copy in a
@@ -3507,15 +3540,20 @@ Decl *TemplateInstantiator::TransformDefinition(SourceLocation Loc, Decl *D) {
           Names.addType(T.isNull() || T->isDependentType() ? QualType() : T);
         };
         AddType(QualType());
-        if (auto *Record = dyn_cast<CXXRecordDecl>(Defined ? Defined : Tag);
-            Record && Record->hasDefinition()) {
-          for (const CXXBaseSpecifier &Base : Record->bases())
-            AddType(Base.getType());
-          for (const FieldDecl *Field : Record->fields())
-            AddType(Field->getType());
-        } else if (auto *Enum = dyn_cast<EnumDecl>(Defined ? Defined : Tag)) {
-          AddType(Enum->getIntegerType());
-        }
+        auto AddTypesOf = [&](TagDecl *Of, auto &Self) -> void {
+          if (auto *Record = dyn_cast<CXXRecordDecl>(Of);
+              Record && Record->hasDefinition()) {
+            for (const CXXBaseSpecifier &Base : Record->bases())
+              AddType(Base.getType());
+            for (const FieldDecl *Field : Record->fields())
+              AddType(Field->getType());
+          } else if (auto *Enum = dyn_cast<EnumDecl>(Of)) {
+            AddType(Enum->getIntegerType());
+          }
+          NamesThatTheCopyDeclaresAgain::forEachMemberDefinedLater(
+              Of, [&](TagDecl *Member) { Self(Member, Self); });
+        };
+        AddTypesOf(Defined, AddTypesOf);
         // (Nor is the class that is still a dependent type, in a copy that is
         // made where the code of an outer pattern is parsed, the one of the
         // copies that are made when that pattern is expanded.)
@@ -6295,6 +6333,12 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
 
       CXXRecordDecl *Pattern = Record->getInstantiatedFromMemberClass();
       assert(Pattern && "Missing instantiated-from-template information");
+
+      // A nested class of a local class that is defined after that class is
+      // instantiated where it is defined.
+      if (const CXXRecordDecl *Def = Pattern->getDefinition();
+          Def && Def->isOutOfLine() && Def->getParentFunctionOrMethod())
+        continue;
 
       if (!Record->getDefinition()) {
         if (!Pattern->getDefinition()) {

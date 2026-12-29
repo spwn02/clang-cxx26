@@ -392,12 +392,15 @@ static bool SubstQualifier(Sema &SemaRef, const DeclT *OldDecl, DeclT *NewDecl,
   if (!OldDecl->getQualifierLoc())
     return false;
 
-  assert((NewDecl->getFriendObjectKind() ||
+  // (A nested class of a local class can be defined in the function.)
+  bool IsLocal =
+      isa<TagDecl>(OldDecl) && OldDecl->getParentFunctionOrMethod() != nullptr;
+  assert((NewDecl->getFriendObjectKind() || IsLocal ||
           !OldDecl->getLexicalDeclContext()->isDependentContext()) &&
          "non-friend with qualified name defined in dependent context");
   Sema::ContextRAII SavedContext(
       SemaRef,
-      const_cast<DeclContext *>(NewDecl->getFriendObjectKind()
+      const_cast<DeclContext *>(NewDecl->getFriendObjectKind() || IsLocal
                                     ? NewDecl->getLexicalDeclContext()
                                     : OldDecl->getLexicalDeclContext()));
 
@@ -1499,8 +1502,10 @@ static DeclT *getPreviousDeclForInstantiation(DeclT *D) {
   // If the declaration is within a class, and the previous declaration was
   // merged from a different definition of that class, then we don't have a
   // previous declaration for the purpose of template instantiation.
+  // (A member of a local class that is defined after the class is not.)
   if (Result && isa<CXXRecordDecl>(D->getDeclContext()) &&
-      D->getLexicalDeclContext() != Result->getLexicalDeclContext())
+      D->getLexicalDeclContext() != Result->getLexicalDeclContext() &&
+      !D->getParentFunctionOrMethod())
     return nullptr;
 
   return Result;
@@ -2783,6 +2788,10 @@ Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
   if (instantiationDependsOnPattern(SemaRef, D, Owner) ||
       isPartlySubstituted(SemaRef, Owner, TemplateArgs))
     Enum->setDependsOnPattern();
+  if (PrevDecl && D->isOutOfLine() && D->getParentFunctionOrMethod()) {
+    Enum->setDeclContext(PrevDecl->getDeclContext());
+    Enum->setLexicalDeclContext(Owner);
+  }
   if (D->isFixed()) {
     if (TypeSourceInfo *TI = D->getIntegerTypeSourceInfo()) {
       // If we have type source information for the underlying type, it means it
@@ -3303,6 +3312,13 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
   if (!D->isLambda() && (instantiationDependsOnPattern(SemaRef, D, Owner) ||
                          isPartlySubstituted(SemaRef, Owner, TemplateArgs)))
     Record->setDependsOnPattern();
+  // A nested class of a local class, defined after that class.
+  bool IsOutOfLocalClass =
+      PrevDecl && D->isOutOfLine() && D->getParentFunctionOrMethod();
+  if (IsOutOfLocalClass) {
+    Record->setDeclContext(PrevDecl->getDeclContext());
+    Record->setLexicalDeclContext(Owner);
+  }
 
   // The members of a class in the declaration of a template are instantiated
   // with the arguments that the class is: none of the contexts of it has them.
@@ -3376,7 +3392,7 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
 
     // For nested local classes, we will instantiate the members when we
     // reach the end of the outermost (non-nested) local class.
-    if (!D->isCXXClassMember())
+    if (!D->isCXXClassMember() || IsOutOfLocalClass)
       SemaRef.InstantiateClassMembers(D->getLocation(), Record, TemplateArgs,
                                       TSK_ImplicitInstantiation);
 
