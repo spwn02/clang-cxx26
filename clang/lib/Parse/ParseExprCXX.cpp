@@ -4621,6 +4621,9 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   // what the copies diagnose, the parse has diagnosed.
   Sema::CaseCodeDiagnosticsScope CopiedCode(
       Actions, Sema::CaseCodeDiagnosticsScope::Record);
+  // A match in the condition of a statement is not its outermost block: the
+  // names that the condition declares can be declared again in the match.
+  ParseScope AroundMatch(this, Scope::NoScope);
   ParseScope MatchScope(this, Scope::DeclScope);
   // The variables of the match belong to it, not to the namespace or the class
   // it is written in.
