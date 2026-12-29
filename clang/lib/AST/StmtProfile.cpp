@@ -4240,10 +4240,9 @@ void StmtProfiler::VisitMatchSelectExpr(const MatchSelectExpr *S) {
             : S->getSubject());
   VisitType(S->getType());
   // (The type of a match that depends on a template parameter does not tell
-  // `-> auto` from `-> decltype(auto)`.)
+  // `-> auto` from `-> auto &&` or `-> decltype(auto)`.)
   if (TypeLoc Written = S->getOrigResultType())
-    if (const AutoType *Auto = Written.getType()->getContainedAutoType())
-      ID.AddBoolean(Auto->isDecltypeAuto());
+    VisitType(Written.getType());
   ID.AddBoolean(S->isConstexpr());
   ID.AddBoolean(S->isStatement());
   ID.AddInteger(S->getNumPreambleStatements());
