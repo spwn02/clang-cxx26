@@ -13,7 +13,11 @@ void conditions(int x, P p) {
   if (x > 1 and true) {}
   if (case [auto v, 0] = p and true) {}
   if (match (x, case 1)) {}
+  switch (x && 1) {}
 }
+
+namespace N { struct A {}; int match(A, int second); }
+int call(N::A a, int x) { return match(a, 1); }
 
 // RUN: %clang_cc1 -std=c++29 -fsyntax-only -code-completion-patterns -code-completion-at=%s:7:7 %s -o - | FileCheck -check-prefix=CONDITION %s
 // RUN: %clang_cc1 -std=c++29 -fsyntax-only -code-completion-patterns -code-completion-at=%s:8:18 %s -o - | FileCheck -check-prefix=CONDITION %s
@@ -37,3 +41,11 @@ void conditions(int x, P p) {
 // NONE-NOT: COMPLETION: {{(Pattern : )?}}case
 // NONE: COMPLETION: x : [#int#]x
 // NONE-NOT: COMPLETION: {{(Pattern : )?}}case
+
+// `match` is also the name of a function here.
+// RUN: %clang_cc1 -std=c++29 -fsyntax-only -code-completion-patterns -code-completion-at=%s:20:43 %s -o - | FileCheck -check-prefix=CALL %s
+// CALL-DAG: COMPLETION: case{{$}}
+// CALL-DAG: COMPLETION: x : [#int#]x
+// CALL-DAG: OVERLOAD: [#int#]match(A, <#int second#>)
+
+// RUN: %clang_cc1 -std=c++29 -fsyntax-only -code-completion-patterns -code-completion-at=%s:16:16 %s -o - | FileCheck -check-prefix=NONE %s

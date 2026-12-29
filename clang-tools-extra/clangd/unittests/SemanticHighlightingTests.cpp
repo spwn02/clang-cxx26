@@ -368,6 +368,7 @@ TEST(SemanticHighlighting, PatternMatching) {
   // The variables a pattern declares are local variable definitions, and
   // their uses are local variables.
   checkHighlightings(R"cpp(
+      #define $Macro_decl[[ONE]] 1
       struct $Class_def[[P]] { int $Field_decl[[a]], $Field_decl[[b]]; };
       int $Function_def[[f]](int $Parameter_def[[x]], $Class[[P]] $Parameter_def[[p]]) {
         if ($Keyword[[case]] [0, $Primitive_deduced_defaultLibrary[[auto]] $LocalVariable_def[[b]]] = $Parameter[[p]])
@@ -376,6 +377,11 @@ TEST(SemanticHighlighting, PatternMatching) {
           return 1;
         while ($Keyword[[case]] [0, 1] or [1, 0] = $Parameter[[p]] $Operator[[and]] $Keyword[[case]] 2 = $Parameter[[x]])
           return 2;
+        int $LocalVariable_def[[r]][2] = {};
+        for ($Keyword[[case]] 1 : $LocalVariable[[r]])
+          return 3;
+        if ($Keyword[[match]] ($Parameter[[x]], $Keyword[[case]] $Macro[[ONE]]))
+          return 4;
         return $Keyword[[match]] ($Parameter[[x]]) {
           case $Primitive_deduced_defaultLibrary[[auto]] $LocalVariable_def[[y]] if ($LocalVariable[[y]] $Operator[[>]] 5) => $LocalVariable[[y]];
           case _ => 0;

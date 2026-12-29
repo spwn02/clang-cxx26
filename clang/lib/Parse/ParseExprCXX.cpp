@@ -5190,8 +5190,18 @@ ExprResult Parser::ParseMatchTestExpression() {
       break;
     if (Tok.is(tok::code_completion)) {
       cutOffParsing();
+      // This is a call as well if a function `match` is associated with the
+      // types of the arguments.
+      Expr *Function = UnresolvedLookupExpr::Create(
+          Actions.Context, /*NamingClass=*/nullptr, NestedNameSpecifierLoc(),
+          DeclarationNameInfo(Ident_match, MatchLoc), /*RequiresADL=*/true,
+          UnresolvedSetIterator(), UnresolvedSetIterator(),
+          /*KnownDependent=*/false, /*KnownInstantiationDependent=*/false);
+      QualType PreferredType =
+          Actions.CodeCompletion().ProduceCallSignatureHelp(
+              Function, Subjects, Parens.getOpenLocation());
       Actions.CodeCompletion().CodeCompleteExpression(
-          getCurScope(), QualType(), /*IsParenthesized=*/false,
+          getCurScope(), PreferredType, /*IsParenthesized=*/false,
           SemaCodeCompletion::CaseConditionStart::Operand);
       return ExprError();
     }

@@ -673,9 +673,11 @@ public:
   }
   const SourceManager &getSourceManager() const { return SourceMgr; }
 
-  /// The token that is written in the main file before the one at \p Loc.
+  /// The token that is written in the main file before the one at \p Loc, or
+  /// before the macro that it comes from.
   const syntax::Token *getTokenBefore(SourceLocation Loc) const {
-    if (Loc.isInvalid() || !Loc.isFileID() || !isInsideMainFile(Loc, SourceMgr))
+    Loc = SourceMgr.getFileLoc(Loc);
+    if (Loc.isInvalid() || !isInsideMainFile(Loc, SourceMgr))
       return nullptr;
     auto Tokens = TB.spelledTokens(SourceMgr.getMainFileID());
     auto *Next = llvm::partition_point(
@@ -1362,6 +1364,10 @@ void highlightReference(
         OnName) {
   for (const NamedDecl *Decl : R.Targets) {
     if (!canHighlightName(Decl->getDeclName()))
+      continue;
+    // Nobody wrote the name of a variable that stands for something else: the
+    // element of `for (case P : range)` is at the `case`.
+    if (isa<VarDecl>(Decl) && Decl->isImplicit())
       continue;
     // The class owns the token, not the constructor declared at it.
     if (R.IsDecl && isMemberAtClassName(Decl))

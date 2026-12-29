@@ -596,7 +596,9 @@ ExprResult Parser::ParseRHSExprOfBinaryExpression(
     Actions.CodeCompletion().CodeCompleteExpression(
         getCurScope(), PreferredType.get(Tok.getLocation()),
         /*IsParenthesized=*/false,
-        SemaCodeCompletion::CaseConditionStart::Condition);
+        CaseState->ConditionKind == Sema::ConditionKind::Switch
+            ? SemaCodeCompletion::CaseConditionStart::None
+            : SemaCodeCompletion::CaseConditionStart::Condition);
     RHS = ExprError();
   } else if (getLangOpts().CPlusPlus11 && Tok.is(tok::l_brace)) {
     RHS = ParseBraceInitializer();
