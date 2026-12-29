@@ -657,6 +657,20 @@ PathDiagnosticLocation::createDeclEnd(const LocationContext *LC,
   return PathDiagnosticLocation(L, SM, SingleLocK);
 }
 
+/// The place in a match or a case condition where the block \p B branches: the
+/// condition of a guard, or the whole expression if the block tests a pattern.
+/// Null for any other block.
+static const Stmt *getBranchOfMatch(const CFGBlock *B) {
+  const Stmt *Terminator = B->getTerminatorStmt();
+  if (!isa_and_nonnull<MatchSelectExpr, MatchTestExpr, CaseConditionExpr>(
+          Terminator))
+    return nullptr;
+  for (CFGElement Element : llvm::reverse(*B))
+    if (auto Last = Element.getAs<CFGStmt>())
+      return isa<Expr>(Last->getStmt()) ? Last->getStmt() : Terminator;
+  return Terminator;
+}
+
 PathDiagnosticLocation
 PathDiagnosticLocation::create(const ProgramPoint& P,
                                const SourceManager &SMng) {
@@ -671,6 +685,8 @@ PathDiagnosticLocation::create(const ProgramPoint& P,
 
     } else {
       S = BSrc->getTerminatorCondition();
+      if (!S)
+        S = getBranchOfMatch(BSrc);
       if (!S) {
         // If the BlockEdge has no terminator condition statement but its
         // source is the entry of the CFG (e.g. a checker crated the branch at
