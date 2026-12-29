@@ -11751,9 +11751,28 @@ public:
     return StmtVisitorTy::Visit(E->getSelectedExpr());
   }
 
+  /// The variables that the init-statement of a match expression, or the
+  /// condition of a guard, declares are created by the evaluation of the match.
+  /// In a constant expression that is no function call they belong to the
+  /// function around it, which is not the one that is evaluated ('void f() {
+  /// static_assert(match (int q = 4; q) {...}); }').
+  void registerMatchLocal(const VarDecl *VD) {
+    const FunctionDecl *Callee = Info.CurrentCall->Callee;
+    if (VD->hasLocalStorage() &&
+        !(Callee && Callee->Equals(skipExpansionStmts(VD->getDeclContext()))))
+      Info.MatchExprLocalVarDecls.insert(VD);
+  }
+  void registerMatchLocals(const Stmt *Init) {
+    if (const auto *DS = dyn_cast<DeclStmt>(Init))
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D))
+          registerMatchLocal(VD);
+  }
+
   bool VisitMatchSelectExpr(const MatchSelectExpr *E) {
     BlockScopeRAII MatchScope(Info);
     if (const Stmt *Init = E->getInitStmt()) {
+      registerMatchLocals(Init);
       APValue InitValue;
       StmtResult InitResult = {InitValue, nullptr};
       if (EvaluateStmt(InitResult, Info, Init) != ESR_Succeeded)
@@ -11796,12 +11815,15 @@ public:
                                        Info, ProjectionCache))
         return false;
       if (Result && Case.Guard.Init) {
+        registerMatchLocals(Case.Guard.Init);
         APValue InitValue;
         StmtResult InitResult = {InitValue, nullptr};
         if (EvaluateStmt(InitResult, Info, Case.Guard.Init) != ESR_Succeeded)
           return false;
       }
       if (Result && Case.Guard.Condition) {
+        if (const VarDecl *VD = Case.Guard.ConditionVariable)
+          registerMatchLocal(VD);
         if (!EvaluateCond(Info, Case.Guard.ConditionVariable,
                           Case.Guard.Condition, Result))
           return false;
