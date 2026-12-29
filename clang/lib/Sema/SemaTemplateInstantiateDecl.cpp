@@ -8229,7 +8229,7 @@ static bool typeUsesTemplateParametersFromLevel(QualType T, unsigned Level) {
 
 /// The member of a class as it was parsed that \p D was instantiated from,
 /// however many instantiations of classes are between them, or \p D.
-static const NamedDecl *getOriginalOfMember(const ASTContext &Context,
+static const NamedDecl *getOriginalOfMember(ASTContext &Context,
                                             const NamedDecl *D) {
   while (true) {
     const NamedDecl *Pattern = nullptr;
@@ -8247,6 +8247,13 @@ static const NamedDecl *getOriginalOfMember(const ASTContext &Context,
              Field && !Field->getDeclName())
       Pattern = Context.getInstantiatedFromUnnamedFieldDecl(
           const_cast<FieldDecl *>(Field));
+    else if (auto *Shadow = dyn_cast<UsingShadowDecl>(D))
+      Pattern = Context.getInstantiatedFromUsingShadowDecl(
+          const_cast<UsingShadowDecl *>(Shadow));
+    else if (isa<UsingDecl, UnresolvedUsingValueDecl,
+                 UnresolvedUsingTypenameDecl>(D))
+      Pattern =
+          Context.getInstantiatedFromUsingDecl(const_cast<NamedDecl *>(D));
     if (!Pattern || Pattern == D)
       return D;
     D = Pattern;
@@ -8648,7 +8655,11 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       if (Original != D)
         for (Decl *Member : ParentDC->decls()) {
           auto *Named = dyn_cast<NamedDecl>(Member);
-          if (Named && Named->getKind() == D->getKind() &&
+          if (Named &&
+              (Named->getKind() == D->getKind() ||
+               (isa<UsingDecl>(Named) &&
+                isa<UnresolvedUsingValueDecl, UnresolvedUsingTypenameDecl>(
+                    D))) &&
               getOriginalOfMember(Context, Named) == Original) {
             Result = Named;
             break;
