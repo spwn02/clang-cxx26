@@ -98,6 +98,6 @@ template <int... Ns> int in_lambda_attribute() {
 template <int... Ns> int lambda_in_do() {
   return do -> int { do_return [] { return Ns; }(); }; // expected-error {{expression contains unexpanded parameter pack 'Ns'}}
 }
-int pack_of_the_lambda() {
-  return [](auto... x) { return do -> int { int k = x; do_return k; }; }(1); // expected-error {{initializer contains unexpanded parameter pack 'x'}}
+void pack_of_the_lambda() {
+  [](auto... x) { return do -> int { int k = x; do_return k; }; }(1); // expected-error {{expression contains unexpanded parameter pack 'x'}}
 }
