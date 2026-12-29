@@ -6996,6 +6996,9 @@ TreeTransform<Derived>::TransformConstantArrayType(TypeLocBuilder &TLB,
         SemaRef, Sema::ExpressionEvaluationContext::ConstantEvaluated);
     NewSize = getDerived().TransformExpr(OldSize).template getAs<Expr>();
     NewSize = SemaRef.ActOnConstantExpression(NewSize).get();
+    // The bound is a full-expression.
+    if (NewSize && SemaRef.getLangOpts().CPlusPlus11)
+      NewSize = SemaRef.MaybeCreateExprWithCleanups(NewSize);
   }
 
   QualType Result = TL.getType();
@@ -7123,6 +7126,9 @@ TreeTransform<Derived>::TransformDependentSizedArrayType(TypeLocBuilder &TLB,
   sizeResult = SemaRef.ActOnConstantExpression(sizeResult);
   if (sizeResult.isInvalid())
     return QualType();
+  // The bound is a full-expression.
+  if (sizeResult.isUsable() && SemaRef.getLangOpts().CPlusPlus11)
+    sizeResult = SemaRef.MaybeCreateExprWithCleanups(sizeResult);
 
   Expr *size = sizeResult.get();
 

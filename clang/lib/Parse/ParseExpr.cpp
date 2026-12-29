@@ -179,8 +179,13 @@ ExprResult Parser::ParseArrayBoundExpression() {
       break;
     Iter->InConditionallyConstantEvaluateContext = true;
   }
-  return ParseConstantExpressionInExprEvalContext(
+  ExprResult Bound = ParseConstantExpressionInExprEvalContext(
       TypoCorrectionTypeBehavior::AllowNonTypes);
+  // The bound is a full-expression: it destroys its temporaries. (C++98 has no
+  // constant expression with an object of a class.)
+  if (Bound.isUsable() && getLangOpts().CPlusPlus11)
+    Bound = Actions.MaybeCreateExprWithCleanups(Bound);
+  return Bound;
 }
 
 ExprResult Parser::ParseCaseExpression(SourceLocation CaseLoc) {
