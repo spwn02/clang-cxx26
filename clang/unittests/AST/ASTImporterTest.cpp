@@ -10703,9 +10703,8 @@ TEST_P(ASTImporterOptionSpecificTestBase, ImportDeclarationWithContracts) {
   ASSERT_TRUE(To->hasContracts());
 }
 
-// Test that a non-template function with an placeholder return type has its
-// return type and contracts rebuilt prior to export (because we can't/don't
-// export that representation).
+// Test that the result name of a non-template function with a placeholder return
+// type has the deduced type.
 TEST_P(ASTImporterOptionSpecificTestBase, AutoResultName) {
   Decl *FromTU = getTuDecl("auto foo(const int x) __post(r : r) { return x; }",
                            Lang_CXX23);
@@ -10716,7 +10715,6 @@ TEST_P(ASTImporterOptionSpecificTestBase, AutoResultName) {
   ASSERT_TRUE(To->hasContracts());
   ContractSpecifierDecl *CSD = To->getContracts();
   ASSERT_TRUE(CSD->hasCanonicalResultName());
-  EXPECT_FALSE(CSD->hasInventedPlaceholdersTypes());
   const ResultNameDecl *RND = CSD->getCanonicalResultName();
   EXPECT_TRUE(RND->getType()->isIntegerType());
 }

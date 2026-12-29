@@ -53,7 +53,8 @@ template <class U> struct Box {
   friend int ds(int a) pre([&](int x) -> bool { return x > a; }(0));
 };
 
-// The text that is not the same is not the same predicate.
+// The text that is not the same is not the same predicate (which is told when
+// the template is instantiated: what a lambda in it is depends on that).
 template <class U> int c5(U q) {
   int bs(int a) pre([&] { return a > 1; }()); // expected-error {{function redeclaration differs in contract specifier sequence}}
   return bs(int(q));
@@ -76,5 +77,5 @@ int use() {
   Other<int> o;
   (void)b;
   (void)o;
-  return c1(1) + c2(5) + c3(2) + c4(3) + c7(1);
+  return c1(1) + c2(5) + c3(2) + c4(3) + c7(1) + c5(1) + c6(1) + c8(1);
 }

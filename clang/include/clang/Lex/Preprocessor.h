@@ -1881,6 +1881,19 @@ public:
   }
 
   bool LexAfterModuleImport(Token &Result);
+
+  /// The parser is at the 'import' of an import directive, and reads tokens
+  /// that it has saved before it goes on. Returns whether the tokens that are
+  /// lexed next were part of the directive; if so, resumeModuleImport() makes
+  /// them that again when the parser is back at the 'import'.
+  bool suspendModuleImport() {
+    if (CurLexerCallback != CLK_LexAfterModuleImport)
+      return false;
+    recomputeCurLexerKind();
+    return true;
+  }
+  void resumeModuleImport() { CurLexerCallback = CLK_LexAfterModuleImport; }
+
   void CollectPpImportSuffix(SmallVectorImpl<Token> &Toks);
 
   void makeModuleVisible(Module *M, SourceLocation Loc,

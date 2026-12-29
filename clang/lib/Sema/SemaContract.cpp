@@ -272,12 +272,12 @@ StmtResult Sema::ActOnContractAssert(ContractKind CK, SourceLocation KeywordLoc,
   return ActOnFinishFullStmt(Res.get());
 }
 
-/// The type that stands for the type of a result name until the return type is
-/// deduced: the placeholder \p T is (a deduced return type 'auto' or
-/// 'decltype(auto)', with qualifiers, or a reference or a pointer to it:
-/// 'auto &', 'const auto &', 'auto &&', 'auto *') made dependent, so that what
-/// uses the result name is not analyzed for a type that it does not have yet.
-/// Null when \p T holds no placeholder.
+/// The type that stands for the type of a result name in a template whose
+/// return type is deduced: the placeholder \p T is (a deduced return type
+/// 'auto' or 'decltype(auto)', with qualifiers, or a reference or a pointer to
+/// it: 'auto &', 'const auto &', 'auto &&', 'auto *') made dependent, so that
+/// what uses the result name is not analyzed for a type that it does not have
+/// yet. Null when \p T holds no placeholder.
 static QualType inventResultNamePlaceholder(ASTContext &Context, QualType T) {
   if (T->isUndeducedAutoType())
     return Context.getQualifiedType(
@@ -301,11 +301,9 @@ static QualType inventResultNamePlaceholder(ASTContext &Context, QualType T) {
 
 /// ActOnResultNameDeclarator - Called from Parser::ParseFunctionDeclarator()
 /// to introduce parameters into function prototype scope.
-ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
-                                                QualType RetType,
-                                                SourceLocation IDLoc,
-                                                IdentifierInfo *II,
-                                                unsigned FunctionScopeDepth) {
+ResultNameDecl *Sema::ActOnResultNameDeclarator(
+    ContractKind CK, Scope *S, QualType RetType, SourceLocation IDLoc,
+    IdentifierInfo *II, unsigned FunctionScopeDepth, SourceRange RetTypeRange) {
   // assert(S && S->isContractAssertScope() && "Invalid scope for result name");
   assert(II && "ResultName requires an identifier");
 
@@ -317,24 +315,33 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
     RetType = Context.IntTy;
     Diag(IDLoc, diag::err_void_result_name) << II;
     IsInvalid = true;
+  } else if (!RetType->isDependentType() && RetType->isUndeducedType()) {
+    if (CurContext->isDependentContext() ||
+        (S && (getTemplateDepth(S) != 0 || isInScopeOfDependentParameter(S)))) {
+      // The type is known when the template is instantiated.
+      RetType = inventResultNamePlaceholder(Context, RetType);
+    } else {
+      // [dcl.contract.res]p2:
+      //   When the declared return type of a non-templated function contains a
+      //   placeholder type, a postcondition-specifier with a
+      //   result-name-introducer shall be present only on a definition.
+      // (The one of a definition is parsed when the type is known.)
+      if (S) {
+        Diag(IDLoc, diag::err_auto_result_name_on_non_def_decl) << II;
+        Diag(RetTypeRange.getBegin(), diag::note_function_return_type)
+            << RetTypeRange;
+      }
+      RetType = Context.IntTy;
+      IsInvalid = true;
+    }
   }
 
-  // If needed, invent a fake placeholder type to represent the result name.
-  // This is needed when we encounter a deduced return type on a non-template
-  // function. We'll replace this once we've completed the function definition
-  // (which must be attached to this declaration).
-  QualType InventedType;
-  if (!RetType->isDependentType())
-    InventedType = inventResultNamePlaceholder(Context, RetType);
-  bool HasInventedPlaceholderTypes = !InventedType.isNull();
-  if (HasInventedPlaceholderTypes)
-    RetType = InventedType;
   auto *New = ResultNameDecl::Create(Context, CurContext, IDLoc, II, RetType,
-                                     nullptr, HasInventedPlaceholderTypes, FunctionScopeDepth);
+                                     nullptr, FunctionScopeDepth);
 
-  // The result name of a void function was given another type to have a node
-  // (above): it is invalid (it is diagnosed), so that what uses it is not
-  // diagnosed again for a type that it does not have.
+  // The result name that was given another type to have a node (above) is
+  // invalid, so that what uses it is not diagnosed again for a type that it
+  // does not have.
   if (IsInvalid)
     New->setInvalidDecl();
 
@@ -386,11 +393,10 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
 
   assert(!S || S->isContractAssertScope());
 
-  // Add the parameter declaration into this scope. A result name that is made
-  // for a contract that is rebuilt has no scope: it is not found by name (the
-  // rebuilt code refers to it), and nothing would take it out of the chain of
-  // the declarations that the name finds, where it would hide the declaration
-  // of the same name that the function is in for the rest of the function.
+  // Add the result name to its scope. The one of a contract that is
+  // instantiated has no scope: it is not found by name (the instantiated code
+  // refers to it), and nothing would take it out of the declarations that the
+  // name finds.
   if (S) {
     S->AddDecl(New);
     IdResolver.AddDecl(New);
@@ -400,27 +406,6 @@ ResultNameDecl *Sema::ActOnResultNameDeclarator(ContractKind CK, Scope *S,
 }
 
 using ContractScopeRecord = Sema::ContractScopeRecord;
-
-/// Whether the specifier of \p FD is one that was written on a declaration of
-/// \p FD. The member of a class template is instantiated with the specifier of
-/// the member of the template, shared with it until the specifier is
-/// substituted at the first use; when that member is explicitly specialized,
-/// the implicit instantiation is still the first declaration of the chain, and
-/// is marked as an explicit specialization, with the specifier of the template
-/// that has no effect on the specialization ([temp.expl.spec]p12). The
-/// declaration context of that specifier cannot tell them apart: the
-/// instantiation takes the specifier over (setContracts), so it is the one of
-/// the instantiation that was made last.
-static bool hasWrittenContracts(const FunctionDecl *FD) {
-  ContractSpecifierDecl *CSD = FD->getContracts();
-  if (!CSD)
-    return false;
-  if (const FunctionDecl *Pattern = FD->getInstantiatedFromMemberFunction())
-    for (const FunctionDecl *Redecl : Pattern->redecls())
-      if (Redecl->getContracts() == CSD)
-        return false;
-  return true;
-}
 
 bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
                                            FunctionDecl *NewDecl) {
@@ -455,7 +440,7 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
       if (P == NewDecl)
         continue;
       if (P->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
-          hasWrittenContracts(P))
+          P->getDeclForContracts() == P)
         OrigDecl = P;
       if (!P->isFirstDecl())
         FirstWritten = P;
@@ -468,7 +453,39 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
       return false;
   } else {
     OrigDecl = OldDecl->getCanonicalDecl();
+    // (The first declaration of a member template that is specialized is the
+    // one that the instantiation of the class made.)
+    if (const FunctionTemplateDecl *Template =
+            OldDecl->getDescribedFunctionTemplate();
+        Template && Template->isMemberSpecialization())
+      for (FunctionDecl *P = OldDecl; !P->isFirstDecl();
+           P = P->getPreviousDecl())
+        OrigDecl = P;
   }
+
+  // (Two instantiations of a class template can declare one friend, with the
+  // specifier of the template for both.)
+  if (OrigDecl->getContracts() == NewDecl->getContracts() &&
+      (!NewDecl->hasContracts() ||
+       declaresSameEntity(OrigDecl->getDeclForContracts(), OrigDecl) ||
+       NewDecl->getFriendObjectKind() == Decl::FOK_None))
+    return false;
+  // The friend that the instantiation of a class template declares has the
+  // specifier of the template: what is the same as the one of a function
+  // outside of the template is what that instantiates to. (So has a function
+  // that is declared in the body of a template.)
+  auto InstantiateContracts = [&](FunctionDecl *FD) {
+    if ((FD->isDependentContext() && !FD->getDescribedFunctionTemplate()) ||
+        !FD->hasContracts() ||
+        declaresSameEntity(FD->getDeclForContracts(), FD))
+      return false;
+    if (FD == NewDecl && FD->isFirstDecl())
+      Context.numberLocalsOfComparedContracts(FD);
+    InstantiateFunctionContracts(NewDecl->getLocation(), FD);
+    return true;
+  };
+  InstantiateContracts(OrigDecl);
+  const bool IsInstantiatedToCompare = InstantiateContracts(NewDecl);
 
   // The contracts of the new declaration were malformed (diagnosed when they
   // were parsed): there is nothing to compare them with.
@@ -506,6 +523,12 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
   };
   unsigned ContractIndex = 0;
 
+  // A declaration in the body of a template is compared again when the template
+  // is instantiated. Until then, what depends on the arguments, which the
+  // closure type of any lambda does, is not what the other declaration has.
+  const bool IsComparedAgain =
+      NewDecl->isLocalExternDecl() && NewDecl->isDependentContext();
+
   // p2900 [basic.contract.func]
   // A declaration E of a function f that is not a first declaration shall have
   // either no function contract-specifier-seq or the same
@@ -534,15 +557,21 @@ bool Sema::CheckEquivalentContractSequence(FunctionDecl *OldDecl,
         return DK_Control;
       if (OC->hasResultName() != NC->hasResultName())
         return DK_ResultName;
-      if (!hasSameContractPredicate(Context, OC->getCond(), NC->getCond()))
+      if (!hasSameContractPredicate(Context, OC->getCond(), NC->getCond()) &&
+          !(IsComparedAgain && NC->getCond()->isInstantiationDependent()))
         return DK_Cond;
     }
     return DK_None;
   }();
 
-  // Nothing to diagnose.
-  if (DK == DK_None)
+  // Nothing to diagnose. The contracts of the function are the ones that it
+  // had: a lambda in them is one, also if its declaration is instantiated
+  // again.
+  if (DK == DK_None) {
+    if (IsInstantiatedToCompare)
+      NewDecl->setContractsOfOtherDecl(OrigDecl->getContracts());
     return false;
+  }
 
   NewContractSpec->setInvalidDecl(true);
 
@@ -637,13 +666,8 @@ public:
 
   DiagSelector classifyDiagnosableParmVar(const ParmVarDecl *PVD,
                                           const DeclRefExpr *Usage) const {
-    // We only care about parameter's for the function with the contracts we're
-    // evaluating. Ensure this parameter belongs to that function.
-    if (![&] {
-          if (PVD->getFunctionScopeIndex() < FD->getNumParams())
-            return FD->getParamDecl(PVD->getFunctionScopeIndex()) == PVD;
-          return false;
-        }())
+    // Only the parameters of the function that has the contracts matter.
+    if (PVD->getDeclContext() != FD)
       return DS_None;
 
     // We'll diagnose this when it's non-dependent
@@ -693,7 +717,9 @@ public:
     //   parameter, ... that parameter shall be declared const and shall not
     //   have array or function type. [ Note: This requirement applies even to
     //   declarations that do not specify the postcondition-specifier.]
-    auto *PVD = dyn_cast_or_null<ParmVarDecl>(E->getDecl());
+    const auto *PVD = dyn_cast_or_null<ParmVarDecl>(E->getDecl());
+    if (PVD)
+      PVD = FD->getParamForContracts(PVD);
     if (!PVD || PVD->getType()->isDependentType() || DiagnosedDecls.count(PVD))
       return true;
 
@@ -716,7 +742,7 @@ public:
   }
 
 private:
-  DenseSet<ParmVarDecl *> DiagnosedDecls;
+  DenseSet<const ParmVarDecl *> DiagnosedDecls;
 };
 
 } // namespace
@@ -879,601 +905,56 @@ void Sema::ActOnContractsOnFinishFunctionDecl(FunctionDecl *D,
     ContractSource = nullptr;
     for (FunctionDecl *P = FD->getPreviousDecl(); P; P = P->getPreviousDecl())
       if (P->getTemplateSpecializationKind() == TSK_ExplicitSpecialization &&
-          hasWrittenContracts(P))
+          P->getDeclForContracts() == P)
         ContractSource = P;
   }
 
   // If the new declaration/definition doesn't have contracts, and there is no
   // declaration whose contracts it has, then there's nothing to do.
 
-  if (!FD->hasContracts() && !(ContractSource && ContractSource->hasContracts())) {
-    return;
+  // A declaration that omits the contracts has them: nothing in them is made
+  // again (a lambda in a predicate is one lambda, however often the function is
+  // declared), and what looks at them for this declaration takes its parameters
+  // for the ones that they name (FunctionDecl::getParamForContracts).
+  if (!FD->hasContracts() && ContractSource && ContractSource->hasContracts()) {
+    // (The first declaration can be a friend that was declared by the
+    // instantiation of a class template. The contracts of a friend function
+    // template are instantiated when they are needed: here only if a pack of
+    // the class is expanded in its parameters, for which the ones that the
+    // contracts name are not the ones of this declaration.)
+    if (!FD->isDependentContext() ||
+        ContractSource->getDeclForContracts()->getNumParams() !=
+            FD->getNumParams())
+      InstantiateFunctionContracts(FD->getLocation(), ContractSource);
+    FD->setContractsOfOtherDecl(ContractSource->getContracts());
+    for (auto [Param, Named] : llvm::zip_equal(
+             FD->parameters(), FD->getDeclForContracts()->parameters())) {
+      if (Named->isReferenced())
+        Param->setReferenced();
+      if (Named->isUsed(/*CheckUsedAttr=*/false))
+        Param->setIsUsed();
+    }
   }
 
-
-
-  // If a redeclaration omits the contracts, rebind them to its parameters.
-  // This also checks the postcondition const-parameter rule on declarations
-  // without a definition.
-  //
-  // For function templates, we'll create a copy when we instantiate the definition.
-  if (ContractSource && ContractSource->hasContracts() && !FD->hasContracts() &&
-      !FD->isTemplateInstantiation()) {
-    // Note: This case is mutually exclusive with the NonDependentPlaceholders
-    // case, since we can't have a placeholder return type on a declaration that
-    // isn't a definition.
-
-    // A redeclaration without contract specifiers takes the ones of the first
-    // declaration, rebuilt for this declaration (its parameters are other
-    // declarations).
-
-    ContractSpecifierDecl *NewCSD = RebuildContractSpecifierForDecl(ContractSource, FD);
-    NewCSD->setOwningFunction(FD);
-    FD->setContracts(NewCSD);
-  }
-
-  if (!FD->hasContracts())
+  // (The contracts of a pattern are checked when they are instantiated.)
+  if (!FD->hasContracts() || !declaresSameEntity(FD->getDeclForContracts(), FD))
     return;
 
-  assert(FD->hasContracts());
-
-  ContractSpecifierDecl *CSD = FD->getContracts();
+  if (FD->isDependentContext() && FD->getDeclForContracts() == FD)
+    Context.numberLocalsOfContracts(FD);
 
   if (!D->isTemplateInstantiation()) {
     // Note: IsInstantiation here means whether we're calling during the instantiation of the contract specifier,
     // rather than whether the FD declares a function instantiation.
     CheckFunctionContracts(FD, IsDefinition, /*IsInstantiation=*/false);
   }
-
-  // When the declared return type of a non-templated function contains a
-  // placeholder type, a postcondition-specifier with a result-name-introducer
-  // shall be present only on a definition.
-  if (CSD->hasInventedPlaceholdersTypes() && !FD->isTemplateInstantiation() &&
-      !FD->isTemplated()) {
-    if (!IsDefinition && !FD->isThisDeclarationADefinition()) {
-      Diag(CSD->getCanonicalResultName()->getLocation(),
-           diag::err_auto_result_name_on_non_def_decl)
-          << CSD->getCanonicalResultName();
-      Diag(FD->getReturnTypeSourceRange().getBegin(),
-           diag::note_function_return_type)
-          << FD->getReturnTypeSourceRange();
-      for (auto *RND : CSD->result_names())
-        RND->setInvalidDecl(true);
-    }
-  }
 }
 
-namespace {
-
-// There's got to be a better way to do this.
-struct RebuildFunctionContracts
-    : public TreeTransform<RebuildFunctionContracts> {
-
-  using Inherited = TreeTransform<RebuildFunctionContracts>;
-  bool IsAlwaysRebuild = false;
-  bool AlwaysRebuild() const { return IsAlwaysRebuild; }
-
-  /// The predicate is a copy of the one that was parsed, for what is
-  /// substituted in it as well (the initializer of a variable that a lambda
-  /// declares).
-  Sema::CaseCodeDiagnosticsScope Copy;
-
-  RebuildFunctionContracts(Sema &S, bool Rebuild = false)
-      : TreeTransform<RebuildFunctionContracts>(S), IsAlwaysRebuild(Rebuild),
-        Copy(S, Sema::CaseCodeDiagnosticsScope::Copy) {}
-
-  /// The variables that the predicate declares (the variable of a
-  /// do-expression, a pattern variable of a match, a local of a lambda) are
-  /// declared again for the contract that is rebuilt: the base transformation
-  /// keeps the declaration it is given, and the rebuilt predicate would name a
-  /// variable that is declared in the context of the first declaration (or of
-  /// the lambda that was rebuilt), with the type that it was parsed with (a
-  /// pattern variable whose type is a placeholder was parsed with the result
-  /// that was not known). The caller holds the local instantiation scope that
-  /// names the entities that the declarations of the predicate refer to.
-  ///
-  /// A static_assert of a lambda that was not checked when it was parsed (the
-  /// lambda copies a result that had no type yet, so it was not complete) is
-  /// checked now, and not kept as it is.
-  Decl *TransformDefinition(SourceLocation Loc, Decl *D) {
-    auto *Var = dyn_cast<VarDecl>(D);
-    bool IsStaticAssert = isa<StaticAssertDecl>(D);
-    // A class, an enumeration or an alias that a lambda that is a template (a
-    // generic one) declares in its body belongs to the call operator that it
-    // is declared in: the rebuilt lambda has a call operator of its own, and a
-    // member of the class that is named in it (a member access on an object of
-    // the class) is looked up in a class that is a dependent context that the
-    // rebuilt call operator is not the current instantiation of. And one that
-    // is declared while the type of the result is not known can be made of it
-    // ('struct L { decltype(r) v; };'), in any function.
-    //
-    // (A type that depends on nothing is kept: the function that it is in is
-    // not a template, and what names a member of it names the one that was
-    // parsed.)
-    bool IsLocalType = isa<TagDecl, TypedefNameDecl>(D) &&
-                       D->getDeclContext()->isFunctionOrMethod() &&
-                       (D->getDeclContext()->isDependentContext() ||
-                        isTypeToBeMade(D) || namesTypeMadeAgain(D));
-    if (!IsStaticAssert && !IsLocalType &&
-        (!Var || isa<ParmVarDecl, ImplicitParamDecl>(Var) ||
-         !Var->isLocalVarDecl()))
-      return Inherited::TransformDefinition(Loc, D);
-    if (!getSema().CurrentInstantiationScope)
-      return Inherited::TransformDefinition(Loc, D);
-    if (Decl *Known = getDerived().TransformDecl(Loc, D); Known != D)
-      return Known;
-
-    MultiLevelTemplateArgumentList NoArgs;
-    Sema::CodeSynthesisContext Synthesis;
-    Synthesis.Kind = Sema::CodeSynthesisContext::PatternMatchingExpansion;
-    Synthesis.PointOfInstantiation = Loc;
-    Synthesis.Entity = cast<Decl>(getSema().CurContext);
-    Sema::ScopedCodeSynthesisContext SynthesisContext(getSema(), Synthesis);
-    Decl *New = getSema().SubstDecl(D, getSema().CurContext, NoArgs);
-    if (!New)
-      return nullptr;
-    getDerived().transformedLocalDecl(D, {New});
-    if (IsLocalType)
-      transformedMembers(D, New);
-    // The names that a structured binding declares are the ones that the
-    // predicate refers to, in a lambda body that is rebuilt as well: they are
-    // declared again with the structure.
-    if (auto *OldDecomposition = dyn_cast<DecompositionDecl>(D))
-      if (auto *NewDecomposition = dyn_cast<DecompositionDecl>(New))
-        transformedBindings(OldDecomposition, NewDecomposition);
-    return New;
-  }
-
-  /// Whether the class, the enumeration or the alias \p D names a type of the
-  /// predicate that was made again for the contract: the closure type of a
-  /// lambda ('auto l = [] { ... }; using L = decltype(l);'), or a class
-  /// template with such an argument.
-  bool namesTypeMadeAgain(Decl *D) {
-    struct Finder : DynamicRecursiveASTVisitor {
-      RebuildFunctionContracts &Rebuild;
-      bool Found = false;
-      explicit Finder(RebuildFunctionContracts &Rebuild) : Rebuild(Rebuild) {}
-      void check(QualType T) {
-        if (!T.isNull() && !Found)
-          TraverseType(T.getCanonicalType());
-      }
-      bool VisitTagType(TagType *T) override {
-        // (The type of a variable that the predicate declares is made by the
-        // substitution of the variable, which the scope has.)
-        TagDecl *Tag = T->getDecl();
-        auto *Known =
-            Rebuild.getSema()
-                .CurrentInstantiationScope->getInstantiationOfIfExists(Tag);
-        Found |= (Known && Known->dyn_cast<Decl *>() != Tag) ||
-                 Rebuild.TransformDecl(Tag->getLocation(), Tag) != Tag;
-        return !Found;
-      }
-      bool VisitTypeLoc(TypeLoc TL) override {
-        check(TL.getType());
-        return !Found;
-      }
-      bool VisitExpr(Expr *E) override {
-        check(E->getType());
-        return !Found;
-      }
-    } Names(*this);
-    Names.TraverseDecl(D);
-    return Names.Found;
-  }
-
-  /// Whether the type that \p D declares is made of the result whose type was
-  /// not known when the predicate was parsed.
-  bool isTypeToBeMade(const Decl *D) {
-    if (const auto *Tag = dyn_cast<TagDecl>(D))
-      return Tag->dependsOnPattern();
-    QualType T = cast<TypedefNameDecl>(D)->getUnderlyingType();
-    return T->isInstantiationDependentType() || T->isUndeducedType() ||
-           T->getContainedDeducedType();
-  }
-
-  /// The variable of a handler is declared again with the handler.
-  VarDecl *RebuildExceptionDecl(VarDecl *ExceptionDecl,
-                                TypeSourceInfo *Declarator,
-                                SourceLocation StartLoc, SourceLocation IdLoc,
-                                IdentifierInfo *Id) {
-    VarDecl *New = Inherited::RebuildExceptionDecl(ExceptionDecl, Declarator,
-                                                   StartLoc, IdLoc, Id);
-    if (New)
-      getDerived().transformedLocalDecl(ExceptionDecl, {New});
-    return New;
-  }
-
-  /// The members of a class, and the enumerators of an enumeration, that is
-  /// declared again: a use of one names the one of the new declaration (a class
-  /// that is instantiated has them in the order it is written, and the ones
-  /// that are declared by the compiler apart).
-  void transformedMembers(Decl *Old, Decl *New) {
-    auto *OldContext = dyn_cast<DeclContext>(Old);
-    auto *NewContext = dyn_cast<DeclContext>(New);
-    if (!OldContext || !NewContext || !isa<TagDecl>(Old))
-      return;
-    // (The object of an anonymous union, the names that the class has from it,
-    // and the names that a using-declaration introduces are not written, and
-    // are declared where the union and the using-declaration are.)
-    auto Written = [](Decl *Member) {
-      return (!Member->isImplicit() ||
-              isa<FieldDecl, IndirectFieldDecl, UsingShadowDecl>(Member)) &&
-             !isa<AccessSpecDecl>(Member) && !isa<FriendDecl>(Member);
-    };
-    auto OldMember = OldContext->decls_begin(), OldEnd = OldContext->decls_end();
-    auto NewMember = NewContext->decls_begin(), NewEnd = NewContext->decls_end();
-    while (true) {
-      while (OldMember != OldEnd && !Written(*OldMember))
-        ++OldMember;
-      while (NewMember != NewEnd && !Written(*NewMember))
-        ++NewMember;
-      if (OldMember == OldEnd || NewMember == NewEnd)
-        return;
-      if ((*OldMember)->getKind() != (*NewMember)->getKind())
-        return;
-      getDerived().transformedLocalDecl(*OldMember, {*NewMember});
-      transformedMembers(*OldMember, *NewMember);
-      ++OldMember;
-      ++NewMember;
-    }
-  }
-
-  /// The bindings of a structured binding declaration that is declared again,
-  /// the ones that a binding that is a nested declaration and a pack ('auto
-  /// [...xs]': one for each of the elements of the pack) declare as well.
-  void transformedBindings(DecompositionDecl *Old, DecompositionDecl *New) {
-    for (auto [OldBinding, NewBinding] :
-         llvm::zip(Old->bindings(), New->bindings())) {
-      getDerived().transformedLocalDecl(OldBinding, {NewBinding});
-      if (OldBinding->isParameterPack() && OldBinding->getBinding() &&
-          NewBinding->getBinding()) {
-        ArrayRef<BindingDecl *> OldElements = OldBinding->getBindingPackDecls();
-        ArrayRef<BindingDecl *> NewElements = NewBinding->getBindingPackDecls();
-        if (OldElements.size() == NewElements.size())
-          for (auto [OldElement, NewElement] :
-               llvm::zip(OldElements, NewElements))
-            getDerived().transformedLocalDecl(OldElement, {NewElement});
-      }
-      if (DecompositionDecl *OldNested = OldBinding->getNestedDecomposition())
-        if (DecompositionDecl *NewNested = NewBinding->getNestedDecomposition())
-          transformedBindings(OldNested, NewNested);
-    }
-  }
-
-  /// A parameter of the call operator of a lambda-expression of the predicate
-  /// is one of the context that the new call operator is made in, for the rest
-  /// of the declarator of the lambda ('[&](int y) -> decltype(y) { ... }'). The
-  /// base transformation keeps the parameter that it does not change, and
-  /// declares the one that it changes in the context of the parameter that it
-  /// is made from: a use of it in the trailing return type named a parameter
-  /// of the lambda that was parsed, which none of the contexts of the use
-  /// encloses, and the walk of the capture of it looked for that context in the
-  /// scopes of the lambdas, past the outermost one.
-  ParmVarDecl *TransformFunctionTypeParam(ParmVarDecl *OldParm,
-                                          int IndexAdjustment,
-                                          UnsignedOrNone NumExpansions,
-                                          bool ExpectParameterPack) {
-    ParmVarDecl *New = Inherited::TransformFunctionTypeParam(
-        OldParm, IndexAdjustment, NumExpansions, ExpectParameterPack);
-    if (!New || !isLambdaCallOperator(getSema().CurContext))
-      return New;
-    if (New != OldParm) {
-      New->setOwningFunction(getSema().CurContext);
-      return New;
-    }
-    ParmVarDecl *Copy = ParmVarDecl::Create(
-        getSema().Context, getSema().CurContext, OldParm->getInnerLocStart(),
-        OldParm->getLocation(), OldParm->getIdentifier(), OldParm->getType(),
-        OldParm->getTypeSourceInfo(), OldParm->getStorageClass(),
-        /*DefArg=*/nullptr);
-    Copy->setScopeInfo(OldParm->getFunctionScopeDepth(),
-                       OldParm->getFunctionScopeIndex());
-    if (OldParm->hasUninstantiatedDefaultArg())
-      Copy->setUninstantiatedDefaultArg(OldParm->getUninstantiatedDefaultArg());
-    else if (OldParm->hasDefaultArg())
-      Copy->setDefaultArg(OldParm->getDefaultArg());
-    if (OldParm->hasAttrs())
-      Copy->setAttrs(OldParm->getAttrs());
-    getDerived().transformedLocalDecl(OldParm, {Copy});
-    return Copy;
-  }
-
-  /// The call operator that a lambda-expression is made again with has the
-  /// constexpr specifier of the old one, which is also what was inferred for a
-  /// lambda that is complete (a closure type that is not dependent): the
-  /// lambda that is made in a function that is a template (the declaration of
-  /// a function that repeats the specifier of the first declaration of it, in
-  /// the body of a template or as a friend) is told from the written one by
-  /// the keyword only, as the one that is parsed there is (the inference is
-  /// for a closure type that is not dependent). The keyword of a lambda that
-  /// does not capture is what the function that it converts to has (see
-  /// ODRHash::AddFunctionSpecifiers).
-  ExprResult TransformLambdaExpr(LambdaExpr *E) {
-    ExprResult Result = Inherited::TransformLambdaExpr(E);
-    auto *New = dyn_cast_if_present<LambdaExpr>(Result.get());
-    if (!New || !New->getLambdaClass()->isDependentContext() ||
-        E->getLambdaClass()->isDependentContext())
-      return Result;
-    CXXMethodDecl *NewCall = New->getCallOperator();
-    if (NewCall &&
-        NewCall->getConstexprKind() == ConstexprSpecKind::Constexpr) {
-      const CXXMethodDecl *Invoker =
-          E->getLambdaClass()->getLambdaStaticInvoker();
-      if (!Invoker || !Invoker->isConstexpr())
-        NewCall->setConstexprKind(ConstexprSpecKind::Unspecified);
-    }
-    return Result;
-  }
-
-  /// What is transformed is also what the declarations of the predicate that
-  /// are declared by substitution (above) refer to.
-  void transformedLocalDecl(Decl *Old, ArrayRef<Decl *> New) {
-    Inherited::transformedLocalDecl(Old, New);
-    if (getSema().CurrentInstantiationScope && New.size() == 1)
-      getSema().CurrentInstantiationScope->InstantiatedLocal(Old, New.front());
-  }
-
-  /// A fold expression or an expansion in the predicate that names a pack of
-  /// structured bindings that the predicate declares ('[&] { auto [...xs] = r;
-  /// return (xs + ... + 0) > 0; }()' in a postcondition whose result type is
-  /// deduced) is left as it was written when the declaration is made again
-  /// with the type of the result: the size of the pack is known now, and the
-  /// elements are the ones that the new declaration has, as they are for the
-  /// substitution of a template.
-  bool TryExpandParameterPacks(SourceLocation EllipsisLoc,
-                               SourceRange PatternRange,
-                               ArrayRef<UnexpandedParameterPack> Unexpanded,
-                               bool FailOnPackProducingTemplates,
-                               bool &ShouldExpand, bool &RetainExpansion,
-                               UnsignedOrNone &NumExpansions) {
-    ShouldExpand = false;
-    RetainExpansion = false;
-    std::optional<unsigned> Size;
-    for (const UnexpandedParameterPack &Pack : Unexpanded) {
-      auto *Old = dyn_cast_if_present<BindingDecl>(
-          Pack.first.dyn_cast<NamedDecl *>());
-      auto *New = Old ? dyn_cast_or_null<BindingDecl>(
-                            getDerived().TransformDecl(EllipsisLoc, Old))
-                      : nullptr;
-      auto *Elements =
-          New ? dyn_cast_if_present<FunctionParmPackExpr>(New->getBinding())
-              : nullptr;
-      if (!Elements || (Size && *Size != Elements->getNumExpansions()))
-        return false;
-      Size = Elements->getNumExpansions();
-    }
-    if (!Size)
-      return false;
-    ShouldExpand = true;
-    NumExpansions = *Size;
-    return false;
-  }
-
-  bool transformsArgumentsBeforeCallee(const CallExpr *E) {
-    return callsSpecializationForLocalType(E);
-  }
-
-  /// A use of a pack of structured bindings in an expansion that is expanded
-  /// names the element at the position.
-  ///
-  /// The predicate can name a specialization for the closure type of a lambda
-  /// that it has ('pre(std::ranges::all_of(v, [](int x) { return x > 0; }))'):
-  /// the lambda that is made again has a closure type of its own, and the
-  /// specialization that it is passed to is the one for that type.
-  Decl *TransformDecl(SourceLocation Loc, Decl *D) {
-    Decl *New = Inherited::TransformDecl(Loc, D);
-    if (New && New == D)
-      New = getDeclInCopyOfCode(getSema(), Loc, D);
-    if (auto *BD = dyn_cast_or_null<BindingDecl>(New);
-        BD && BD->isParameterPack() && getSema().ArgPackSubstIndex &&
-        isa_and_nonnull<FunctionParmPackExpr>(BD->getBinding())) {
-      ArrayRef<BindingDecl *> Elements = BD->getBindingPackDecls();
-      if (*getSema().ArgPackSubstIndex < Elements.size())
-        return Elements[*getSema().ArgPackSubstIndex];
-    }
-    return New;
-  }
-};
-
-} // namespace
-
-/// Rebuild the contract specifier written on one declaration in the context of
-/// the definition. This rebinds parameters and result names as needed.
-ContractSpecifierDecl *
-Sema::RebuildContractSpecifierForDecl(FunctionDecl *First, FunctionDecl *Def) {
-
-  assert(Def->getContracts() == First->getContracts() || !Def->hasContracts());
-  Def->setContracts(nullptr);
-  Sema::ContextRAII SavedContext(*this, Def);
-  // A declaration of the function that a block makes ('int f(int);' in the
-  // body of another function) is a declaration of it as well, and the scope of
-  // that function is the one that is current: the contract is rebuilt in a
-  // function scope of its own, on top of it, as it is made in one wherever it
-  // is (see InstantiateContractSpecifier).
-  FunctionScopeRAII SavedFunctionContext(*this);
-  PushFunctionScope();
-
-  std::optional<Sema::CXXThisScopeRAII> ThisScope;
-  if (auto *CXXMethod = dyn_cast<CXXMethodDecl>(Def)) {
-    Qualifiers MethodQuals = CXXMethod->getMethodQualifiers();
-    MethodQuals.addConst();
-    ThisScope.emplace(*this, CXXMethod->getParent(),
-                      MethodQuals,
-                      /*IsLambda*/ false);
-  }
-  // The declarations of the predicate refer to the parameters of the first
-  // declaration and to its result names: they are the ones of this one.
-  LocalInstantiationScope InstantiationScope(*this,
-                                             /*CombineWithOuterScope=*/true);
-  RebuildFunctionContracts Rebuilder(*this, true);
-  for (unsigned I = 0; I < First->getNumParams(); ++I) {
-    Rebuilder.transformedLocalDecl(First->getParamDecl(I),
-                                   Def->getParamDecl(I));
-    InstantiationScope.InstantiatedLocal(First->getParamDecl(I),
-                                         Def->getParamDecl(I));
-  }
-  for (auto *RND : First->getContracts()->result_names()) {
-    QualType Replacement = Def->getReturnType();
-    auto *NewRND =
-        ActOnResultNameDeclarator(ContractKind::Post, nullptr, Replacement,
-                                  RND->getLocation(), RND->getIdentifier(),
-                                  RND->getFunctionScopeDepth());
-    Rebuilder.transformedLocalDecl(RND, NewRND);
-    InstantiationScope.InstantiatedLocal(RND, NewRND);
-  }
-  SmallVector<ContractStmt *> NewContracts;
-  // A specifier that did not parse may have no contract left.
-  bool IsInvalid = First->getContracts()->isInvalidDecl();
-  for (auto *CS : First->contracts()) {
-    StmtResult NewStmt = Rebuilder.TransformContractStmt(CS);
-    if (NewStmt.isInvalid())
-      IsInvalid = true;
-    else
-      NewContracts.push_back(NewStmt.getAs<ContractStmt>());
-  }
-
-  auto *CSD = BuildContractSpecifierDecl(
-      NewContracts, Def, First->getContracts()->getLocation(), IsInvalid);
-  Def->setContracts(CSD);
-
-  // (A specifier that does not rebuild is diagnosed where the specifier is
-  // written: the definition is not invalid for it, as it is not for a
-  // specifier that is written on it with errors.)
-  return CSD;
-}
-
-DeclResult Sema::RebuildContractsWithPlaceholderReturnType(FunctionDecl *FD) {
-
-  ContractSpecifierDecl *CSD = FD->getContracts();
-  assert(CSD && CSD->hasInventedPlaceholdersTypes() &&
-         "Cannot rebuild contracts without placeholders");
-  if (FD->isInvalidDecl()) {
-    CSD->setInvalidDecl(true);
-    return DeclResult(/*IsInvalid*/ true);
-  }
-
-  LocalInstantiationScope InstantiationScope(*this,
-                                             /*CombineWithOuterScope=*/true);
-  RebuildFunctionContracts Rebuilder(*this, true);
-  for (ParmVarDecl *Param : FD->parameters())
-    InstantiationScope.InstantiatedLocal(Param, Param);
-
-  QualType Replacement;
-  auto CheckFunctionReturnType = [&](SourceLocation Loc) -> bool {
-    if (!Replacement.isNull())
-      return false;
-
-    if (FD->getReturnType()->isUndeducedType()) {
-      assert(!FD->isInvalidDecl());
-      assert(!CSD->isInvalidDecl());
-      // DeduceReturnType has diagnosed the failure.
-      if (DeduceReturnType(FD, Loc, true))
-        return true;
-    }
-    assert(!FD->getReturnType()->isUndeducedType());
-    Replacement = FD->getReturnType();
-    return false;
-  };
-
-  SmallVector<std::pair<ResultNameDecl *, ResultNameDecl *>> Transformed;
-
-  for (auto *RND : FD->getContracts()->result_names()) {
-    if (Replacement.isNull()) {
-      if (CheckFunctionReturnType(RND->getLocation())) {
-        FD->setInvalidDecl(true);
-        return DeclResult(/*IsInvalid*/ true);
-      }
-    }
-    assert(!Replacement.isNull());
-    auto *NewRND =
-        ActOnResultNameDeclarator(ContractKind::Post, nullptr, Replacement,
-                                  RND->getLocation(), RND->getIdentifier(), RND->getFunctionScopeDepth());
-    Transformed.emplace_back(RND, NewRND);
-  }
-
-  for (auto [K, V] : Transformed) {
-    Rebuilder.transformedLocalDecl(K, {V});
-    InstantiationScope.InstantiatedLocal(K, V);
-  }
-
-  SmallVector<ContractStmt *> NewContracts;
-  bool IsInvalid = false;
-  for (auto *CS : FD->contracts()) {
-    StmtResult NewStmt = Rebuilder.TransformContractStmt(CS);
-    if (NewStmt.isInvalid())
-      IsInvalid = true;
-    else
-      NewContracts.push_back(NewStmt.getAs<ContractStmt>());
-  }
-
-  auto *NewCSD = BuildContractSpecifierDecl(
-      NewContracts, FD, FD->getContracts()->getLocation(), IsInvalid);
-
-  FD->setContracts(NewCSD);
-  // Whether the function is invalid when the contracts that are built again
-  // are is up to the caller (ActOnContractsOnFinishFunctionBody): it knows
-  // whether they had the errors that are diagnosed already.
-  return NewCSD;
-}
-
-// ActOnContractsOnFinishFunctionBody
-//
-// This function ensures there is a usable version of the
-// function contracts attached to the definition declaration.
-//
-// This is already the case if the definition declaration was spelled with
-// contracts.
-//
-// Otherwise, we might have contracts on the first declaration.
-// If we do,
-//
-// (1) attach them to the defining declaration.
-// (2) rebind any references to parameters contained within the contracts.
-//
-// This is important because the defining definitions parameters will
-// be the ones evaluated by ExprConstant/CodeGen.
-//
-// This is probably BAD BAD NOT GOOD.
-// But it works nicely.
 void Sema::ActOnContractsOnFinishFunctionBody(FunctionDecl *Def) {
-  assert(Def);
-  // If we had a deduced return type on a non-template function, we can now
-  // attempt to deduce the return type and rebuild the contracts with the
-  // deduced return type.
-  if (Def->hasContracts() &&
-      Def->getContracts()->hasInventedPlaceholdersTypes()) {
-    assert((Def->isThisDeclarationADefinition() ||
-            Def->isTemplateInstantiation()) &&
-           "Wrong declaration passed?");
+  if (!Def->hasContracts() || Def->isDependentContext())
+    return;
 
-    // A specifier or a predicate that has errors was diagnosed where it was
-    // written; what is instantiated from it (a lambda in the decltype of a
-    // signature, a specialization) is not invalid a second time, as it is not
-    // for a body that has errors: the substitution that names it would fail
-    // silently, a deduction failure on top of the error. (A specifier that did
-    // not parse may have no contract left.)
-    bool WrittenWithErrors =
-        (Def->isTemplateInstantiation() || isLambdaCallOperator(Def)) &&
-        (Def->getContracts()->isInvalidDecl() ||
-         llvm::any_of(Def->contracts(), [](const ContractStmt *CS) {
-           return CS->getCond()->containsErrors();
-         }));
-    DeclResult Res = RebuildContractsWithPlaceholderReturnType(Def);
-    if (Res.isInvalid()) {
-      if (!WrittenWithErrors)
-        Def->setInvalidDecl(true);
-      return;
-    }
-    auto *NewCSD = Res.getAs<ContractSpecifierDecl>();
-    assert(NewCSD);
-    NewCSD->setOwningFunction(Def);
-    Def->setContracts(NewCSD);
-    if (NewCSD->isInvalidDecl() && !WrittenWithErrors)
-      Def->setInvalidDecl(true);
-  }
-
-  if (Def->hasContracts() && getCurFunction()->isCoroutine() &&
-      !Def->getContracts()->isInvalidDecl())
+  if (getCurFunction()->isCoroutine() && !Def->getContracts()->isInvalidDecl())
     diagnoseParamTypes(*this, Def, Def->getContracts());
 }
 

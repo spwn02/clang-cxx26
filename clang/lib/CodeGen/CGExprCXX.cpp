@@ -128,6 +128,7 @@ CodeGenFunction::getVirtualContractHelper(const CXXMethodDecl *MD,
     Helper.ReturnValue = Address(LoadPointer(Count - 1),
                                  Helper.ConvertTypeForMem(MD->getReturnType()),
                                  C.getTypeAlignInChars(MD->getReturnType()));
+  Helper.setAddrOfContractParams(MD);
   Helper.CurFuncDecl = MD;
   for (const auto *CS : IsPost ? MD->postconditions() : MD->preconditions())
     Helper.EmitStmt(CS);

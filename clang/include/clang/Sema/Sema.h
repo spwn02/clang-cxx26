@@ -1064,11 +1064,6 @@ public:
   /// names (see isInScopeOfUnexpandedPattern).
   bool isCopyInUnexpandedPattern(SourceLocation Loc) const;
 
-  /// Whether \p S is in the predicate of a postcondition with a result name
-  /// whose type is not known yet (the return type of the function is deduced,
-  /// and the contract is built again when it is).
-  static bool isInScopeOfPlaceholderResult(Scope *S);
-
   /// The context that numbers the local classes that \p DC declares, if it is
   /// in the body of a do-expression that is in no function of the program: they
   /// are told apart by that body, which has a name of its own in the name of
@@ -3688,7 +3683,9 @@ public:
 
   ResultNameDecl *ActOnResultNameDeclarator(ContractKind CK, Scope *S,
                                             QualType T, SourceLocation IDLoc,
-                                            IdentifierInfo *II, unsigned FunctionScopeDepth);
+                                            IdentifierInfo *II,
+                                            unsigned FunctionScopeDepth,
+                                            SourceRange RetTypeRange = {});
 
   ExprResult ActOnContractAssertCondition(Expr *Cond);
 
@@ -3724,16 +3721,6 @@ public:
 
   void ActOnContractsOnFinishFunctionDecl(FunctionDecl *FD, bool IsDefinition);
   void ActOnContractsOnFinishFunctionBody(FunctionDecl *FD);
-
-  /// Rebuild the contract specifier against another declaration of the function
-  /// (using the new functions parameters)
-  ContractSpecifierDecl *
-  RebuildContractSpecifierForDecl(FunctionDecl *FirstDecl,
-                                  FunctionDecl *Definition);
-
-  ///
-  DeclResult
-  RebuildContractsWithPlaceholderReturnType(FunctionDecl *Definition);
 
   void InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
                                     FunctionDecl *Function);
@@ -12773,6 +12760,10 @@ public:
   bool DeduceFunctionTypeFromReturnExpr(FunctionDecl *FD,
                                         SourceLocation ReturnLoc, Expr *RetExpr,
                                         const AutoType *AT);
+
+  /// The return type of \p FD, if it is a placeholder that no return statement
+  /// of \p Body, the body of the function, has replaced.
+  void deduceReturnTypeOfBody(FunctionDecl *FD, Stmt *Body);
 
   StmtResult ActOnReturnStmt(SourceLocation ReturnLoc, Expr *RetValExp,
                              Scope *CurScope);

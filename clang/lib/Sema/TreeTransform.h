@@ -631,13 +631,6 @@ public:
     return D;
   }
 
-  /// The declaration that the result name \p Name is declared again as, or null
-  /// if none is known: the constraints of a lambda-expression are not
-  /// transformed with it, and name the result name that was parsed.
-  ResultNameDecl *getTransformedResultName(ResultNameDecl *Name) {
-    return dyn_cast_or_null<ResultNameDecl>(TransformedLocalDecls.lookup(Name));
-  }
-
   /// Transform the specified condition.
   ///
   /// By default, this transforms the variable and expression and rebuilds
@@ -966,67 +959,6 @@ public:
                                           int indexAdjustment,
                                           UnsignedOrNone NumExpansions,
                                           bool ExpectParameterPack);
-
-  /// Whether the lambda-expression \p E copies the result name of a
-  /// postcondition that has no type yet (the return type of the function is
-  /// deduced from its body, and it is not yet): the closure type has a member
-  /// of that type. It does when a capture of it is by copy (a capture that
-  /// names it, or an init-capture that is initialized with it), and when the
-  /// lambda has the capture default that copies and names it (a use of it that
-  /// is captured when the lambda is substituted). Or, for a generic lambda,
-  /// names it at all (see below).
-  bool copiesPlaceholderResult(LambdaExpr *E) {
-    struct Finder : RecursiveASTVisitor<Finder> {
-      TreeTransform &Self;
-      const DeclContext *Lambda;
-      bool Found = false;
-      Finder(TreeTransform &Self, const DeclContext *Lambda)
-          : Self(Self), Lambda(Lambda) {}
-      bool VisitDeclRefExpr(DeclRefExpr *DRE) {
-        // The result name of a lambda that is in this one is not substituted
-        // yet: only the one of the function that holds the lambda is.
-        if (auto *Old = dyn_cast<ResultNameDecl>(DRE->getDecl());
-            Old && !Lambda->Encloses(Old->getDeclContext())) {
-          if (auto *New = Self.getDerived().getTransformedResultName(Old))
-            Found |= New->hasInventedPlaceholderType();
-          else
-            Found |= isInFunctionWithUndeducedType();
-        }
-        return !Found;
-      }
-      // What tells it for a result name that is not known here: one that is not
-      // declared again, or the one that the constraint of a lambda names (see
-      // getTransformedResultName).
-      bool isInFunctionWithUndeducedType() const {
-        for (const DeclContext *DC = Self.getSema().CurContext; DC;
-             DC = DC->getParent())
-          if (const auto *FD = dyn_cast<FunctionDecl>(DC);
-              FD && !isLambdaCallOperator(FD) &&
-              FD->getReturnType()->isUndeducedType())
-            return true;
-        return false;
-      }
-    } Search(*this, E->getCallOperator());
-
-    unsigned I = 0;
-    for (const LambdaCapture &C : E->captures()) {
-      Expr *Init = E->capture_init_begin()[I++];
-      if (C.getCaptureKind() == LCK_ByCopy && Init)
-        Search.TraverseStmt(Init);
-    }
-    // A generic lambda that names it (by reference as well) is not complete
-    // either: a call of it would make a specialization of its call operator
-    // for the arguments, with the result as it is now (a placeholder for its
-    // type) in its body, that stays when the contract is built again.
-    if (!Search.Found && (E->getCaptureDefault() == LCD_ByCopy ||
-                          E->getLambdaClass()->isGenericLambda())) {
-      Search.TraverseStmt(E->getBody());
-      if (ContractSpecifierDecl *Contracts =
-              E->getCallOperator()->getContracts())
-        Search.TraverseDecl(Contracts);
-    }
-    return Search.Found;
-  }
 
   /// Transform the body of a lambda-expression.
   StmtResult TransformLambdaBody(LambdaExpr *E, Stmt *Body);
@@ -11275,10 +11207,8 @@ StmtResult TreeTransform<Derived>::TransformContractStmt(ContractStmt *S) {
   if (S->getControlExpr()) {
     // The assertion-control id-expression only names an entity (P4451R2
     // [basic.contract.control]); like the parser, rebuild it as an unevaluated
-    // operand so that the odr-use candidate it creates (a constexpr variable) is
-    // not left pending in Sema::MaybeODRUseExprs, which the contract rebuilt
-    // for a deduced return type (Sema::RebuildContractsWithPlaceholderReturnType)
-    // would otherwise carry into ActOnFinishFunctionBody.
+    // operand so that the odr-use candidate it creates (a constexpr variable)
+    // is not left pending in Sema::MaybeODRUseExprs.
     EnterExpressionEvaluationContext ControlContext(
         SemaRef, Sema::ExpressionEvaluationContext::Unevaluated);
     Control = getDerived().TransformExpr(S->getControlExpr());
@@ -18508,12 +18438,8 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
             ? CXXRecordDecl::LDK_AlwaysDependent
             : CXXRecordDecl::LDK_NeverDependent;
 
-  // A lambda that copies the result of a postcondition, while the return type
-  // of the function (deduced from its body) is not known and the result has a
-  // placeholder type, has a member of that type: it cannot be laid out, and is
-  // not until the contract is built again with the type that is deduced.
   if (DependencyKind != CXXRecordDecl::LDK_AlwaysDependent &&
-      (InParameterOfGenericLambda || getDerived().copiesPlaceholderResult(E)))
+      InParameterOfGenericLambda)
     DependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *OldClass = E->getLambdaClass();
@@ -18775,8 +18701,7 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
     // operator is specialized later), and it can only capture from the
     // lambda's own scope.
     bool ContractsInvalid = false;
-    if (!Invalid && E->getCallOperator()->hasContracts()) {
-      ContractSpecifierDecl *OldCSD = E->getCallOperator()->getContracts();
+    auto TransformContracts = [&](ContractSpecifierDecl *OldCSD) {
       SmallVector<ContractStmt *, 4> NewContracts;
       for (ContractStmt *CS : OldCSD->contracts()) {
         StmtResult NewStmt = getDerived().TransformContractStmt(CS);
@@ -18795,7 +18720,16 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
         getSema().CheckFunctionContracts(NewCallOperator,
                                          /*IsDefinition=*/false,
                                          /*IsInstantiation=*/true);
-    }
+    };
+    // (Those that name a result whose type the body deduces follow the body, as
+    // they do in the parser.)
+    ContractSpecifierDecl *Contracts =
+        Invalid ? nullptr : E->getCallOperator()->getContracts();
+    bool FollowBody = Contracts && Contracts->hasCanonicalResultName() &&
+                      !NewCallOperator->isDependentContext() &&
+                      NewCallOperator->getReturnType()->isUndeducedType();
+    if (Contracts && !FollowBody)
+      TransformContracts(Contracts);
 
     // Instantiate the body of the lambda expression. A contract that is
     // ill-formed for the substitution makes the lambda-expression
@@ -18806,6 +18740,12 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
     Body = Invalid || ContractsInvalid
                ? StmtError()
                : getDerived().TransformLambdaBody(E, E->getBody());
+    if (FollowBody && !Body.isInvalid()) {
+      getSema().deduceReturnTypeOfBody(NewCallOperator, Body.get());
+      TransformContracts(Contracts);
+      if (ContractsInvalid)
+        Body = StmtError();
+    }
 
     getSema().popCodeSynthesisContext();
   }

@@ -935,7 +935,6 @@ void ASTDeclReader::VisitValueDecl(ValueDecl *VD) {
 void ASTDeclReader::VisitResultNameDecl(ResultNameDecl *VD) {
   VisitValueDecl(VD);
   VD->setFunctionScopeDepth(Record.readInt());
-  VD->HasInventedPlaceholderType = Record.readInt();
   bool IsCanonical = Record.readInt();
   if (!IsCanonical) {
     VD->setCanonicalResultName(readDeclAs<ResultNameDecl>());
@@ -1201,13 +1200,12 @@ void ASTDeclReader::VisitFunctionDecl(FunctionDecl *FD) {
     Params.push_back(readDeclAs<ParmVarDecl>());
   FD->setParams(Reader.getContext(), Params);
 
-  if (HasContracts) {
-    ContractSpecifierDecl *CSD = readDeclAs<ContractSpecifierDecl>();
-    CSD->setOwningFunction(FD);
-    FD->setContracts(CSD);
-  }
+  // (The declaration that the contracts belong to, this one or another one, is
+  // the context that they are written with.)
+  if (HasContracts)
+    FD->setContractsOfOtherDecl(readDeclAs<ContractSpecifierDecl>());
 
-    // If the declaration is a SYCL kernel entry point function as indicated by
+  // If the declaration is a SYCL kernel entry point function as indicated by
   // the presence of a sycl_kernel_entry_point attribute, register it so that
   // associated metadata is recreated.
   if (FD->hasAttr<SYCLKernelEntryPointAttr>()) {

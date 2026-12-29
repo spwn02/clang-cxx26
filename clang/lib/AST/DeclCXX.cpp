@@ -4069,9 +4069,9 @@ ResultNameDecl *ResultNameDecl::Create(ASTContext &C, DeclContext *DC,
                                        SourceLocation IdLoc, IdentifierInfo *Id,
                                        QualType T,
                                        ResultNameDecl *CanonicalResultNameDecl,
-                                       bool HasInventedPlaceholderType, unsigned FunctionScopeDepth) {
+                                       unsigned FunctionScopeDepth) {
   return new (C, DC) ResultNameDecl(DC, IdLoc, Id, T, CanonicalResultNameDecl,
-                                    HasInventedPlaceholderType, FunctionScopeDepth);
+                                    FunctionScopeDepth);
 }
 
 ResultNameDecl *ResultNameDecl::CreateDeserialized(ASTContext &C, GlobalDeclID ID) {
@@ -4171,9 +4171,4 @@ void ContractSpecifierDecl::setOwningFunction(DeclContext *FD) {
   setDeclContext(FD);
   for (auto *RND : result_names())
     RND->setDeclContext(FD);
-}
-
-bool ContractSpecifierDecl::hasInventedPlaceholdersTypes() const {
-  auto *CRND = getCanonicalResultName();
-  return CRND && CRND->hasInventedPlaceholderType();
 }

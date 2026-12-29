@@ -1764,7 +1764,8 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   if (isFunctionContractKeyword(Tok) ||
       (Tok.is(tok::code_completion) && getLangOpts().Contracts)) {
     ParseContractSpecifierSequence(D, /*EnterScope=*/false);
-    assert(D.Contracts || PP.isCodeCompletionReached());
+    assert(D.Contracts || !D.LateParsedContracts.empty() ||
+           PP.isCodeCompletionReached());
   }
   assert(Actions.CurContext->isFunctionOrMethod());
   auto *CallOperator = cast<FunctionDecl>(Actions.CurContext);
@@ -1779,6 +1780,7 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
     Actions.CheckFunctionContracts(CallOperator, /*IsDefinition=*/true,
                                    /*IsInstantiation=*/false);
   D.Contracts = nullptr;
+  CachedTokens Contracts = std::move(D.LateParsedContracts);
 
   // Parse compound-statement.
   if (!Tok.is(tok::l_brace)) {
@@ -1789,8 +1791,9 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
 
   StmtResult Stmt(ParseCompoundStatementBody());
 
-
   BodyScope.Exit();
+  if (!Contracts.empty() && !Stmt.isInvalid())
+    ParseContractsAfterBody(Contracts, CallOperator, Stmt.get());
   TemplateParamScope.Exit();
   LambdaScope.Exit();
 
@@ -1806,20 +1809,6 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
 
     if (!Lambda.isUsable())
       return Lambda;
-
-    auto *LE = dyn_cast_or_null<LambdaExpr>(Lambda.get());
-    if (!LE) {
-      return Lambda;
-    }
-
-    if (!D.LateParsedContracts.empty()) {
-      assert(false);
-      ParseLexedFunctionContracts(D.LateParsedContracts, LE->getCallOperator(),
-                                  CES_AllScopes);
-    }
-    assert(LE->getCallOperator() && "LambdaExpr has no call operator");
-    assert(!LE->getCallOperator()->getReturnType().isNull() && "Should not be null");
-
 
     return Lambda;
   }

@@ -178,6 +178,10 @@ public:
     unsigned &discriminator = Uniquifier[ND];
     if (!discriminator) {
       const DeclContext *DC = getEffectiveDeclContext(ND);
+      // (The contracts of a function can be part of another declaration of it
+      // than the body is.)
+      if (const auto *FD = dyn_cast<FunctionDecl>(DC))
+        DC = FD->getCanonicalDecl();
       discriminator = ++Discriminator[std::make_pair(DC, ND->getIdentifier())];
     }
     if (discriminator == 1)
@@ -1826,9 +1830,11 @@ void CXXNameMangler::mangleUnqualifiedName(
 
     // Get a unique id for the anonymous struct. If it is not a real output
     // ID doesn't matter so use fake one.
+    const auto *FD = dyn_cast<FunctionDecl>(DC);
     unsigned AnonStructId =
         NullOut ? 0
-                : Context.getAnonymousStructId(TD, dyn_cast<FunctionDecl>(DC));
+                : Context.getAnonymousStructId(TD, FD ? FD->getCanonicalDecl()
+                                                      : nullptr);
 
     // Mangle it as a source name in the form
     // [n] $_<id>

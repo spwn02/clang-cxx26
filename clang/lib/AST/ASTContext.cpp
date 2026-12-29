@@ -33,6 +33,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/DependenceFlags.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
@@ -14159,13 +14160,137 @@ void ASTContext::setClassNeedsVectorDeletingDestructor(
   RequireVectorDeletingDtor.insert(RD);
 }
 
+namespace {
+/// Numbers the classes and the static variables that the bodies of
+/// do-expressions in the contracts of a function template declare. The
+/// contracts are parsed before the function is made, and each body is in a
+/// function of its own, which counts for itself; an instantiation declares them
+/// all in the function, with those of its body.
+struct ContractLocalsNumbering : DynamicRecursiveASTVisitor {
+  ASTContext &Context;
+  const FunctionDecl *FD;
+  MangleNumberingContext &Numbering;
+
+  ContractLocalsNumbering(ASTContext &Context, const FunctionDecl *FD,
+                          MangleNumberingContext &Numbering)
+      : Context(Context), FD(FD), Numbering(Numbering) {}
+
+  // (The contracts of a member that is declared outside of its class are parsed
+  // in the class. A body in another class is one of a declaration in it.)
+  bool isLocalOfBody(const Decl *D) const {
+    const DeclContext *DC = D->getDeclContext();
+    while (isa<CapturedDecl>(DC))
+      DC = DC->getParent();
+    return isDoExprBodyContext(DC) &&
+           (!DC->getParent()->isRecord() ||
+            DC->getParent()->Equals(FD->getDeclContext()));
+  }
+
+  bool VisitTagDecl(TagDecl *D) override {
+    if (!isLocalOfBody(D))
+      return true;
+    const TagDecl *Previous = D->getPreviousDecl();
+    Context.setManglingNumber(D, Previous ? Context.getManglingNumber(Previous)
+                                          : Numbering.getManglingNumber(D, 0));
+    return true;
+  }
+
+  bool VisitVarDecl(VarDecl *D) override {
+    if (D->isStaticLocal() && isLocalOfBody(D))
+      Context.setManglingNumber(D, Numbering.getManglingNumber(D, 0));
+    return true;
+  }
+};
+} // namespace
+
+/// Count what the contracts of \p FD declare: it is numbered already, and what
+/// the body of the function declares is numbered after it.
+static void countLocalsOfContracts(ASTContext &Context, const FunctionDecl *FD,
+                                   MangleNumberingContext &Numbering) {
+  if (FD->getDeclForContracts() != FD)
+    return;
+  if (FD->isDependentContext())
+    ContractLocalsNumbering(Context, FD, Numbering)
+        .TraverseDecl(FD->getContracts());
+  // (The numbering of a function is not in an AST file.)
+  if (!FD->isFromASTFile())
+    return;
+  for (const Decl *D : FD->decls()) {
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(D); RD && RD->isLambda()) {
+      if (RD->getLambdaManglingNumber() == 0)
+        continue;
+      Numbering.getNextLambdaIndex();
+      Numbering.getManglingNumber(RD->getLambdaCallOperator());
+    } else if (const auto *TD = dyn_cast<TagDecl>(D)) {
+      if (!TD->getPreviousDecl())
+        Numbering.getManglingNumber(TD, 0);
+    } else if (const auto *VD = dyn_cast<VarDecl>(D)) {
+      if (VD->isStaticLocal())
+        Numbering.getManglingNumber(VD, 0);
+    } else if (const auto *BD = dyn_cast<BlockDecl>(D)) {
+      Numbering.getManglingNumber(BD);
+    }
+  }
+}
+
+void ASTContext::numberLocalsOfContracts(const FunctionDecl *FD) {
+  ContractLocalsNumbering(*this, FD, *createMangleNumberingContext())
+      .TraverseDecl(FD->getContracts());
+}
+
+namespace {
+/// A numbering that begins where no other one gets to.
+class ComparedContractsNumberingContext final : public MangleNumberingContext {
+  static constexpr unsigned First = 1u << 30;
+  std::unique_ptr<MangleNumberingContext> Numbering;
+
+public:
+  explicit ComparedContractsNumberingContext(
+      std::unique_ptr<MangleNumberingContext> Numbering)
+      : Numbering(std::move(Numbering)) {}
+
+  unsigned getManglingNumber(const CXXMethodDecl *CallOperator) override {
+    return First + Numbering->getManglingNumber(CallOperator);
+  }
+  unsigned getManglingNumber(const BlockDecl *BD) override {
+    return First + Numbering->getManglingNumber(BD);
+  }
+  unsigned getStaticLocalNumber(const VarDecl *VD) override {
+    return First + Numbering->getStaticLocalNumber(VD);
+  }
+  unsigned getManglingNumber(const VarDecl *VD,
+                             unsigned MSLocalManglingNumber) override {
+    return First + Numbering->getManglingNumber(VD, MSLocalManglingNumber);
+  }
+  unsigned getManglingNumber(const TagDecl *TD,
+                             unsigned MSLocalManglingNumber) override {
+    return First + Numbering->getManglingNumber(TD, MSLocalManglingNumber);
+  }
+};
+} // namespace
+
+void ASTContext::numberLocalsOfComparedContracts(const FunctionDecl *FD) {
+  assert(FD->isFirstDecl() && "numbered with the previous declarations");
+  MangleNumberingContexts[FD] =
+      std::make_unique<ComparedContractsNumberingContext>(
+          createMangleNumberingContext());
+}
+
 MangleNumberingContext &
 ASTContext::getManglingNumberContext(const DeclContext *DC) {
   assert(LangOpts.CPlusPlus);  // We don't need mangling numbers for plain C.
-  std::unique_ptr<MangleNumberingContext> &MCtx = MangleNumberingContexts[DC];
-  if (!MCtx)
-    MCtx = createMangleNumberingContext();
-  return *MCtx;
+  // The declarations of a function are numbered together: its contracts are
+  // part of the first one, and its body can be part of another one.
+  const auto *FD = dyn_cast<FunctionDecl>(DC);
+  if (FD)
+    DC = FD = FD->getCanonicalDecl();
+  if (auto Known = MangleNumberingContexts.find(DC);
+      Known != MangleNumberingContexts.end())
+    return *Known->second;
+  std::unique_ptr<MangleNumberingContext> MCtx = createMangleNumberingContext();
+  if (FD)
+    countLocalsOfContracts(*this, FD, *MCtx);
+  return *(MangleNumberingContexts[DC] = std::move(MCtx));
 }
 
 MangleNumberingContext &

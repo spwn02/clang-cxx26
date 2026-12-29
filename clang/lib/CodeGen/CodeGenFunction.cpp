@@ -1564,6 +1564,8 @@ void CodeGenFunction::GenerateCode(GlobalDecl GD, llvm::Function *Fn,
   // Emit the standard function prologue.
   StartFunction(GD, ResTy, Fn, FnInfo, Args, Loc, BodyRange.getBegin());
 
+  setAddrOfContractParams(FD);
+
   // The preconditions are evaluated first, before the body.
   for (ContractStmt *S : FD->preconditions())
     EmitStmt(S);

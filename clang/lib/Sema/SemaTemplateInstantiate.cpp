@@ -1729,9 +1729,7 @@ namespace {
     void setEvaluateConstraints(bool B) {
       EvaluateConstraints = B;
     }
-    bool getEvaluateConstraints() {
-      return EvaluateConstraints;
-    }
+    bool getEvaluateConstraints() { return EvaluateConstraints; }
 
     inline static struct ForParameterMappingSubstitution_t {
     } ForParameterMappingSubstitution;
@@ -2523,13 +2521,6 @@ namespace {
           return CXXRecordDecl::LambdaDependencyKind::LDK_AlwaysDependent;
       }
       return inherited::ComputeLambdaDependency(LSI);
-    }
-
-    ResultNameDecl *getTransformedResultName(ResultNameDecl *Name) {
-      if (LocalInstantiationScope *Scope = SemaRef.CurrentInstantiationScope)
-        if (auto *Found = Scope->getInstantiationOfIfExists(Name))
-          return dyn_cast_if_present<ResultNameDecl>(Found->dyn_cast<Decl *>());
-      return inherited::getTransformedResultName(Name);
     }
 
     ExprResult TransformLambdaConstraint(Expr *AC) {
@@ -3585,25 +3576,6 @@ FunctionDecl *clang::getHiddenBodyOf(Expr *E) {
   } Search;
   Search.TraverseStmt(E);
   return Search.Body;
-}
-
-Decl *clang::getDeclInCopyOfCode(Sema &S, SourceLocation Loc, Decl *D) {
-  auto OfSpecialization = [](const Decl *D) {
-    const auto *FD = dyn_cast<FunctionDecl>(D);
-    const auto *RD = dyn_cast<CXXRecordDecl>(D);
-    return (FD && specializationNamesLocalType(FD)) ||
-           (RD && classNamesLocalType(RD)) || memberOfClassNamingLocalType(D);
-  };
-  // (The closure type of a lambda-expression in a specialization is another
-  // one in the specialization of the copy.)
-  auto *Closure = dyn_cast<CXXRecordDecl>(D);
-  if (!OfSpecialization(D) &&
-      !(Closure && Closure->isLambda() &&
-        OfSpecialization(cast<Decl>(Closure->getDeclContext()))))
-    return D;
-  MultiLevelTemplateArgumentList NoArgs;
-  TemplateInstantiator Instantiator(S, NoArgs, Loc, DeclarationName());
-  return Instantiator.TransformDecl(Loc, D);
 }
 
 namespace {

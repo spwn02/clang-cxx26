@@ -26,8 +26,10 @@
 #include "clang/AST/OpenMPClause.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtVisitor.h"
+#include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Support/SaveAndRestore.h"
 using namespace clang;
 
 namespace {
@@ -289,17 +291,22 @@ namespace {
       // argument.
       // (A class that is nested in one that the predicate declares is no local
       // class, and is one that each declaration of the predicate makes.)
+      // (So is a class that is nested in such a specialization: the iterator
+      // of a view of a closure type.)
       bool VisitRecordType(RecordType *RT) {
         if (RT->getDecl()->getParentFunctionOrMethod())
           return Found = true, false;
-        if (const auto *Spec =
-                dyn_cast<ClassTemplateSpecializationDecl>(RT->getDecl()))
-          for (const TemplateArgument &Arg : Spec->getTemplateArgs().asArray())
-            if (Profiler.argumentIsTypeOfPredicateCode(Arg)) {
-              Found = true;
-              break;
-            }
-        return !Found;
+        for (const DeclContext *Class = RT->getDecl(); Class->isRecord();
+             Class = Class->getParent())
+          if (const auto *Spec =
+                  dyn_cast<ClassTemplateSpecializationDecl>(Class);
+              Spec &&
+              llvm::any_of(Spec->getTemplateArgs().asArray(),
+                           [&](const TemplateArgument &Arg) {
+                             return Profiler.argumentIsTypeOfPredicateCode(Arg);
+                           }))
+            return Found = true, false;
+        return true;
       }
       bool VisitEnumType(EnumType *ET) {
         if (ET->getDecl()->getParentFunctionOrMethod())
@@ -332,6 +339,17 @@ namespace {
     }
     case TemplateArgument::Integral:
       return typeHasStructureOfItsOwn(Arg.getIntegralType());
+    case TemplateArgument::StructuralValue:
+      return argumentIsTypeOfPredicateCode(
+          TemplateArgument(Arg.getStructuralValueType()));
+    case TemplateArgument::Declaration:
+      if (const auto *Object =
+              dyn_cast<TemplateParamObjectDecl>(Arg.getAsDecl()))
+        return argumentIsTypeOfPredicateCode(
+            TemplateArgument(Object->getType()));
+      return false;
+    case TemplateArgument::Expression:
+      return mentionsTypeOfPredicateCode(Arg.getAsExpr());
     case TemplateArgument::Pack:
       for (const TemplateArgument &Element : Arg.pack_elements())
         if (argumentIsTypeOfPredicateCode(Element))
@@ -634,9 +652,9 @@ namespace {
         if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
           Closure = Method->getParent();
         if (Closure && Closure->isLambda()) {
-          ID.AddInteger(declaredLocalIndex(Closure));
+          visitClosure(Closure);
           if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
-            ID.AddPointer(Method->getDeclName().getAsOpaquePtr());
+            VisitName(Method->getDeclName(), /*TreatAsDecl=*/false);
           return;
         }
         // A specialization of a function template, or a member of a
@@ -670,9 +688,14 @@ namespace {
             SetTemplate(Fn->getPrimaryTemplate());
             llvm::append_range(Args, FnArgs->asArray());
           } else {
-            Pattern = Fn->getInstantiatedFromMemberFunction();
+            Pattern =
+                Fn->getTemplateInstantiationPattern(/*ForDefinition=*/false);
           }
-          for (const DeclContext *Class = D->getDeclContext();
+          // (A friend that the class defines is made with the class.)
+          for (const DeclContext *Class =
+                   D->getFriendObjectKind() != Decl::FOK_None
+                       ? D->getLexicalDeclContext()
+                       : D->getDeclContext();
                Class->isRecord(); Class = Class->getParent())
             if (const auto *Spec =
                     dyn_cast<ClassTemplateSpecializationDecl>(Class);
@@ -687,6 +710,14 @@ namespace {
               VisitTemplateArgument(Arg);
             return;
           }
+        }
+        // The object that a template argument of a closure type is.
+        if (const auto *Object = dyn_cast<TemplateParamObjectDecl>(D);
+            Object && argumentIsTypeOfPredicateCode(
+                          TemplateArgument(Object->getType()))) {
+          VisitType(Object->getType());
+          VisitStructuralValue(Object->getValue());
+          return;
         }
         // Any other member of such a specialization, and a static data member
         // of a class that the statement declares, is the one of that name.
@@ -790,7 +821,7 @@ namespace {
         QualType Object = T.getNonReferenceType();
         if (const CXXRecordDecl *Closure = Object->getAsCXXRecordDecl();
             Closure && Closure->isLambda()) {
-          ID.AddInteger(declaredLocalIndex(Closure));
+          visitClosure(Closure);
           ID.AddInteger(Object.getLocalFastQualifiers());
           ID.AddInteger(T->isLValueReferenceType() + 2 * T->isRValueReferenceType());
           return;
@@ -812,6 +843,20 @@ namespace {
       }
 
       ID.AddPointer(T.getAsOpaquePtr());
+    }
+
+    /// Profile the closure type \p Closure (structural profile): by the order
+    /// that it is met in and, if its lambda-expression is not in the predicate,
+    /// by where that is. (A default template argument makes a closure type for
+    /// each use.)
+    void visitClosure(const CXXRecordDecl *Closure) {
+      Closure = Closure->getCanonicalDecl();
+      ID.AddInteger(declaredLocalIndex(Closure));
+      const SourceManager &SM = Context.getSourceManager();
+      SourceLocation Loc = Closure->getLocation();
+      if (Written.isValid() &&
+          !SM.isPointWithin(Loc, Written.getBegin(), Written.getEnd()))
+        ODRHash::AddPlaceInText(ID, SM, Loc);
     }
 
     unsigned declaredLocalIndex(const Decl *D) {
@@ -4586,6 +4631,34 @@ void Stmt::Profile(llvm::FoldingSetNodeID &ID, const ASTContext &Context,
   Profiler.Visit(this);
 }
 
+namespace {
+/// Finds the lambda-expressions of a predicate that are written in a type or in
+/// a template argument ('decltype([] { return true; }){}()'): what the
+/// predicate is made of has their closure types only.
+class LambdasInTypes : public RecursiveASTVisitor<LambdasInTypes> {
+  using Base = RecursiveASTVisitor<LambdasInTypes>;
+  bool InType = false;
+
+public:
+  SmallVector<const LambdaExpr *, 2> Lambdas;
+
+  bool TraverseTypeLoc(TypeLoc TL, bool TraverseQualifier = true) {
+    llvm::SaveAndRestore Restore(InType, true);
+    return Base::TraverseTypeLoc(TL, TraverseQualifier);
+  }
+  bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc &Arg) {
+    llvm::SaveAndRestore Restore(InType, true);
+    return Base::TraverseTemplateArgumentLoc(Arg);
+  }
+  bool TraverseLambdaExpr(LambdaExpr *E) {
+    if (InType)
+      Lambdas.push_back(E);
+    llvm::SaveAndRestore Restore(InType, false);
+    return Base::TraverseLambdaExpr(E);
+  }
+};
+} // namespace
+
 bool clang::hasSameContractPredicate(const ASTContext &Context, const Expr *X,
                                       const Expr *Y) {
   if (X == Y)
@@ -4601,6 +4674,10 @@ bool clang::hasSameContractPredicate(const ASTContext &Context, const Expr *X,
     Profiler.Textual = true;
     Profiler.Written = E->getSourceRange();
     Profiler.Visit(E);
+    LambdasInTypes Finder;
+    Finder.TraverseStmt(const_cast<Expr *>(E));
+    for (const LambdaExpr *Lambda : Finder.Lambdas)
+      Profiler.Visit(Lambda);
   }
   return IDX == IDY;
 }

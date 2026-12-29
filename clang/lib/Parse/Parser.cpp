@@ -1447,6 +1447,9 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     // FIXME: Should we really fall through here?
   }
 
+  // The contracts that are parsed after the body, if they are.
+  CachedTokens Contracts = std::move(D.LateParsedContracts);
+
   // Enter a scope for the function body.
   ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
                                  Scope::CompoundStmtScope);
@@ -1554,7 +1557,7 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
   }
 
   if (Tok.is(tok::kw_try))
-    return ParseFunctionTryBlock(Res, BodyScope);
+    return ParseFunctionTryBlock(Res, BodyScope, &Contracts);
 
   // If we have a colon, then we're probably parsing a C++
   // ctor-initializer.
@@ -1570,7 +1573,7 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
   } else
     Actions.ActOnDefaultCtorInitializers(Res);
 
-  return ParseFunctionStatementBody(Res, BodyScope);
+  return ParseFunctionStatementBody(Res, BodyScope, &Contracts);
 }
 
 void Parser::SkipFunctionBody() {

@@ -1365,6 +1365,10 @@ private:
     Decl *D;
     CachedTokens Toks;
 
+    /// The contracts that are parsed after the body: one of them has a name for
+    /// a result whose type is deduced.
+    CachedTokens ContractTokens;
+
     explicit LexedMethod(Parser *P, Decl *MD) : Self(P), D(MD) {}
 
     void ParseLexedMethodDefs() override;
@@ -8172,7 +8176,10 @@ public:
 
   StmtResult ParseSEHLeaveStatement();
 
-  Decl *ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope);
+  /// \p Contracts are those of the function that are parsed after the body (see
+  /// ParseLexedFunctionContracts).
+  Decl *ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope,
+                                   CachedTokens *Contracts = nullptr);
 
   /// ParseFunctionTryBlock - Parse a C++ function-try-block.
   ///
@@ -8181,7 +8188,8 @@ public:
   ///         'try' ctor-initializer[opt] compound-statement handler-seq
   /// \endverbatim
   ///
-  Decl *ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope);
+  Decl *ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope,
+                              CachedTokens *Contracts = nullptr);
 
   /// When in code-completion, skip parsing of the function/method body
   /// unless the body contains the code-completion point.
@@ -9802,16 +9810,6 @@ public:
   mutable IdentifierInfo *Ident___pre = nullptr;
   mutable IdentifierInfo *Ident___post = nullptr;
 
-  enum ContractEnterScopeKind {
-    CES_None = 0,
-    CES_Prototype = 0x1,
-    CES_Parameters = 0x2,
-    CES_CXXThis = 0x4,
-    CES_Function = 0x8,
-    CES_AllScopes = CES_Prototype | CES_Parameters | CES_CXXThis | CES_Function,
-    LLVM_MARK_AS_BITMASK_ENUM(CES_AllScopes)
-  };
-
   std::optional<ContractKind> getContractKeyword(const Token &Token) const;
   std::optional<ContractKind> getContractKeyword() const {
     return getContractKeyword(Tok);
@@ -9842,13 +9840,25 @@ private:
                                       QualType TrailingReturnType = QualType());
 
   StmtResult ParseFunctionContractSpecifierImpl(
-      llvm::function_ref<QualType()> ReturnTypeResolver, ContractScopeOffset ScopeOffset, bool &IsInvalid);
+      llvm::function_ref<QualType(SourceRange &)> ReturnTypeResolver,
+      ContractScopeOffset ScopeOffset, bool &IsInvalid);
 
   void LateParseFunctionContractSpecifierSeq(CachedTokens &ContractToks);
   bool LateParseFunctionContractSpecifier(CachedTokens &ContractToks);
 
-  bool ParseLexedFunctionContracts(CachedTokens &Toks, Decl *FD,
-                                   ContractEnterScopeKind EnterScopeKinds);
+  /// Whether the function-contract-specifier-seq that starts here is the one of
+  /// a function definition and has a name for the result.
+  bool isResultNamedInDefinition();
+
+  /// Parse the contracts of the function \p FD, a member of a class that is
+  /// complete now.
+  void ParseLexedFunctionContracts(CachedTokens &Toks, Decl *FD);
+
+  /// Parse the contracts of the function \p FD that name a result whose type
+  /// the body \p Body deduces, which has been parsed. (Not those of a template:
+  /// they are parsed with a result of a dependent type.)
+  void ParseContractsAfterBody(CachedTokens &Toks, FunctionDecl *FD,
+                               Stmt *Body);
 };
 
 } // end namespace clang

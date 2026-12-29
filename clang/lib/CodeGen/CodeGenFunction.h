@@ -5725,6 +5725,11 @@ private:
       DoExprEmittedLocals.back().Locals.push_back(VD);
   }
 
+  /// The predicates of the contracts that \p FD omits name the parameters of
+  /// the declaration that they are written on: each stands for the object of
+  /// the parameter of \p FD.
+  void setAddrOfContractParams(const FunctionDecl *FD);
+
   /// ExpandTypeFromArgs - Reconstruct a structure of type \arg Ty
   /// from function arguments into \arg Dst. See ABIArgInfo::Expand.
   ///

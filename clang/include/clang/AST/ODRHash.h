@@ -90,6 +90,11 @@ public:
   void setWrittenRange(SourceRange Range) { WrittenRange = Range; }
   SourceRange getWrittenRange() const { return WrittenRange; }
 
+  /// Add where \p Loc is in the text. (A header that is part of a module can be
+  /// included too, and has other locations then.)
+  static void AddPlaceInText(llvm::FoldingSetNodeID &ID,
+                             const SourceManager &SM, SourceLocation Loc);
+
   // Use this for ODR checking classes between modules.  This method compares
   // more information than the AddDecl class.
   void AddCXXRecordDecl(const CXXRecordDecl *Record);

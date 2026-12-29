@@ -3,25 +3,21 @@
 
 // The return type of a function that is not a template is deduced from its
 // body, and the result name of its postcondition has no type until then: the
-// contract is built again when the function is defined. A lambda in the
-// postcondition is not complete when it copies the result (a member of the
-// closure type that has the type of the result cannot be laid out, a call of it
-// asks for that), and is built again with it. A lambda that does not copy it is
-// what it is as soon as it is written: a static_assert in it is evaluated, not
-// left for a function that never evaluates it.
+// contract is parsed after the body. A lambda in the postcondition is like one
+// in any other function: a static_assert in it is evaluated, once, whether the
+// lambda copies the result or not.
 
-// Not copying the result: checked as written.
+// Not copying the result.
 auto byref_default(const int q) post(r : [&] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}}
 auto byref_explicit(const int q) post(r : [&r] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}}
 auto no_use(const int q) post(r : [&] { static_assert(false); return true; }()) { return q; } // expected-error {{static assertion failed}}
 auto passes(const int q) post(r : [&] { static_assert(true); return r > 0; }()) { return q; }
 
-// Copying the result: the static_assert is evaluated when the contract is built
-// again.
-auto copy_explicit(const int q) post(r : [r] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}} expected-note {{while substituting into a lambda expression here}}
-auto copy_default(const int q) post(r : [=] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}} expected-note {{while substituting into a lambda expression here}}
-auto copy_init(const int q) post(r : [x = r] { static_assert(false); return x > 0; }()) { return q; } // expected-error {{static assertion failed}} expected-note {{while substituting into a lambda expression here}}
-auto copy_in_nested(const int q) post(r : [&] { return [r] { static_assert(false); return r > 0; }(); }()) { return q; } // expected-error {{static assertion failed}} expected-note 2 {{while substituting into a lambda expression here}}
+// Copying the result.
+auto copy_explicit(const int q) post(r : [r] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}}
+auto copy_default(const int q) post(r : [=] { static_assert(false); return r > 0; }()) { return q; } // expected-error {{static assertion failed}}
+auto copy_init(const int q) post(r : [x = r] { static_assert(false); return x > 0; }()) { return q; } // expected-error {{static assertion failed}}
+auto copy_in_nested(const int q) post(r : [&] { return [r] { static_assert(false); return r > 0; }(); }()) { return q; } // expected-error {{static assertion failed}}
 
 // ... and one that holds is fine.
 auto copy_ok(const int q) post(r : [r] { static_assert(sizeof(r) == 4); return r > 0; }()) { return q; }

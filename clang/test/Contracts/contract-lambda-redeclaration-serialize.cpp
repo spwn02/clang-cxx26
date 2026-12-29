@@ -1,27 +1,10 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: split-file %s %t
 //
-// A lambda in the function-contract-specifier-seq of the first declaration of
-// a function has a closure type of its own on each declaration that omits the
-// specifier: the declaration rebuilds the specifier for its parameters
-// ([dcl.contract.func], "the same function-contract-specifier-seq"), and the
-// closure type is in the context of that declaration. Two defects:
-//
-// - The reader took the closure type of the redeclaration for the one of the
-//   first declaration (the declarations of a context that is redeclared are
-//   numbered one by one, and merged by their number and their canonical
-//   context): it reported a one-definition-rule violation in the closure type
-//   for a precompiled header with an inline member defined out of its class,
-//   and found two lambda definitions of one class when it merged the
-//   definition data of a module's.
-//
-// - Compiling a module interface as an object read the closure types first (a
-//   closure type of a named module was handed to the code generator, like any
-//   class that is defined in it): the closure type of the redeclaration reads
-//   its context, the declaration, which reads the specifier, which reads the
-//   closure type, whose class had no definition yet ('faked up lambda
-//   definition?' for a function; 'faked up a class definition but never saw
-//   the real one' for a member).
+// A declaration that omits the function-contract-specifier-seq has the one of
+// the first declaration ([dcl.contract.func]p3): the specifier, and the closure
+// type of a lambda in it, is one entity that two declarations refer to.
+// Reading it reads the declaration that it is part of, whichever is read first.
 //
 // A precompiled header, then the module interface (a full one, and a reduced
 // one, that has no function that is not inline), compiled as an object, and
@@ -60,13 +43,11 @@
 // OBJ-DAG: define {{.*}} @_ZW1m3geni
 // OBJ-DAG: define {{.*}} @_ZW1m5postci
 
-// The inline ones, with the call of the closure in the predicate, where they
-// are used.
+// The inline ones, where they are used.
 // USE: define {{.*}} @_Z3usev
 // USE-DAG: define {{.*}} @_ZW1m1fi
 // USE-DAG: define {{.*}} @_ZNW1m1S1mEi
 // USE-DAG: define {{.*}} @_ZNW1m2TSIiE1mEi
-// USE-DAG: define {{.*}} @_ZZW1m1fiENKUliE_clEi
 
 //--- h.h
 // A free function, a redeclaration with the definition.
@@ -79,8 +60,7 @@ struct S {
 };
 inline int S::m(int x) { return x; }
 
-// Declared again, with no definition, in between: the definition has a
-// closure type of its own too.
+// Declared again, with no definition, in between.
 inline int h(int a) pre([](int x) { return x; }(a) > 0);
 inline int h(int a);
 inline int h(int a) { return a; }
@@ -91,7 +71,7 @@ template <class T> struct TS {
 };
 template <class T> T TS<T>::m(T x) { return x; }
 
-// A closure that captures a parameter: each declaration rebinds it.
+// A closure that captures a parameter of the first declaration.
 inline int g(int a) pre([&] { return a > 0; }());
 inline int g(int a) { return a; }
 

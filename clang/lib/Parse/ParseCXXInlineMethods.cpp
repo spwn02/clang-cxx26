@@ -60,6 +60,26 @@ void Parser::SkipDeletedFunctionBody() {
     BT.consumeClose();
 }
 
+/// Whether one of the function contract specifiers of \p Toks has a name for
+/// the result.
+static bool isResultNamed(ArrayRef<Token> Toks) {
+  unsigned Parens = 0, Squares = 0;
+  for (size_t I = 0; I != Toks.size(); ++I) {
+    if (Toks[I].is(tok::l_square))
+      ++Squares;
+    else if (Toks[I].is(tok::r_square))
+      --Squares;
+    else if (Toks[I].is(tok::r_paren))
+      --Parens;
+    else if (Toks[I].is(tok::l_paren) && Parens++ == 0 && Squares == 0 &&
+             I + 3 < Toks.size() && Toks[I + 1].is(tok::identifier) &&
+             (Toks[I + 2].is(tok::colon) ||
+              (Toks[I + 2].is(tok::l_square) && Toks[I + 3].is(tok::l_square))))
+      return true;
+  }
+  return false;
+}
+
 NamedDecl *Parser::ParseCXXInlineMethodDef(
     AccessSpecifier AS, const ParsedAttributesView &AccessAttrs,
     ParsingDeclarator &D, const ParsedTemplateInfo &TemplateInfo,
@@ -87,6 +107,15 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
         Actions.ActOnPureSpecifier(FnD, PureSpecLoc);
     }
   }
+
+  // The contracts that name a result whose type the body deduces are parsed
+  // after the body (see ParseContractSpecifierSequence).
+  CachedTokens ContractsAfterBody;
+  if (auto *FD = dyn_cast_or_null<FunctionDecl>(FnD);
+      FD && Tok.isNot(tok::equal) && !FD->isDependentContext() &&
+      FD->getReturnType()->isUndeducedType() &&
+      isResultNamed(D.LateParsedContracts))
+    ContractsAfterBody = std::move(D.LateParsedContracts);
 
   if (FnD)
     HandleMemberFunctionDeclDelays(D, FnD);
@@ -173,6 +202,7 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
 
   LexedMethod* LM = new LexedMethod(this, FnD);
   getCurrentClass().LateParsedDeclarations.push_back(LM);
+  LM->ContractTokens = std::move(ContractsAfterBody);
   CachedTokens &Toks = LM->Toks;
 
   tok::TokenKind kind = Tok.getKind();
@@ -594,10 +624,7 @@ void Parser::ParseLexedMethodDeclaration(LateParsedMethodDeclaration &LM) {
   }
 
   if (!LM.ContractTokens.empty())
-    // The cast: MSVC does not find the bitmask operator| of the enumeration, and the int it gets is not an enumeration.
-    ParseLexedFunctionContracts(
-        LM.ContractTokens, LM.Method,
-        static_cast<Parser::ContractEnterScopeKind>(Parser::CES_Function | Parser::CES_CXXThis));
+    ParseLexedFunctionContracts(LM.ContractTokens, LM.Method);
 
   InFunctionTemplateScope.Scopes.Exit();
 
@@ -667,7 +694,7 @@ void Parser::ParseLexedMethodDef(LexedMethod &LM) {
   });
 
   if (Tok.is(tok::kw_try)) {
-    ParseFunctionTryBlock(LM.D, FnScope);
+    ParseFunctionTryBlock(LM.D, FnScope, &LM.ContractTokens);
     return;
   }
   if (Tok.is(tok::colon)) {
@@ -689,7 +716,7 @@ void Parser::ParseLexedMethodDef(LexedMethod &LM) {
          "TemplateParameterDepth should be greater than the depth of "
          "current template being instantiated!");
 
-  ParseFunctionStatementBody(LM.D, FnScope);
+  ParseFunctionStatementBody(LM.D, FnScope, &LM.ContractTokens);
 }
 
 void Parser::ParseLexedMemberInitializers(ParsingClass &Class) {

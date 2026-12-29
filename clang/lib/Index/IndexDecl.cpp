@@ -296,8 +296,9 @@ public:
 
     // The contract specifiers of this declaration: their predicates refer to
     // the parameters (and members) like a body does.
-    if (const ContractSpecifierDecl *Contracts = D->getContracts())
-      for (const ContractStmt *CS : Contracts->contracts())
+    // (Those of a declaration that omits them are part of another one.)
+    if (D->getDeclForContracts() == D)
+      for (const ContractStmt *CS : D->contracts())
         IndexCtx.indexBody(CS, D, D);
 
     if (D->isThisDeclarationADefinition()) {

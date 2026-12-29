@@ -757,38 +757,6 @@ void Sema::DiagPlaceholderVariableDefinition(SourceLocation Loc) {
                 : diag::ext_placeholder_var_definition);
 }
 
-/// Whether code in \p DC, whose scope is \p S, is in a template. A
-/// lambda-expression that is dependent although it is in no template is not
-/// one: it copies the result name of a postcondition of a function that is not
-/// a template, whose type is not deduced yet, and is laid out when the function
-/// is defined (see ActOnLambdaExpressionAfterIntroducer).
-static bool isInTemplate(Scope *S, const DeclContext *DC) {
-  if (!cast<Decl>(DC)->isTemplated())
-    return false;
-  const auto *Call = dyn_cast<CXXMethodDecl>(DC);
-  if (!Call || !isLambdaCallOperator(Call) ||
-      Call->getDescribedFunctionTemplate() ||
-      Call->getParent()->getDeclContext()->isDependentContext() ||
-      (S && S->getTemplateParamParent()))
-    return true;
-  // The function itself is a template where one of its parameters is declared
-  // with a placeholder ('auto f(const auto q)': the parameter is of an invented
-  // template parameter, and no template parameter scope says so).
-  bool CopiesPlaceholder = false;
-  for (; S; S = S->getParent()) {
-    for (Decl *D : S->decls()) {
-      if (auto *RND = dyn_cast<ResultNameDecl>(D);
-          RND && RND->hasInventedPlaceholderType())
-        CopiesPlaceholder = true;
-      else if (auto *Parm = dyn_cast<ParmVarDecl>(D);
-               Parm && S->isFunctionPrototypeScope() &&
-               Parm->getType()->isDependentType())
-        return true;
-    }
-  }
-  return !CopiesPlaceholder;
-}
-
 NamedDecl *
 Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
                                    MultiTemplateParamsArg TemplateParamLists,
@@ -936,7 +904,7 @@ Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
 
     QualType QT;
     if (B.EllipsisLoc.isValid()) {
-      if (VarName && !isInTemplate(S, DC) && !IsPatternDecl)
+      if (VarName && !cast<Decl>(DC)->isTemplated() && !IsPatternDecl)
         Diag(B.EllipsisLoc, diag::err_pack_outside_template);
       QT = Context.getPackExpansionType(Context.DependentTy, std::nullopt,
                                         /*ExpectsPackInType=*/false);

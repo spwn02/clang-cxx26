@@ -4221,7 +4221,11 @@ ExpectedDecl ASTNodeImporter::VisitFunctionDecl(FunctionDecl *D) {
   AssociatedConstraint TrailingRequiresClause = D->getTrailingRequiresClause();
   TrailingRequiresClause.ConstraintExpr =
       importChecked(Err, TrailingRequiresClause.ConstraintExpr);
-  auto Contracts = D->getContracts();
+  // (A declaration that omits the contracts has those of another one, which
+  // stay the ones of that declaration.)
+  ContractSpecifierDecl *AllContracts = D->getContracts();
+  ContractSpecifierDecl *Contracts =
+      D->getDeclForContracts() == D ? AllContracts : nullptr;
 
   if (Err)
     return std::move(Err);
@@ -4318,6 +4322,9 @@ ExpectedDecl ASTNodeImporter::VisitFunctionDecl(FunctionDecl *D) {
             D->getConstexprKind(), TrailingRequiresClause, Contracts))
       return ToFunction;
   }
+
+  if (!Contracts)
+    ToFunction->setContractsOfOtherDecl(AllContracts);
 
   // Connect the redecl chain.
   if (FoundByLookup) {

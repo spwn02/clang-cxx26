@@ -4692,14 +4692,6 @@ class ResultNameDecl : public ValueDecl {
   // would have to be a DeclContext).
   ResultNameDecl *CanonicalResultName = nullptr;
 
-  /// Whether this result name is using a dummy placeholder type to represent
-  /// the deduced return type of a non-template function until the actual return
-  /// type is known.
-  ///
-  /// Result names are only allowed on non-template functions with deduced
-  /// return types if that function declaration is also a definition.
-  bool HasInventedPlaceholderType = false;
-
   enum : unsigned { InvalidFunctionScopeDepth = ~0U };
 
   /// Needed for checking for structural equivalence.
@@ -4707,10 +4699,8 @@ class ResultNameDecl : public ValueDecl {
 
   ResultNameDecl(DeclContext *DC, SourceLocation IdLoc, IdentifierInfo *Id,
                  QualType T, ResultNameDecl *CanonicalDecl = nullptr,
-                 bool HasInventedPlaceholderType = false,
                  unsigned FunctionScopeDepth = InvalidFunctionScopeDepth)
       : ValueDecl(Decl::ResultName, DC, IdLoc, Id, T),
-        HasInventedPlaceholderType(HasInventedPlaceholderType),
         FunctionScopeDepth(FunctionScopeDepth) {}
 
   void setCanonicalResultName(ResultNameDecl *CRND) {
@@ -4727,7 +4717,6 @@ public:
   static ResultNameDecl *Create(ASTContext &C, DeclContext *DC,
                                 SourceLocation IdLoc, IdentifierInfo *Id,
                                 QualType T, ResultNameDecl *CRND = nullptr,
-                                bool HasInventedPlaceholderType = false,
                                 unsigned FunctionScopeDepth = InvalidFunctionScopeDepth);
   static ResultNameDecl *CreateDeserialized(ASTContext &C, GlobalDeclID ID);
 
@@ -4751,8 +4740,6 @@ public:
   const ResultNameDecl *getCanonicalResultName() const {
     return CanonicalResultName ? CanonicalResultName : this;
   }
-
-  bool hasInventedPlaceholderType() const { return HasInventedPlaceholderType; }
 
   void setFunctionScopeDepth(unsigned Depth) {
     this->FunctionScopeDepth = Depth;
@@ -4848,11 +4835,6 @@ public:
         llvm::map_range(postconditions(), ExtractResultName),
         [](ResultNameDecl *R) { return R != nullptr; });
   }
-
-  /// Returns true if this function contract sequence contains result names &
-  /// those result names use an invented placeholder type to allow us to delay
-  /// the deduction of the return type.
-  bool hasInventedPlaceholdersTypes() const;
 
   unsigned getNumContracts() const { return NumContracts; }
 

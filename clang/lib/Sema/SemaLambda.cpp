@@ -385,6 +385,20 @@ Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
 
   bool IsInNonspecializedTemplate =
       inTemplateInstantiation() || CurContext->isDependentContext();
+  // An expansion statement is instantiated, and is no template. In the body of
+  // a do-expression that is in no function and is not inline there is no name
+  // around the closure type that a number would be unique in.
+  const DeclContext *Body = CurContext;
+  while (isa<ExpansionStmtDecl, CapturedDecl>(Body))
+    Body = Body->getParent();
+  if (isDoExprBodyContext(Body) && !Body->isDependentContext() &&
+      !cast<FunctionDecl>(Body)->isInlined() &&
+      !Body->getParent()->getRedeclContext()->isFunctionOrMethod() &&
+      llvm::all_of(CodeSynthesisContexts, [](const CodeSynthesisContext &C) {
+        return !C.isInstantiationRecord() ||
+               C.Kind == CodeSynthesisContext::ExpansionStmtInstantiation;
+      }))
+    IsInNonspecializedTemplate = false;
 
   // Checks if a VarDecl or FunctionDecl is from a module purview and externally
   // visible. These Decls should be treated as "inline" for the purpose of
@@ -1265,21 +1279,6 @@ bool Sema::isCopyInUnexpandedPattern(SourceLocation Loc) const {
   });
 }
 
-/// The result name of a postcondition whose type is not deduced yet (a function
-/// with a deduced return type that is not a template) that is in scope at \p S.
-static ResultNameDecl *findPlaceholderResultName(Scope *S) {
-  for (; S; S = S->getParent()) {
-    for (Decl *D : S->decls())
-      if (auto *RND = dyn_cast<ResultNameDecl>(D);
-          RND && RND->hasInventedPlaceholderType())
-        return RND;
-    // The result name is declared in the scope of its contract.
-    if (S->isContractAssertScope())
-      break;
-  }
-  return nullptr;
-}
-
 bool Sema::isInScopeOfDependentParameter(Scope *S) {
   for (; S; S = S->getParent())
     if (llvm::any_of(S->decls(), [](const Decl *D) {
@@ -1289,29 +1288,6 @@ bool Sema::isInScopeOfDependentParameter(Scope *S) {
         }))
       return true;
   return false;
-}
-
-bool Sema::isInScopeOfPlaceholderResult(Scope *S) {
-  return findPlaceholderResultName(S) != nullptr;
-}
-
-/// Whether the lambda that \p Intro introduces copies the result name \p RND,
-/// whose type is not known yet: the closure type of such a lambda has a member
-/// of that type, and cannot be laid out (a call of it asks for that) before
-/// the type is. A lambda that refers to the result, names it in an unevaluated
-/// operand, or captures it by reference, has no member of that type.
-static bool mayCopyPlaceholderResultName(const LambdaIntroducer &Intro,
-                                         const ResultNameDecl *RND) {
-  if (Intro.Default == LCD_ByCopy)
-    return true;
-  return llvm::any_of(Intro.Captures, [&](const auto &C) {
-    if (C.Kind != LCK_ByCopy)
-      return false;
-    // An init-capture is a member whose type is the one of its initializer.
-    if (C.Init.isUsable() && C.Init.get()->isTypeDependent())
-      return true;
-    return C.Id == RND->getIdentifier();
-  });
 }
 
 void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
@@ -1394,17 +1370,6 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
       !CurContext->isDependentContext() &&
       isInScopeOfUnexpandedPattern(CurScope))
     LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
-
-  // A lambda in the postcondition of a function whose return type is deduced
-  // from its body that copies the result, which has no type yet, is not laid
-  // out until the function is defined, where the contract is built again. A
-  // lambda that does not copy it is what it is: its body is checked as it is
-  // written (a static_assert in it is evaluated), whatever the result is.
-  if (LambdaDependencyKind == CXXRecordDecl::LDK_Unknown &&
-      !CurContext->isDependentContext())
-    if (ResultNameDecl *RND = findPlaceholderResultName(CurScope);
-        RND && mayCopyPlaceholderResultName(Intro, RND))
-      LambdaDependencyKind = CXXRecordDecl::LDK_AlwaysDependent;
 
   CXXRecordDecl *Class = createLambdaClosureType(
       Intro.Range, /*Info=*/nullptr, LambdaDependencyKind, Intro.Default);
@@ -2284,43 +2249,8 @@ ExprResult Sema::BuildCaptureInit(const Capture &Cap,
   return InitSeq.Perform(*this, Entity, InitKind, InitExpr);
 }
 
-/// Whether \p Body names the result name of a postcondition whose type is not
-/// deduced yet (the function has a deduced return type, and is not a template
-/// that is instantiated: see Sema::ActOnLambdaExpr).
-static bool namesPlaceholderResultName(const Stmt *Body,
-                                       const DeclContext *Lambda) {
-  struct Finder : RecursiveASTVisitor<Finder> {
-    const DeclContext *Lambda;
-    bool Found = false;
-    bool VisitDeclRefExpr(DeclRefExpr *DRE) {
-      // The result name of the postcondition of a lambda that is in this one is
-      // not what is looked for: it has a type of its own.
-      if (auto *RND = dyn_cast<ResultNameDecl>(DRE->getDecl());
-          RND && RND->hasInventedPlaceholderType() &&
-          !Lambda->Encloses(RND->getDeclContext()))
-        Found = true;
-      return !Found;
-    }
-  } Search;
-  Search.Lambda = Lambda;
-  Search.TraverseStmt(const_cast<Stmt *>(Body));
-  return Search.Found;
-}
-
 ExprResult Sema::ActOnLambdaExpr(SourceLocation StartLoc, Stmt *Body) {
   LambdaScopeInfo &LSI = *cast<LambdaScopeInfo>(FunctionScopes.back());
-
-  // A generic lambda that names the result of a postcondition, whose type is
-  // not known (the function has a deduced return type), is not complete until
-  // the contract is built again with the type, as a lambda that copies the
-  // result is not (see ActOnLambdaExpressionAfterIntroducer). A call of it
-  // would make the specialization of its call operator for the arguments, with
-  // a body in which the result has a placeholder for its type: that is not an
-  // instance of anything, stays when the contract is built again, and is
-  // analyzed and emitted as if it were.
-  if (LSI.Lambda->isGenericLambda() && !LSI.Lambda->isDependentLambda() &&
-      namesPlaceholderResultName(Body, LSI.CallOperator))
-    LSI.Lambda->setLambdaDependencyKind(CXXRecordDecl::LDK_AlwaysDependent);
 
   if (LSI.CallOperator->hasAttr<SYCLKernelEntryPointAttr>())
     SYCL().CheckSYCLEntryPointFunctionDecl(LSI.CallOperator);
@@ -2835,8 +2765,7 @@ bool Sema::addInstantiatedCapturesToScope(
   // pull them out from the corresponding LSI.
   //
   // (Only the init-captures are added below. The others can be captures of the
-  // pattern alone: a lambda in a contract that is built again when the type of
-  // the result is known is no lambda that is being transformed.)
+  // pattern alone.)
   LambdaScopeInfo *InstantiatingScope = nullptr;
   if (!LambdaClass->capture_size() &&
       llvm::any_of(LambdaPattern->captures(), [](const LambdaCapture &Capture) {
@@ -2893,25 +2822,21 @@ bool Sema::addInstantiatedCapturesToScope(
 }
 
 namespace {
-/// Collects the result names, the init-captures, and the other declarations of
-/// functions that an expression names.
-class ResultNameCollector : public RecursiveASTVisitor<ResultNameCollector> {
+/// Collects the declarations of functions, and the init-captures, that an
+/// expression names.
+class LocalNameCollector : public RecursiveASTVisitor<LocalNameCollector> {
   void addLocal(NamedDecl *D) {
     if (D->getParentFunctionOrMethod())
       Locals.insert(D);
   }
 
 public:
-  SmallVector<ResultNameDecl *, 2> Names;
-  SmallVector<VarDecl *, 2> InitCaptures;
   llvm::SmallSetVector<NamedDecl *, 4> Locals;
 
   bool VisitDeclRefExpr(DeclRefExpr *E) {
     ValueDecl *D = E->getDecl();
-    if (auto *RND = dyn_cast<ResultNameDecl>(D))
-      Names.push_back(RND);
-    else if (auto *VD = dyn_cast<VarDecl>(D); VD && VD->isInitCapture())
-      InitCaptures.push_back(VD);
+    if (auto *VD = dyn_cast<VarDecl>(D); VD && VD->isInitCapture())
+      Locals.insert(VD);
     else if (isa<VarDecl, BindingDecl>(D))
       addLocal(D);
     else if (isa<EnumConstantDecl>(D))
@@ -2940,48 +2865,23 @@ public:
 };
 } // namespace
 
-/// The result name that is declared again for the result name \p Name when the
-/// contracts of a function whose return type is a placeholder are built again
-/// with the type that is deduced (RebuildContractsWithPlaceholderReturnType):
-/// the scope that is entered for it maps the one to the other. A lambda-
-/// expression in the contracts that are built again is not substituted, and
-/// names the old one.
-static ResultNameDecl *getRebuiltResultName(LocalInstantiationScope &Scope,
-                                            ResultNameDecl *Name) {
-  for (LocalInstantiationScope *S = &Scope; S; S = S->getOuterScope())
-    if (auto *Found = S->getInstantiationOfIfExists(Name))
-      if (auto *Rebuilt =
-              dyn_cast_if_present<ResultNameDecl>(Found->dyn_cast<Decl *>()))
-        return Rebuilt;
-  return Name;
-}
-
 /// Map the result names of the postconditions of the pattern of \p FD to those
-/// of the postconditions of \p FD, an instantiation of it, in \p Scope, and
-/// add to \p Mapped each of the result names that a lambda-expression can name
-/// for \p FD, and what it stands for. A lambda-expression in a postcondition
-/// names a result name in its constraints, and they are not substituted when
-/// the lambda-expression is rebuilt but when the call operator is called:
-/// where, and when, the scope of the contract that is instantiated (in which
-/// the result names are mapped) is not the one that is current. A result name
-/// is not a parameter or a variable of the function that the lambda is in,
-/// which the pairs of the pattern and the instantiation of each function that
-/// it is in map: the lambda that is in the contract specifier of a function is
-/// not in the pattern of that function (it is in the scope that declares it),
-/// and the pairs end there.
-static void addInstantiatedResultNamesToScope(
-    FunctionDecl *FD, LocalInstantiationScope &Scope,
-    SmallVectorImpl<std::pair<ResultNameDecl *, ResultNameDecl *>> &Mapped) {
-  const ContractSpecifierDecl *Contracts = FD->getContracts();
-  // What a lambda-expression in the contracts of FD names, when they are built
-  // again, is what they were: it stands for what it is declared again as.
-  if (Contracts)
-    for (const ContractStmt *Stmt : Contracts->contracts())
-      if (Stmt->hasResultName()) {
-        ResultNameDecl *Name = Stmt->getResultName();
-        Mapped.emplace_back(Name, getRebuiltResultName(Scope, Name));
-      }
-
+/// of the postconditions of \p FD, an instantiation of it, in \p Scope. A
+/// lambda-expression in a postcondition names a result name in its constraints,
+/// and they are not substituted when the lambda-expression is rebuilt but when
+/// the call operator is called: where, and when, the scope of the contract that
+/// is instantiated (in which the result names are mapped) is not the one that
+/// is current. A result name is not a parameter or a variable of the function
+/// that the lambda is in, which the pairs of the pattern and the instantiation
+/// of each function that it is in map: the lambda that is in the contract
+/// specifier of a function is not in the pattern of that function (it is in the
+/// scope that declares it), and the pairs end there.
+static void addInstantiatedResultNamesToScope(FunctionDecl *FD,
+                                              LocalInstantiationScope &Scope) {
+  // (Until they are instantiated, FD has those of the pattern.)
+  const FunctionDecl *Owner = FD->getDeclForContracts();
+  const ContractSpecifierDecl *Contracts =
+      Owner && declaresSameEntity(Owner, FD) ? FD->getContracts() : nullptr;
   // The pattern is the one that the contract specifier is instantiated from
   // (InstantiateFunctionContracts).
   const FunctionDecl *Pattern =
@@ -2989,11 +2889,36 @@ static void addInstantiatedResultNamesToScope(
   if (!Pattern)
     return;
   auto Map = [&](ResultNameDecl *PatternName, ResultNameDecl *Instantiated) {
-    Instantiated = getRebuiltResultName(Scope, Instantiated);
     if (!Scope.getInstantiationOfIfExists(PatternName))
       Scope.InstantiatedLocal(PatternName, Instantiated);
-    Mapped.emplace_back(PatternName, Instantiated);
   };
+
+  // A lambda in a template is instantiated more than once (its call operator is
+  // a template of its own): the constraint names what the first pattern has,
+  // and what is being instantiated is the specifier of the last one.
+  SmallVector<const ContractSpecifierDecl *, 4> PatternSpecifiers;
+  auto AddSpecifiersOf = [&](const FunctionDecl *Function) {
+    for (const FunctionDecl *Declaration : Function->redecls())
+      if (const ContractSpecifierDecl *Specifier = Declaration->getContracts();
+          Specifier && Specifier != Contracts &&
+          !llvm::is_contained(PatternSpecifiers, Specifier))
+        PatternSpecifiers.push_back(Specifier);
+  };
+  auto GetNextPattern =
+      [](const FunctionDecl *Function) -> const FunctionDecl * {
+    if (const FunctionTemplateDecl *Primary = Function->getPrimaryTemplate())
+      return Primary->getTemplatedDecl();
+    if (const FunctionTemplateDecl *Template =
+            Function->getDescribedFunctionTemplate()) {
+      Template = Template->getInstantiatedFromMemberTemplate();
+      return Template ? Template->getTemplatedDecl() : nullptr;
+    }
+    return Function->getInstantiatedFromMemberFunction();
+  };
+  for (const FunctionDecl *Next = GetNextPattern(FD); Next;
+       Next = GetNextPattern(Next))
+    AddSpecifiersOf(Next);
+  AddSpecifiersOf(Pattern);
 
   // The specifier that is instantiated is the one of the first declaration or,
   // with the definition of a function whose return type is deduced, the one of
@@ -3017,7 +2942,8 @@ static void addInstantiatedResultNamesToScope(
     // FD is the one, and not any that is in an outer scope: the contract of a
     // specialization of the same function can be instantiated in the predicate
     // (f<int> calls f<long>), and its result name has the same pattern.
-    for (const ContractStmt *PatternStmt : PatternContracts->contracts()) {
+    for (auto [Index, PatternStmt] :
+         llvm::enumerate(PatternContracts->contracts())) {
       if (!PatternStmt->hasResultName())
         continue;
       ResultNameDecl *PatternName = PatternStmt->getResultName();
@@ -3031,61 +2957,18 @@ static void addInstantiatedResultNamesToScope(
         if (Instantiated && isa<FunctionDecl>(Instantiated->getDeclContext()) &&
             cast<FunctionDecl>(Instantiated->getDeclContext())
                     ->getCanonicalDecl() == FD->getCanonicalDecl()) {
-          Map(PatternName, Instantiated);
+          for (const ContractSpecifierDecl *Other : PatternSpecifiers)
+            if (Other->contracts().size() ==
+                    PatternContracts->contracts().size() &&
+                Other->contracts()[Index]->hasResultName())
+              Map(Other->contracts()[Index]->getResultName(), Instantiated);
           break;
         }
       }
     }
   };
-  for (const FunctionDecl *Declaration : Pattern->redecls())
-    if (const ContractSpecifierDecl *PatternContracts =
-            Declaration->getContracts();
-        PatternContracts && PatternContracts != Contracts)
-      MapNamesOf(PatternContracts);
-}
-
-/// The constraints of a lambda-expression keep naming the result name that was
-/// declared when the lambda-expression was parsed, not the one of the contracts
-/// that are built again with the type of the result that is deduced (a function
-/// whose return type is a placeholder): the declaration of the result name is
-/// built again with the same location. Map such a result name that \p Call
-/// names to what the one with its location is mapped to in \p Mapped.
-static void addStaleResultNamesToScope(
-    FunctionDecl *Call, LocalInstantiationScope &Scope,
-    ArrayRef<std::pair<ResultNameDecl *, ResultNameDecl *>> Mapped) {
-  ResultNameCollector Collector;
-  Collector.collect(Call);
-  for (ResultNameDecl *Name : Collector.Names) {
-    if (Scope.getInstantiationOfIfExists(Name))
-      continue;
-    for (auto [Key, Target] : Mapped)
-      if (Key->getLocation() == Name->getLocation() &&
-          Key->getIdentifier() == Name->getIdentifier()) {
-        if (Target != Name)
-          Scope.InstantiatedLocal(Name, Target);
-        break;
-      }
-  }
-
-  // The init-captures of the lambda-expression are declared again as well,
-  // with the initializer that names the result name ('[k = r](auto z) requires
-  // (sizeof(k) == sizeof(z))'): the constraint names the one of the lambda
-  // that was parsed, and the closure type that the call operator belongs to
-  // has the one of the lambda that was built again, at the same location.
-  const CXXRecordDecl *Closure = cast<CXXMethodDecl>(Call)->getParent();
-  for (VarDecl *Old : Collector.InitCaptures) {
-    if (Scope.getInstantiationOfIfExists(Old))
-      continue;
-    for (const LambdaCapture &C : Closure->captures()) {
-      auto *New = dyn_cast_if_present<VarDecl>(C.getCapturedVar());
-      if (New && New != Old && New->isInitCapture() &&
-          New->getLocation() == Old->getLocation() &&
-          New->getIdentifier() == Old->getIdentifier()) {
-        Scope.InstantiatedLocal(Old, New);
-        break;
-      }
-    }
-  }
+  for (const ContractSpecifierDecl *PatternContracts : PatternSpecifiers)
+    MapNamesOf(PatternContracts);
 }
 
 /// The class that a member function is a member of or, if that is a member of
@@ -3247,17 +3130,14 @@ static void addLocalsOfExpansionStmtsToScope(Sema &SemaRef,
 
 /// The other declarations that the constraints of a lambda-expression name, a
 /// variable or a class of the lambda or of the do-expression that it is in,
-/// are the ones that were parsed as well (see addStaleResultNamesToScope),
-/// where the contract that the lambda-expression is in was built again: what
-/// is in the predicate is declared again then, at the same location. Map those
-/// that \p Call names and that are neither mapped nor in one of the functions
-/// around it to the ones that are.
+/// are the ones that were parsed, or that an instantiation around the lambda
+/// declared: a copy of the code that the lambda-expression is in declares them
+/// again, at the same location. Map those that \p Call names and that are
+/// neither mapped nor in one of the functions around it to the ones that are.
 static void addStaleLocalsToScope(Sema &SemaRef, FunctionDecl *Call,
                                   LocalInstantiationScope &Scope) {
-  ResultNameCollector Collector;
+  LocalNameCollector Collector;
   Collector.collect(Call);
-  for (VarDecl *Capture : Collector.InitCaptures)
-    Collector.Locals.insert(Capture);
 
   for (NamedDecl *Old : Collector.Locals) {
     // (While the function around a local class is instantiated, the scope of it
@@ -3390,16 +3270,8 @@ Sema::LambdaScopeForCallOperatorInstantiationRAII::
 
   addStaleLocalsToScope(SemaRef, InnermostFD, Scope);
 
-  SmallVector<std::pair<ResultNameDecl *, ResultNameDecl *>, 2> Mapped;
   for (FunctionDecl *F = InnermostFD; F;
        F = dyn_cast<FunctionDecl>(
            ignoreExpansionStmts(getLambdaAwareParentOfDeclContext(F))))
-    addInstantiatedResultNamesToScope(F, Scope, Mapped);
-  if (Mapped.empty())
-    return;
-  for (FunctionDecl *F = InnermostFD; F;
-       F = dyn_cast<FunctionDecl>(
-           ignoreExpansionStmts(getLambdaAwareParentOfDeclContext(F))))
-    if (isLambdaCallOperator(F))
-      addStaleResultNamesToScope(F, Scope, Mapped);
+    addInstantiatedResultNamesToScope(F, Scope);
 }

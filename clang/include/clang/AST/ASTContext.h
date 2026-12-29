@@ -3611,6 +3611,15 @@ public:
   MangleNumberingContext &getManglingNumberContext(NeedExtraManglingDecl_t,
                                                    const Decl *D);
 
+  /// Number the classes and static variables that the bodies of do-expressions
+  /// in the contracts of the function template \p FD declare.
+  void numberLocalsOfContracts(const FunctionDecl *FD);
+
+  /// The contracts of \p FD, which is not a redeclaration yet, are only
+  /// instantiated to be compared with those of a previous declaration: number
+  /// what they declare such that no name is one of what the function has.
+  void numberLocalsOfComparedContracts(const FunctionDecl *FD);
+
   std::unique_ptr<MangleNumberingContext> createMangleNumberingContext() const;
 
   /// Used by ParmVarDecl to store on the side the

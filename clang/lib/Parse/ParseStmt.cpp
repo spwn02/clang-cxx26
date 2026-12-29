@@ -3228,7 +3228,8 @@ StmtResult Parser::ParsePragmaLoopHint(StmtVector &Stmts,
   return S;
 }
 
-Decl *Parser::ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope) {
+Decl *Parser::ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope,
+                                         CachedTokens *Contracts) {
   assert(Tok.is(tok::l_brace));
   SourceLocation LBraceLoc = Tok.getLocation();
 
@@ -3253,10 +3254,13 @@ Decl *Parser::ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope) {
   }
 
   BodyScope.Exit();
+  if (Decl && Contracts && !Contracts->empty())
+    ParseContractsAfterBody(*Contracts, Decl->getAsFunction(), FnBody.get());
   return Actions.ActOnFinishFunctionBody(Decl, FnBody.get());
 }
 
-Decl *Parser::ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope) {
+Decl *Parser::ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope,
+                                    CachedTokens *Contracts) {
   assert(Tok.is(tok::kw_try) && "Expected 'try'");
   SourceLocation TryLoc = ConsumeToken();
 
@@ -3285,6 +3289,8 @@ Decl *Parser::ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope) {
   }
 
   BodyScope.Exit();
+  if (Decl && Contracts && !Contracts->empty())
+    ParseContractsAfterBody(*Contracts, Decl->getAsFunction(), FnBody.get());
   return Actions.ActOnFinishFunctionBody(Decl, FnBody.get());
 }
 

@@ -2440,13 +2440,6 @@ Parser::DeclGroupPtrTy Parser::ParseDeclGroup(ParsingDeclSpec &DS,
       ParseDeclarationAfterDeclaratorAndAttributes(D, TemplateInfo, FRI);
   if (LateParsedAttrs.size() > 0)
     ParseLexedAttributeList(LateParsedAttrs, FirstDecl, true, false);
-  if (auto *FD = dyn_cast_or_null<FunctionDecl>(FirstDecl)) {
-    if (!FD->isInvalidDecl() && !D.LateParsedContracts.empty()) {
-      assert(false);
-      assert(!FD->isThisDeclarationADefinition());
-      ParseLexedFunctionContracts(D.LateParsedContracts, FD, CES_AllScopes);
-    }
-  }
   D.complete(FirstDecl);
   if (FirstDecl)
     DeclsInGroup.push_back(FirstDecl);

@@ -12764,6 +12764,17 @@ bool Sema::CheckFunctionDeclaration(Scope *S, FunctionDecl *NewFD,
   }
 
   if (Redeclaration) {
+    // [temp.expl.spec]p12: the contracts of a template have no effect on an
+    // explicit specialization. Those of a member template are the ones of the
+    // first declaration that specializes it, also for the declaration that the
+    // instantiation of the class made.
+    if (auto *OldTemplate = dyn_cast<FunctionTemplateDecl>(OldDecl);
+        OldTemplate && IsMemberSpecialization &&
+        OldTemplate->getInstantiatedFromMemberTemplate() &&
+        !OldTemplate->isMemberSpecialization())
+      OldTemplate->getTemplatedDecl()->setContractsOfOtherDecl(
+          NewFD->getContracts());
+
     // NewFD and OldDecl represent declarations that need to be
     // merged.
     if (MergeFunctionDecl(NewFD, OldDecl, S, MergeTypeWithPrevious,
@@ -16872,8 +16883,9 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
                              /*CheckParameterNames=*/true);
 
   // Add non-parameter declarations already in the function to the current
-  // scope.
-  if (FnBodyScope) {
+  // scope. (What the contracts of a member function declare, in the body of a
+  // do-expression, is in the scope of that body.)
+  if (FnBodyScope && !FD->hasContracts()) {
     for (Decl *NPD : FD->decls()) {
       auto *NonParmDecl = dyn_cast<NamedDecl>(NPD);
       if (!NonParmDecl)
@@ -17110,6 +17122,42 @@ void Sema::CheckCoroutineWrapper(FunctionDecl *FD) {
     Diag(FD->getLocation(), diag::err_coroutine_return_type) << RD;
 }
 
+void Sema::deduceReturnTypeOfBody(FunctionDecl *FD, Stmt *Body) {
+  if (FD->isInvalidDecl() || FD->isDependentContext() ||
+      !FD->getReturnType()->isUndeducedType())
+    return;
+
+  // For a function with a deduced result type to return void,
+  // the result type as written must be 'auto' or 'decltype(auto)',
+  // possibly cv-qualified or constrained, but not ref-qualified.
+  if (!FD->getReturnType()->getAs<AutoType>()) {
+    Diag(FD->getLocation(), diag::err_auto_fn_no_return_but_not_auto)
+        << FD->getReturnType();
+    FD->setInvalidDecl();
+  } else if (getLangOpts().DivergingExpressions &&
+             isDivergingStmt(Body, /*InDoExpr=*/false)) {
+    // P3549: no return statement yields a value (any there are
+    // diverge), and the body diverges: the function returns
+    // std::noreturn_t.
+    Diag(FD->getLocation(), diag::warn_diverging_compat_deduction)
+        << isLambdaCallOperator(FD);
+    OpaqueValueExpr Diverging(FD->getLocation(), Context.NoReturnTy,
+                              VK_PRValue);
+    Expr *RetExpr = &Diverging;
+    if (DeduceFunctionTypeFromReturnExpr(
+            FD, FD->getLocation(), RetExpr,
+            FD->getReturnType()->getAs<AutoType>()))
+      FD->setInvalidDecl();
+  } else {
+    // Falling off the end of the function is the same as 'return;'.
+    Expr *Dummy = nullptr;
+    if (DeduceFunctionTypeFromReturnExpr(
+            FD, FD->getLocation(), Dummy,
+            FD->getReturnType()->getAs<AutoType>()))
+      FD->setInvalidDecl();
+  }
+}
+
 Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
                                     bool RetainFunctionScopeInfo) {
   FunctionScopeInfo *FSI = getCurFunction();
@@ -17190,38 +17238,8 @@ Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
       FD->setWillHaveBody(false);
 
       if (getLangOpts().CPlusPlus14) {
-        if (!FD->isInvalidDecl() && Body && !FD->isDependentContext() &&
-            FD->getReturnType()->isUndeducedType()) {
-          // For a function with a deduced result type to return void,
-          // the result type as written must be 'auto' or 'decltype(auto)',
-          // possibly cv-qualified or constrained, but not ref-qualified.
-          if (!FD->getReturnType()->getAs<AutoType>()) {
-            Diag(dcl->getLocation(), diag::err_auto_fn_no_return_but_not_auto)
-                << FD->getReturnType();
-            FD->setInvalidDecl();
-          } else if (getLangOpts().DivergingExpressions &&
-                     isDivergingStmt(Body, /*InDoExpr=*/false)) {
-            // P3549: no return statement yields a value (any there are
-            // diverge), and the body diverges: the function returns
-            // std::noreturn_t.
-            Diag(dcl->getLocation(), diag::warn_diverging_compat_deduction)
-                << isLambdaCallOperator(FD);
-            OpaqueValueExpr Diverging(dcl->getLocation(), Context.NoReturnTy,
-                                      VK_PRValue);
-            Expr *RetExpr = &Diverging;
-            if (DeduceFunctionTypeFromReturnExpr(
-                    FD, dcl->getLocation(), RetExpr,
-                    FD->getReturnType()->getAs<AutoType>()))
-              FD->setInvalidDecl();
-          } else {
-            // Falling off the end of the function is the same as 'return;'.
-            Expr *Dummy = nullptr;
-            if (DeduceFunctionTypeFromReturnExpr(
-                    FD, dcl->getLocation(), Dummy,
-                    FD->getReturnType()->getAs<AutoType>()))
-              FD->setInvalidDecl();
-          }
-        }
+        if (Body)
+          deduceReturnTypeOfBody(FD, Body);
         // The diverging return statements took no part in the deduction;
         // convert their operands to the deduced type now.
         if (FSI->HasDivergingReturn && !FD->isInvalidDecl() && Body &&
@@ -19234,12 +19252,10 @@ CreateNewDecl:
   // evaluated before. That is so before the type of the class is made (the
   // dependence of a type is the one of its declaration when it is made).
   //
-  // The same is one in the predicate of a postcondition whose result has no
-  // type yet (the return type of the function is deduced): the contract is
-  // built again with the type. And one in the body of a do-expression in the
-  // declaration of a template (a noexcept-specifier, a requires-clause, the
-  // type that an alias template names): no template that is a context has the
-  // body, and the class has the template parameters in its members.
+  // The same is one in the body of a do-expression in the declaration of a
+  // template (a noexcept-specifier, a requires-clause, the type that an alias
+  // template names): no template that is a context has the body, and the class
+  // has the template parameters in its members.
   bool DependsOnPattern = false;
   if (getLangOpts().CPlusPlus) {
     // What an expansion statement of the code declares is declared in the
@@ -19250,12 +19266,12 @@ CreateNewDecl:
     const DeclContext *Function = SearchDC;
     for (; isa<ExpansionStmtDecl>(Function); Function = Function->getParent())
       ++NumExpansionLevels;
-    DependsOnPattern =
-        Function->isFunctionOrMethod() && !Function->isDependentContext() &&
-        (isInScopeOfUnexpandedPattern(S) || isInScopeOfPlaceholderResult(S) ||
-         (isWithinDoExprBody(Function) &&
-          (getTemplateDepth(S) > NumExpansionLevels ||
-           isInScopeOfDependentParameter(S))));
+    DependsOnPattern = Function->isFunctionOrMethod() &&
+                       !Function->isDependentContext() &&
+                       (isInScopeOfUnexpandedPattern(S) ||
+                        (isWithinDoExprBody(Function) &&
+                         (getTemplateDepth(S) > NumExpansionLevels ||
+                          isInScopeOfDependentParameter(S))));
   }
 
   if (Kind == TagTypeKind::Enum) {

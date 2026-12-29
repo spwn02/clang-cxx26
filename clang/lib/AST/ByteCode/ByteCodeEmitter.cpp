@@ -65,6 +65,12 @@ void ByteCodeEmitter::compileFunc(const FunctionDecl *FuncDecl,
       IsValid = false;
     OptPrimType T = Ctx.classify(PD->getType());
     this->Params.insert({PD, {ParamOffset, T != std::nullopt}});
+    // A contract that is written on another declaration names the parameter of
+    // that one.
+    if (const FunctionDecl *Owner = FuncDecl->getDeclForContracts();
+        Owner && Owner != FuncDecl)
+      this->Params.insert(
+          {Owner->getParamDecl(ParamIndex), {ParamOffset, T != std::nullopt}});
     ++ParamIndex;
   }
 

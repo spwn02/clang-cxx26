@@ -27,6 +27,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -1172,6 +1173,18 @@ public:
 };
 } // namespace
 
+void ODRHash::AddPlaceInText(llvm::FoldingSetNodeID &ID,
+                             const SourceManager &SM, SourceLocation Loc) {
+  for (SourceLocation L : {SM.getSpellingLoc(Loc), SM.getExpansionLoc(Loc)}) {
+    PresumedLoc Place = SM.getPresumedLoc(L);
+    if (Place.isInvalid())
+      continue;
+    ID.AddString(llvm::sys::path::filename(Place.getFilename()));
+    ID.AddInteger(Place.getLine());
+    ID.AddInteger(Place.getColumn());
+  }
+}
+
 bool ODRHash::isDeclaredByCode(const Decl *D) const {
   // 'int f();' in a block declares the function of the namespace.
   if (const auto *VD = dyn_cast<ValueDecl>(D); VD && VD->isLocalExternDecl())
@@ -1360,6 +1373,23 @@ void ODRHash::AddDecl(const Decl *D) {
     AddDeclarationNameInfo(FD->getNameInfo());
   else
     AddDeclarationName(ND->getDeclName());
+
+  if (const auto *Tag = dyn_cast<TagDecl>(D); Tag && WrittenRange.isValid()) {
+    // The hash stands for the type in the predicate of a contract. A class that
+    // is a member of another one is told by that as well. (The class that the
+    // function is a member of can be the context of what the predicate
+    // declares.)
+    const auto *Class = dyn_cast<CXXRecordDecl>(D->getDeclContext());
+    const bool ByCode = isDeclaredByCode(D);
+    if (Class && (!ByCode || isDeclaredByCode(Class)))
+      AddDecl(Class);
+    // The closure type of a lambda-expression that is not in the predicate is
+    // told by where it is: a default template argument makes one for each use.
+    if (const auto *Record = dyn_cast<CXXRecordDecl>(D);
+        Record && Record->isLambda() && !ByCode)
+      AddPlaceInText(ID, D->getASTContext().getSourceManager(),
+                     Record->getLocation());
+  }
 
   // If this was a specialization we should take into account its template
   // arguments. This helps to reduce collisions coming when visiting template

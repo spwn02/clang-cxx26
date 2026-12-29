@@ -23044,7 +23044,7 @@ bool Sema::tryCaptureVariable(
   // specification. Only the first was found for such a parameter: an explicit
   // capture of it by a lambda in the specifier of a function declared in a
   // namespace was dropped, and the use of the parameter in the lambda was then
-  // an implicit capture, when the specifier was made again for the definition.
+  // an implicit capture.
   bool IsContractPrototypeParameter =
       isa<ParmVarDecl>(Var) && !VarDC->isFunctionOrMethod() &&
       getContractScopeForContext(VarDC);
@@ -23119,15 +23119,15 @@ bool Sema::tryCaptureVariable(
   }
 
   // A lambda in the body of a do-expression in the declaration of a function is
-  // in a block, and captures the parameters of the function as the variables of
-  // the body. They are not in a context that the body is in: the translation
-  // unit's or the one of the class, until the function is made, or the one of
-  // the template that they are deduced for (see
-  // TemplateInstantiator::TransformDoExpr), as an init-capture is. For the
-  // lambda they are declared where the outermost do-expression of the
-  // declaration is.
+  // in a block, and captures the parameters of the function (and the result
+  // name of a postcondition) as the variables of the body. They are not in a
+  // context that the body is in: the translation unit's or the one of the
+  // class, until the function is made, or the one of the template that they are
+  // deduced for (see TemplateInstantiator::TransformDoExpr), as an init-capture
+  // is. For the lambda they are declared where the outermost do-expression of
+  // the declaration is.
   const DeclContext *const DeclaredIn = VarDC;
-  if ((isa<ParmVarDecl>(Var) || Var->isInitCapture()) &&
+  if ((isa<ParmVarDecl, ResultNameDecl>(Var) || Var->isInitCapture()) &&
       (VarDC->isFileContext() || VarDC->isRecord() ||
        (VarDC->isFunctionOrMethod() && VarDC->isDependentContext() &&
         !VarDC->Encloses(DC)))) {
@@ -24208,11 +24208,22 @@ getLambdaForPotentialCapture(Sema &SemaRef, ValueDecl *Var,
                        [](const Sema::ContractScopeRecord &Record) {
                          return Record.ScopeOffset == CSO_ParentContext;
                        });
-      if (InSpecifierOfDeclarator)
-        for (Scope *S = SemaRef.getCurScope(); S && !RefersToEnclosingScope;
-             S = S->getParent())
-          RefersToEnclosingScope =
-              S->isFunctionPrototypeScope() && S->isDeclScope(VD);
+      if (InSpecifierOfDeclarator) {
+        // (In an instantiation, the current scope is where the template is
+        // used.)
+        bool IsInLambda = SemaRef.inTemplateInstantiation();
+        for (Scope *S = SemaRef.getCurScope(); S; S = S->getParent()) {
+          IsInLambda |= (S->getFlags() & Scope::LambdaScope) != 0;
+          if (!S->isFunctionPrototypeScope() || !S->isDeclScope(VD))
+            continue;
+          // (The declarator can be one in the lambda, whose contract names its
+          // own parameter.)
+          if (!IsInLambda)
+            return nullptr;
+          RefersToEnclosingScope = true;
+          break;
+        }
+      }
       if (!RefersToEnclosingScope)
         RefersToEnclosingScope =
             SemaRef.getContractScopeForContext(VD->getDeclContext()) != nullptr;

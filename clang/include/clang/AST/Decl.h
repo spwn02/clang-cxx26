@@ -2868,9 +2868,6 @@ public:
   }
 
 
-  FunctionDecl *getDeclForContracts();
-  const FunctionDecl *getDeclForContracts() const;
-
   unsigned getBuiltinID(bool ConsiderWrapperFunctions = false) const;
 
   // ArrayRef interface to parameters.
@@ -3248,9 +3245,24 @@ public:
   /// decl and it's children to have this declaration as a declaration context.
   void setContracts(ContractSpecifierDecl *CSD);
 
+  /// Give this declaration the contracts of another one: of the first
+  /// declaration of the function, when this one omits them, or of the pattern
+  /// that this one is made from, until they are instantiated. They stay the
+  /// contracts of that declaration, and name its parameters.
+  void setContractsOfOtherDecl(ContractSpecifierDecl *CSD) { Contracts = CSD; }
+
   bool hasContracts() const { return Contracts != nullptr; }
 
   ContractSpecifierDecl *getContracts() const { return Contracts; }
+
+  /// The declaration that the contracts of this one belong to (see
+  /// setContractsOfOtherDecl); null when this one has none.
+  const FunctionDecl *getDeclForContracts() const;
+
+  /// The parameter of this declaration that a predicate of its contracts names
+  /// by \p Param, a parameter of the declaration that they belong to. Any other
+  /// parameter (one of a lambda in the predicate) stands for itself.
+  const ParmVarDecl *getParamForContracts(const ParmVarDecl *Param) const;
 
   using ContractRange = llvm::iterator_range<llvm::filter_iterator<
       ArrayRef<ContractStmt *>::iterator, bool (*)(const ContractStmt *)>>;

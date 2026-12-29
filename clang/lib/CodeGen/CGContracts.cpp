@@ -340,6 +340,15 @@ static bool StmtCanThrow(const Stmt *S) {
   return false;
 }
 
+void CodeGenFunction::setAddrOfContractParams(const FunctionDecl *FD) {
+  const FunctionDecl *Owner = FD->getDeclForContracts();
+  if (!Owner || Owner == FD)
+    return;
+  for (auto [Named, Param] :
+       llvm::zip_equal(Owner->parameters(), FD->parameters()))
+    setAddrOfLocalVar(Named, GetAddrOfLocalVar(Param));
+}
+
 // Emit the contract expression.
 void CodeGenFunction::EmitContractStmt(const ContractStmt &S) {
   if (!CurContract() || CurContract()->Contract != &S) {

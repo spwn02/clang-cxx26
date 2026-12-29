@@ -623,15 +623,6 @@ enum class TemplateSubstitutionKind : char {
   /// the arguments are transformed first.
   bool callsSpecializationForLocalType(const CallExpr *E);
 
-  /// The declaration that a copy of code that is not a template names in the
-  /// place of \p D (the predicate of a contract that is made again for another
-  /// declaration of the function, or with the type of the result). It is
-  /// another one for a specialization with a template argument that names a
-  /// type that the code declares, and for a member of one: the types that the
-  /// copy has are what the current instantiation scope maps those to. Null if
-  /// there is an error.
-  Decl *getDeclInCopyOfCode(Sema &S, SourceLocation Loc, Decl *D);
-
   /// The function that holds what the body of the do-expression or the match
   /// \p E declares, if it is the one of a body that is in no function of the
   /// program (see FunctionDecl::isDoExprBody).

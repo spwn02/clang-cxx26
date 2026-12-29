@@ -243,8 +243,13 @@ public:
 
     // Make up a reasonable number for internal decls.
     unsigned &discriminator = Uniquifier[ND];
-    if (!discriminator)
+    if (!discriminator) {
+      // (The contracts of a function can be part of another declaration of it
+      // than the body is.)
+      if (const auto *FD = dyn_cast<FunctionDecl>(DC))
+        DC = FD->getCanonicalDecl();
       discriminator = ++Discriminator[std::make_pair(DC, ND->getIdentifier())];
+    }
     disc = discriminator + 1;
     return true;
   }

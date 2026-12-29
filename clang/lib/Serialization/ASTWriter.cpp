@@ -3487,6 +3487,16 @@ static bool hasDeclarationsToLookFor(const DeclContext *DC) {
   });
 }
 
+/// Whether \p DC is a function that is declared with contracts, and not
+/// defined: what the contracts declare is counted where the body is, which
+/// numbers its own declarations after it (see
+/// ASTContext::getManglingNumberContext).
+static bool declaresContractsOnly(const DeclContext *DC) {
+  const auto *FD = dyn_cast<FunctionDecl>(DC);
+  return FD && FD->getDeclForContracts() == FD &&
+         !FD->doesThisDeclarationHaveABody();
+}
+
 /// Write the block containing all of the declaration IDs
 /// lexically declared within the given DeclContext.
 ///
@@ -3500,7 +3510,7 @@ uint64_t ASTWriter::WriteDeclContextLexicalBlock(ASTContext &Context,
   // In reduced BMI, we don't care the declarations in functions, unless they
   // are looked for.
   if (GeneratingReducedBMI && DC->isFunctionOrMethod() &&
-      !hasDeclarationsToLookFor(DC))
+      !hasDeclarationsToLookFor(DC) && !declaresContractsOnly(DC))
     return 0;
 
   uint64_t Offset = Stream.GetCurrentBitNo();

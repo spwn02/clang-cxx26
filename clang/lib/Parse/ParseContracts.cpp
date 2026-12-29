@@ -249,7 +249,11 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
       DeclarationInfo.getInventedTemplateParameterList());
 
   std::optional<QualType> CachedType;
-  auto ReturnTypeResolver = [&]() {
+  auto ReturnTypeResolver = [&](SourceRange &Written) {
+    const auto &FTI = DeclarationInfo.getFunctionTypeInfo();
+    Written = FTI.hasTrailingReturnType()
+                  ? FTI.getTrailingReturnTypeLoc()
+                  : DeclarationInfo.getDeclSpec().getTypeSpecTypeLoc();
     if (!CachedType) {
       QualType ReturnType = TrailingReturnType;
       if (ReturnType.isNull()) {
@@ -261,6 +265,31 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
     }
     return CachedType.value();
   };
+
+  // The type of the result of a function that is not a template, and has a
+  // placeholder for its return type, is known when the body is parsed: the
+  // contracts that have a name for the result are parsed after it. (Any other
+  // declaration cannot have one, [dcl.contract.res]p2.)
+  auto IsReturnTypeOfBody = [&] {
+    SourceRange Written;
+    if (!EnterScope) {
+      auto *Call = cast<FunctionDecl>(Actions.CurContext);
+      return !Call->isDependentContext() && !Actions.getCurGenericLambda() &&
+             Call->getReturnType()->isUndeducedType();
+    }
+    return DeclarationInfo.getContext() == DeclaratorContext::File &&
+           DeclarationInfo.getDeclSpec().hasAutoTypeSpec() &&
+           Actions.getTemplateDepth(getCurScope()) == 0 &&
+           !DeclarationInfo.getInventedTemplateParameterList() &&
+           ReturnTypeResolver(Written)->isUndeducedType();
+  };
+  // (The code completion skips the bodies.)
+  if (getLangOpts().CPlusPlus && !PP.isCodeCompletionEnabled() &&
+      IsReturnTypeOfBody() && isResultNamedInDefinition()) {
+    LateParseFunctionContractSpecifierSeq(DeclarationInfo.LateParsedContracts);
+    return;
+  }
+
   // For an out-of-line member function declarator (e.g. `void B::u(...)`),
   // re-enter the declarator's qualified scope so that access checks (e.g.
   // friend access) performed while parsing the contract conditions see the
@@ -279,14 +308,10 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
   std::optional<ParseScope> ParserScope;
 
   std::optional<Sema::CXXThisScopeRAII> ThisScope;
-  std::optional<Sema::FunctionScopeRAII> PopFnContext;
 
   if (EnterScope) {
     ParserScope.emplace(this, Scope::DeclScope | Scope::FunctionPrototypeScope |
                                   Scope::FunctionDeclarationScope);
-
-   // PopFnContext.emplace(Actions);
-   // Actions.PushFunctionScope();
 
     auto FTI = DeclarationInfo.getFunctionTypeInfo();
 
@@ -339,7 +364,8 @@ void Parser::ParseContractSpecifierSequence(Declarator &DeclarationInfo,
 }
 
 StmtResult Parser::ParseFunctionContractSpecifierImpl(
-    llvm::function_ref<QualType()> ReturnTypeResolver, ContractScopeOffset ScopeOffset, bool &IsInvalid) {
+    llvm::function_ref<QualType(SourceRange &)> ReturnTypeResolver,
+    ContractScopeOffset ScopeOffset, bool &IsInvalid) {
   assert(isAnyContractKeyword(Tok) && "Not a contract keyword?");
   ContractKind CK = getContractKeyword(Tok).value();
   assert((CK == ContractKind::Assert || ReturnTypeResolver) &&
@@ -415,12 +441,12 @@ StmtResult Parser::ParseFunctionContractSpecifierImpl(
     if (ExpectAndConsume(tok::colon))
       return StmtError();
     ExprLoc = Tok.getLocation();
-    QualType ReturnType;
-    if (ReturnTypeResolver)
-      ReturnType = ReturnTypeResolver();
+    SourceRange ReturnTypeRange;
+    QualType ReturnType = ReturnTypeResolver(ReturnTypeRange);
 
-    RND = Actions.ActOnResultNameDeclarator(CK, getCurScope(), ReturnType,
-                                            IdLoc, Id, getCurScope()->getFunctionPrototypeDepth());
+    RND = Actions.ActOnResultNameDeclarator(
+        CK, getCurScope(), ReturnType, IdLoc, Id,
+        getCurScope()->getFunctionPrototypeDepth(), ReturnTypeRange);
 
     if (!RND)
       return StmtError();
@@ -457,10 +483,68 @@ StmtResult Parser::ParseFunctionContractSpecifierImpl(
   return Res;
 }
 
-bool Parser::ParseLexedFunctionContracts(
-    CachedTokens &ContractToks, Decl *FD,
-    Parser::ContractEnterScopeKind ScopesToEnter) {
+bool Parser::isResultNamedInDefinition() {
+  RevertingTentativeParsingAction PA(*this);
+  bool HasResultName = false;
+  while (isFunctionContractKeyword(Tok)) {
+    ConsumeToken();
+    // (The control object and the attributes are before the parenthesis.)
+    if (!SkipUntil(tok::l_paren, StopAtSemi))
+      return false;
+    HasResultName |=
+        Tok.is(tok::identifier) && (NextToken().is(tok::colon) ||
+                                    (NextToken().is(tok::l_square) &&
+                                     GetLookAheadToken(2).is(tok::l_square)));
+    if (!SkipUntil(tok::r_paren, StopAtSemi))
+      return false;
+  }
+  while (HasResultName && Tok.is(tok::kw___attribute)) {
+    ConsumeToken();
+    if (!TryConsumeToken(tok::l_paren) || !SkipUntil(tok::r_paren, StopAtSemi))
+      return false;
+  }
+  return HasResultName && Tok.isOneOf(tok::l_brace, tok::kw_try);
+}
 
+void Parser::ParseContractsAfterBody(CachedTokens &Toks, FunctionDecl *FD,
+                                     Stmt *Body) {
+  Actions.deduceReturnTypeOfBody(FD, Body);
+  // (What the type is not deduced for was diagnosed.)
+  // After an error in the body, 'void' can be what is left of a type that was
+  // not deduced.
+  if (FD->isInvalidDecl() || FD->getReturnType()->isUndeducedType() ||
+      (FD->getReturnType()->isVoidType() &&
+       Actions.getCurFunction()->hasUnrecoverableErrorOccurred())) {
+    Toks.clear();
+    return;
+  }
+
+  // The scopes of the body are left: only the parameters, and what the function
+  // is a member of, are found by their names.
+  ParseScope PrototypeScope(this, Scope::DeclScope |
+                                      Scope::FunctionPrototypeScope |
+                                      Scope::FunctionDeclarationScope);
+  getCurScope()->setEntity(FD);
+  for (ParmVarDecl *Param : FD->parameters())
+    Actions.ActOnReenterCXXMethodParameter(getCurScope(), Param);
+
+  // The token after the body has been lexed. If it begins a module directive,
+  // it is a keyword that the preprocessor made of an identifier: it would not
+  // be one when it is lexed again.
+  Token Next = Tok;
+  bool IsInImport = PP.suspendModuleImport();
+  ParseLexedFunctionContracts(Toks, FD);
+  if (Next.isOneOf(tok::kw_import, tok::kw_module))
+    Tok = Next;
+  if (IsInImport)
+    PP.resumeModuleImport();
+
+  if (FunctionDecl *Previous = FD->getPreviousDecl())
+    Actions.CheckEquivalentContractSequence(Previous, FD);
+  Actions.ActOnContractsOnFinishFunctionDecl(FD, /*IsDefinition=*/true);
+}
+
+void Parser::ParseLexedFunctionContracts(CachedTokens &ContractToks, Decl *FD) {
   // Add the 'stop' token.
   Token LastContractToken = ContractToks.back();
   Token ContractEnd;
@@ -470,71 +554,55 @@ bool Parser::ParseLexedFunctionContracts(
   ContractEnd.setEofData(FD);
   ContractToks.push_back(ContractEnd);
 
-  // Parse the default argument from its saved token stream.
+  // Parse the contracts from their saved token stream.
   ContractToks.push_back(Tok); // So that the current token doesn't get lost
   PP.EnterTokenStream(ContractToks, true, /*IsReinject*/ true);
 
   // Consume the previously-pushed token.
   ConsumeAnyToken();
 
-  // C++11 [expr.prim.general]p3:
-  //   If a declaration declares a member function or member function
-  //   template of a class X, the expression this is a prvalue of type
-  //   "pointer to cv-qualifier-seq X" between the optional cv-qualifer-seq
-  //   and the end of the function-definition, member-declarator, or
-  //   declarator.
-  CXXMethodDecl *Method;
-  FunctionDecl *FunctionToPush;
-  if (FunctionTemplateDecl *FunTmpl =
-          dyn_cast<FunctionTemplateDecl>(FD))
-    FunctionToPush = FunTmpl->getTemplatedDecl();
-  else
-    FunctionToPush = cast<FunctionDecl>(FD);
+  FunctionDecl *Function = FD->getAsFunction();
 
-  std::optional<ParseScope> ParserScope;
-  if (ScopesToEnter & ContractEnterScopeKind::CES_Prototype)
-    ParserScope.emplace(this, Scope::DeclScope | Scope::FunctionPrototypeScope |
-                                  Scope::FunctionDeclarationScope);
-
-  if (ScopesToEnter & ContractEnterScopeKind::CES_Parameters) {
-    for (auto *Param : FunctionToPush->parameters()) {
-      Actions.ActOnReenterCXXMethodParameter(getCurScope(), Param);
-    }
-  }
-
-  Method = dyn_cast<CXXMethodDecl>(FunctionToPush);
-
-  std::optional<ParseScope> FnScope;
+  // DeclScope as for a function body: an error in the predicate can still
+  // declare a label there (see ParseLexedMethodDeclaration).
+  ParseScope FnScope(this, Scope::FnScope | Scope::DeclScope);
   std::optional<Sema::ContextRAII> FnContext;
   std::optional<Sema::FunctionScopeRAII> PopFnContext;
-  if (ScopesToEnter & ContractEnterScopeKind::CES_Function) {
-    // DeclScope as for a function body: an error in the predicate can still
-    // declare a label there (see ParseLexedMethodDeclaration).
-    FnScope.emplace(this, Scope::FnScope | Scope::DeclScope);
-    FnContext.emplace(Actions, FunctionToPush, /*NewThisContext=*/true);
+  std::optional<Sema::CXXThisScopeRAII> ThisScope;
+  // The contracts of a lambda are parsed in the scope of the lambda, which has
+  // its captures.
+  if (!isLambdaCallOperator(Function)) {
+    FnContext.emplace(Actions, Function, /*NewThisContext=*/true);
     PopFnContext.emplace(Actions);
     Actions.PushFunctionScope();
-  }
 
-  // Only a member function with an implicit object parameter has 'this': not
-  // a static one, nor one with an explicit object parameter.
-  std::optional<Sema::CXXThisScopeRAII> ThisScope;
-  if (ScopesToEnter & ContractEnterScopeKind::CES_CXXThis)
+    // C++11 [expr.prim.general]p3:
+    //   If a declaration declares a member function or member function
+    //   template of a class X, the expression this is a prvalue of type
+    //   "pointer to cv-qualifier-seq X" between the optional cv-qualifer-seq
+    //   and the end of the function-definition, member-declarator, or
+    //   declarator.
+    // Only a member function with an implicit object parameter has 'this': not
+    // a static one, nor one with an explicit object parameter.
+    auto *Method = dyn_cast<CXXMethodDecl>(Function);
     ThisScope.emplace(Actions, Method ? Method->getParent() : nullptr,
                       Method ? Method->getMethodQualifiers() : Qualifiers{},
                       Method && Method->isImplicitObjectMemberFunction() &&
                           getLangOpts().CPlusPlus11);
+  }
 
-  // Parse the exception-specification.
   SmallVector<ContractStmt *> Contracts;
   assert(isFunctionContractKeyword(Tok));
 
   SourceLocation StartLoc = Tok.getLocation();
 
-  auto ReturnTypeResolver = [&]() { return FunctionToPush->getReturnType(); };
+  auto ReturnTypeResolver = [&](SourceRange &Written) {
+    Written = Function->getReturnTypeSourceRange();
+    return Function->getReturnType();
+  };
   bool IsInvalid = false;
   while (isFunctionContractKeyword(Tok)) {
-    assert(Actions.CurContext == FunctionToPush);
+    assert(Actions.CurContext == Function);
     bool IsInvalidTmp = false;
     StmtResult Contract =
         ParseFunctionContractSpecifierImpl(ReturnTypeResolver, CSO_FunctionContext, IsInvalidTmp);
@@ -544,7 +612,7 @@ bool Parser::ParseLexedFunctionContracts(
   }
   ContractSpecifierDecl *Seq = Actions.ActOnFinishContractSpecifierSequence(
       Contracts, StartLoc, IsInvalid);
-  FunctionToPush->setContracts(Seq);
+  Function->setContracts(Seq);
 
   // There could be leftover tokens (e.g. because of an error).
   // Skip through until we reach the original token position.
@@ -556,5 +624,4 @@ bool Parser::ParseLexedFunctionContracts(
     ConsumeAnyToken();
 
   ContractToks.clear();
-  return true;
 }

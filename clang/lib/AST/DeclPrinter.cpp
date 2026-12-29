@@ -879,8 +879,9 @@ void DeclPrinter::VisitFunctionDecl(FunctionDecl *D) {
     Out << ' ' << *Attrs;
 
   // function-contract-specifier-seq follows the virt-specifiers and precedes
-  // the pure-specifier / function-body.
-  if (D->getContracts()) {
+  // the pure-specifier / function-body. A declaration that omits it has the one
+  // of the first declaration, which can name the parameters otherwise.
+  if (D->getDeclForContracts() == D) {
     for (const auto *Contract : D->getContracts()->contracts()) {
       Out << ' ';
       Contract->printPretty(Out, nullptr, Policy, Indentation, "\n", &Context);

@@ -2742,8 +2742,7 @@ static bool instantiationDependsOnPattern(const Sema &SemaRef, const TagDecl *D,
       SemaRef.isCopyInUnexpandedPattern(D->getLocation()))
     return true;
   // (One that is in no expansion statement of the function is made of the
-  // pattern: a contract that is built again, the declaration of a template that
-  // is instantiated.)
+  // pattern: the declaration of a template that is instantiated.)
   const DeclContext *Function = D->getDeclContext();
   while (isa<ExpansionStmtDecl>(Function))
     Function = Function->getParent();
@@ -3536,13 +3535,6 @@ Decl *TemplateDeclInstantiator::VisitFunctionDecl(
   }
 
 
-  // For function template specializations, don't copy the pattern's contracts.
-  // If this becomes an implicit instantiation, InstantiateContractSpecifier
-  // will properly instantiate them later. For explicit specializations,
-  // the user provides their own contracts per [temp.expl.spec]p12.
-  ContractSpecifierDecl *Contracts = nullptr;
-  if (D->hasContracts() && !FunctionTemplate)
-    Contracts = D->getContracts();
   AssociatedConstraint TrailingRequiresClause = D->getTrailingRequiresClause();
 
   // If we're instantiating a local function declaration, put the result
@@ -3583,7 +3575,14 @@ Decl *TemplateDeclInstantiator::VisitFunctionDecl(
         SemaRef.Context, DC, D->getInnerLocStart(), NameInfo, T, TInfo,
         D->getCanonicalDecl()->getStorageClass(), D->UsesFPIntrin(),
         D->isInlineSpecified(), D->hasWrittenPrototype(), D->getConstexprKind(),
-        TrailingRequiresClause, Contracts);
+        TrailingRequiresClause, /*Contracts=*/nullptr);
+    // For function template specializations, don't take the pattern's
+    // contracts. If this becomes an implicit instantiation,
+    // InstantiateContractSpecifier will properly instantiate them later. For
+    // explicit specializations, the user provides their own contracts per
+    // [temp.expl.spec]p12.
+    if (TemplateParams || !FunctionTemplate)
+      Function->setContractsOfOtherDecl(D->getContracts());
     Function->setFriendConstraintRefersToEnclosingTemplate(
         D->FriendConstraintRefersToEnclosingTemplate());
     Function->setRangeEnd(D->getSourceRange().getEnd());
@@ -3981,16 +3980,6 @@ Decl *TemplateDeclInstantiator::VisitCXXMethodDecl(
 
   AssociatedConstraint TrailingRequiresClause = D->getTrailingRequiresClause();
 
-  // For function template specializations, don't copy the pattern's contracts.
-  // If this becomes an implicit instantiation, InstantiateContractSpecifier
-  // will properly instantiate them later. For explicit specializations,
-  // the user provides their own contracts per [temp.expl.spec]p12.
-  // Note: when TemplateParams is set, we're creating a member function template
-  // (not a specialization), so contracts should still be copied.
-  ContractSpecifierDecl *Contracts = nullptr;
-  if (D->hasContracts() && (TemplateParams || !FunctionTemplate))
-    Contracts = D->getContracts();
-
   DeclarationNameInfo NameInfo
     = SemaRef.SubstDeclarationNameInfo(D->getNameInfo(), TemplateArgs);
 
@@ -4007,13 +3996,13 @@ Decl *TemplateDeclInstantiator::VisitCXXMethodDecl(
         InstantiatedExplicitSpecifier, Constructor->UsesFPIntrin(),
         Constructor->isInlineSpecified(), false,
         Constructor->getConstexprKind(), InheritedConstructor(),
-        TrailingRequiresClause, Contracts);
+        TrailingRequiresClause);
     Method->setRangeEnd(Constructor->getEndLoc());
   } else if (CXXDestructorDecl *Destructor = dyn_cast<CXXDestructorDecl>(D)) {
     Method = CXXDestructorDecl::Create(
         SemaRef.Context, Record, StartLoc, NameInfo, T, TInfo,
         Destructor->UsesFPIntrin(), Destructor->isInlineSpecified(), false,
-        Destructor->getConstexprKind(), TrailingRequiresClause, Contracts);
+        Destructor->getConstexprKind(), TrailingRequiresClause);
     Method->setIneligibleOrNotSelected(true);
     Method->setRangeEnd(Destructor->getEndLoc());
     Method->setDeclName(SemaRef.Context.DeclarationNames.getCXXDestructorName(
@@ -4024,16 +4013,26 @@ Decl *TemplateDeclInstantiator::VisitCXXMethodDecl(
         SemaRef.Context, Record, StartLoc, NameInfo, T, TInfo,
         Conversion->UsesFPIntrin(), Conversion->isInlineSpecified(),
         InstantiatedExplicitSpecifier, Conversion->getConstexprKind(),
-        Conversion->getEndLoc(), TrailingRequiresClause, Contracts);
+        Conversion->getEndLoc(), TrailingRequiresClause);
   } else {
     StorageClass SC = D->isStatic() ? SC_Static : SC_None;
     Method = CXXMethodDecl::Create(
         SemaRef.Context, Record, StartLoc, NameInfo, T, TInfo, SC,
         D->UsesFPIntrin(), D->isInlineSpecified(), D->getConstexprKind(),
-        D->getEndLoc(), TrailingRequiresClause, Contracts);
+        D->getEndLoc(), TrailingRequiresClause);
   }
 
   DelayAccess.setResult(Method);
+
+  // For function template specializations, don't take the pattern's contracts.
+  // If this becomes an implicit instantiation, InstantiateContractSpecifier
+  // will properly instantiate them later. For explicit specializations,
+  // the user provides their own contracts per [temp.expl.spec]p12.
+  // Note: when TemplateParams is set, we're creating a member function template
+  // (not a specialization), so it still has the contracts.
+  if (TemplateParams || !FunctionTemplate)
+    Method->setContractsOfOtherDecl(D->getContracts());
+
   if (D->isInlined())
     Method->setImplicitlyInline();
 
@@ -5310,12 +5309,8 @@ Decl *TemplateDeclInstantiator::VisitResultNameDecl(ResultNameDecl *D) {
                                        D->getLocation(), D->getDeclName());
   if (NewType.isNull())
     NewType = D->getType();
-  // The result of a function whose return type is deduced by the body, which
-  // is instantiated before the specifier, is the type that was deduced: it is
-  // not made with the placeholder and then made again with the type (see
-  // Sema::RebuildContractsWithPlaceholderReturnType). What the predicate
-  // declares with the result ('struct L { decltype(r) v; }') would be made
-  // with a member of which the type is not known.
+  // The type of the result of a function whose return type is a placeholder is
+  // the one that the body, which is instantiated before, deduced.
   if (NewType->isUndeducedType())
     if (const auto *Fn = dyn_cast<FunctionDecl>(SemaRef.CurContext);
         Fn && !Fn->getReturnType()->isUndeducedType())
@@ -6435,8 +6430,72 @@ FunctionDecl *Sema::InstantiateFunctionDeclaration(
   return cast_or_null<FunctionDecl>(SubstDecl(FD, FD->getParent(), MArgs));
 }
 
+/// A friend function template that the instantiation of a class template
+/// declares has the contracts of the one in the class template: they name the
+/// template parameters of the class, and those of the function are one level
+/// deeper there. Give \p Function contracts of its own, with the arguments of
+/// the class, when something looks at them.
+static void instantiateContractsOfFriendTemplate(Sema &S, SourceLocation Loc,
+                                                 FunctionDecl *Function) {
+  FunctionTemplateDecl *Template = Function->getDescribedFunctionTemplate();
+  if (!Template || Function->isInvalidDecl() ||
+      Function->getFriendObjectKind() == Decl::FOK_None ||
+      Function->getLexicalDeclContext()->isDependentContext())
+    return;
+  const FunctionDecl *Pattern = Function->getDeclForContracts();
+  if (!Pattern || declaresSameEntity(Pattern, Function))
+    return;
+  const FunctionTemplateDecl *PatternTemplate =
+      Pattern->getDescribedFunctionTemplate();
+  if (!PatternTemplate || PatternTemplate->getTemplateParameters()->size() !=
+                              Template->getTemplateParameters()->size())
+    return;
+
+  Sema::NonSFINAEContext NonSFINAE(S);
+  Sema::InstantiatingTemplate Inst(S, Loc, Function);
+  if (Inst.isInvalid())
+    return;
+  Sema::ContextRAII SavedContext(S, Function);
+  LocalInstantiationScope Scope(S);
+  for (auto [Old, New] :
+       llvm::zip_equal(*PatternTemplate->getTemplateParameters(),
+                       *Template->getTemplateParameters()))
+    Scope.InstantiatedLocal(Old, New);
+  MultiLevelTemplateArgumentList TemplateArgs = S.getTemplateInstantiationArgs(
+      Function, Function->getLexicalDeclContext(), /*Final=*/false,
+      /*Innermost=*/std::nullopt, /*RelativeToPrimary=*/true);
+  unsigned Index = 0;
+  for (const ParmVarDecl *Old : Pattern->parameters()) {
+    // A pack of the class is expanded, and one of the function is still a pack.
+    if (Old->isParameterPack())
+      if (UnsignedOrNone Number =
+              S.getNumArgumentsInExpansion(Old->getType(), TemplateArgs)) {
+        Scope.MakeInstantiatedLocalArgPack(Old);
+        for (unsigned I = 0; I != *Number && Index < Function->getNumParams();
+             ++I)
+          Scope.InstantiatedLocalPackArg(Old, Function->getParamDecl(Index++));
+        continue;
+      }
+    if (Index < Function->getNumParams())
+      Scope.InstantiatedLocal(Old, Function->getParamDecl(Index++));
+  }
+
+  ContractSpecifierDecl *OfPattern = Function->getContracts();
+  Function->setContracts(S.BuildContractSpecifierDecl(
+      {}, Function, OfPattern->getLocation(), /*IsInvalid=*/true));
+  S.InstantiateContractSpecifier(Loc, Function, Pattern, TemplateArgs);
+  // The declarations that omit the contracts have those of this one.
+  for (FunctionDecl *Redecl : Function->redecls())
+    if (Redecl->getContracts() == OfPattern &&
+        Redecl->getFriendObjectKind() == Decl::FOK_None)
+      Redecl->setContractsOfOtherDecl(Function->getContracts());
+}
+
 void Sema::InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
                                         FunctionDecl *Function) {
+  if (Function->getDescribedFunctionTemplate())
+    return instantiateContractsOfFriendTemplate(*this, PointOfInstantiation,
+                                                Function);
   if (Function->isInvalidDecl() || Function->isDependentContext() ||
       Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
     return;
@@ -6447,18 +6506,38 @@ void Sema::InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
   // the scope of the definition, which maps the parameters already.
   if (Function->Encloses(CurContext))
     return;
-  const FunctionDecl *Pattern =
-      Function->getTemplateInstantiationPattern(/*ForDefinition=*/false);
-  if (!Pattern)
-    return;
-  Pattern = Pattern->getFirstDecl();
-  if (!Pattern->hasContracts())
-    return;
-  // Member instantiation can initially share the pattern's specifier. An
-  // independently owned specifier has already been substituted (including
-  // the empty recovery sentinel while substitution is in progress).
-  if (Function->hasContracts() &&
-      Function->getContracts() != Pattern->getContracts())
+  // A member, or a friend of a class template, is declared with the specifier
+  // of the pattern. One that belongs to the function has already been
+  // substituted (including the empty recovery sentinel while substitution is
+  // in progress).
+  const FunctionDecl *Pattern = Function->getDeclForContracts();
+  bool OfNamespace = false;
+  if (!Pattern) {
+    Pattern =
+        Function->getTemplateInstantiationPattern(/*ForDefinition=*/false);
+    // [temp.expl.spec]p12: an explicit specialization of a member template does
+    // not have the contracts of the template that it specializes.
+    for (const FunctionTemplateDecl *Template = Function->getPrimaryTemplate();
+         Template; Template = Template->getInstantiatedFromMemberTemplate())
+      if (Template->isMemberSpecialization()) {
+        Pattern = Template->getTemplatedDecl();
+        break;
+      }
+    if (Pattern)
+      Pattern = Pattern->getFirstDecl()->getDeclForContracts();
+    // A function template of a namespace has the contracts of its first
+    // declaration, also if a friend declaration in a class template declares
+    // or defines it: that one can have none, and its template parameters are at
+    // another depth.
+    if (FunctionTemplateDecl *Primary = Function->getPrimaryTemplate();
+        Primary && Primary->getDeclContext()->isFileContext()) {
+      FunctionDecl *First = Primary->getTemplatedDecl()->getFirstDecl();
+      instantiateContractsOfFriendTemplate(*this, PointOfInstantiation, First);
+      Pattern = First->getDeclForContracts();
+      OfNamespace = true;
+    }
+  }
+  if (!Pattern || declaresSameEntity(Pattern, Function))
     return;
 
   NonSFINAEContext NonSFINAE(*this);
@@ -6478,9 +6557,14 @@ void Sema::InstantiateFunctionContracts(SourceLocation PointOfInstantiation,
     MergeWithParentScope =
         Rec->isLocalClass() && !Function->isFunctionTemplateSpecialization();
   LocalInstantiationScope Scope(*this, MergeWithParentScope);
-  auto TemplateArgs = getTemplateInstantiationArgs(
-      Function, Function->getLexicalDeclContext(), /*Final=*/false,
-      /*Innermost=*/std::nullopt, /*RelativeToPrimary=*/true);
+  auto TemplateArgs =
+      OfNamespace
+          ? MultiLevelTemplateArgumentList(
+                Function, Function->getTemplateSpecializationArgs()->asArray(),
+                /*Final=*/false)
+          : getTemplateInstantiationArgs(
+                Function, Function->getLexicalDeclContext(), /*Final=*/false,
+                /*Innermost=*/std::nullopt, /*RelativeToPrimary=*/true);
   if (addInstantiatedParametersToScope(Function, Pattern, Scope, TemplateArgs))
     return;
   Function->setContracts(BuildContractSpecifierDecl(
@@ -6879,6 +6963,11 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     // of the) lexical context of the pattern?
     SubstQualifier(*this, PatternDecl, Function, TemplateArgs);
 
+    // (The definition can be a friend that a class template defines, and the
+    // contracts are those of the first declaration of the function.)
+    if (!PatternDecl->hasContracts())
+      InstantiateFunctionContracts(PointOfInstantiation, Function);
+
     ActOnStartOfFunctionDef(nullptr, Function);
 
     // Enter the scope of this instantiation. We don't use
@@ -6911,24 +7000,32 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
         }
       }
 
+      // Until its contracts are instantiated, the function has the ones of the
+      // pattern that its declaration was made from. A function that nothing
+      // refers to, which an explicit instantiation or a virtual table asks for,
+      // still has them here. They are instantiated before the body, as they are
+      // for a function that is referred to: the lambdas of both are numbered in
+      // that order. (The type of the result can depend on the body.)
+      auto InstantiateContracts = [&] {
+        instantiateContractsOfFriendTemplate(
+            *this, PointOfInstantiation,
+            const_cast<FunctionDecl *>(PatternDecl)->getFirstDecl());
+        if (PatternDecl->hasContracts() &&
+            Function->getDeclForContracts() != Function)
+          InstantiateContractSpecifier(PointOfInstantiation, Function,
+                                       PatternDecl, TemplateArgs);
+      };
+      if (!Function->getReturnType()->isUndeducedType())
+        InstantiateContracts();
+
       // Instantiate the function body.
       Body = SubstStmt(Pattern, TemplateArgs);
 
       if (Body.isInvalid())
         Function->setInvalidDecl();
-      // (Until its contracts are instantiated, the function has the ones of the
-      // pattern that its declaration was made from, which is not the definition
-      // when the member of a class template is defined outside of the class. A
-      // function that nothing refers to, which an explicit instantiation or a
-      // virtual table asks for, still has them here.)
-      auto IsContractOfPattern = [&](const FunctionDecl *Redecl) {
-        return Function->getContracts() == Redecl->getContracts();
-      };
-      if (PatternDecl->hasContracts() &&
-          (!Function->hasContracts() ||
-           llvm::any_of(PatternDecl->redecls(), IsContractOfPattern)))
-        InstantiateContractSpecifier(PointOfInstantiation, Function,
-                                     PatternDecl, TemplateArgs);
+      else
+        deduceReturnTypeOfBody(Function, Body.get());
+      InstantiateContracts();
     }
     // FIXME: finishing the function body while in an expression evaluation
     // context seems wrong. Investigate more.
@@ -8269,15 +8366,6 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       ParentDC->isFunctionOrMethod() &&
       cast<Decl>(ParentDC)->getTemplateDepth() == 0)
     ParentDependsOnArgs = false;
-  // A member of a local class that is declared again with a contract that is
-  // built again (which maps the members, see RebuildFunctionContracts): what
-  // another class of the contract names ('using A::v;') is the member of the
-  // new one.
-  if (CurrentInstantiationScope && isa<TagDecl>(ParentDC) &&
-      cast<Decl>(ParentDC)->getParentFunctionOrMethod() && !isa<TagDecl>(D))
-    if (auto Found = CurrentInstantiationScope->getInstantiationOfIfExists(D))
-      if (Decl *Rebuilt = Found->dyn_cast<Decl *>())
-        return cast<NamedDecl>(Rebuilt);
   // The local class or enumeration that the copy of a handler has for one of
   // the code that is copied: the one that the transformation declared again, or
   // that the specialization of a generic lambda of the copy declares.

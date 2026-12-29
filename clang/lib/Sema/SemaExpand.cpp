@@ -977,6 +977,18 @@ static const TagDecl *getParsedPatternOfLocalTag(const TagDecl *D) {
   return Pattern;
 }
 
+/// Whether \p Other is one of the declarations that \p D is numbered with: the
+/// variables with static storage duration, or the classes and enumerations, of
+/// that name.
+static bool isNumberedWith(const NamedDecl *D, const NamedDecl *Other) {
+  if (Other->getDeclName() != D->getDeclName())
+    return false;
+  if (isa<TagDecl>(D))
+    return isa<TagDecl>(Other);
+  const auto *Var = dyn_cast<VarDecl>(Other);
+  return Var && Var->isStaticLocal();
+}
+
 /// The greatest of the numbers that the variables with static storage duration,
 /// or the classes and enumerations, that \p DC declares with the name of \p D
 /// have (0 if there are none). The numbers are those of the declarations, and
@@ -991,14 +1003,6 @@ static unsigned
 getGreatestNumber(const ASTContext &Context, const DeclContext *DC,
                   const NamedDecl *D,
                   SmallVectorImpl<SourceLocation> &InExpansions) {
-  auto IsNumberedWith = [&](const NamedDecl *Other) {
-    if (Other->getDeclName() != D->getDeclName())
-      return false;
-    if (isa<TagDecl>(D))
-      return isa<TagDecl>(Other);
-    const auto *Var = dyn_cast<VarDecl>(Other);
-    return Var && Var->isStaticLocal();
-  };
   unsigned Greatest = 0;
   SmallVector<SourceLocation, 4> First;
   for (const Decl *Other : DC->decls()) {
@@ -1009,7 +1013,7 @@ getGreatestNumber(const ASTContext &Context, const DeclContext *DC,
       continue;
     }
     const auto *Named = dyn_cast<NamedDecl>(Other);
-    if (!Named || !IsNumberedWith(Named))
+    if (!Named || !isNumberedWith(D, Named))
       continue;
     if (unsigned Number = Context.getManglingNumber(Named); Number > 1)
       Greatest = std::max(Greatest, Number);
@@ -1031,6 +1035,34 @@ static unsigned getGreatestNumber(const ASTContext &Context,
   return getGreatestNumber(Context, DC, D, InExpansions);
 }
 
+/// The greatest of those numbers in the contracts of the function template
+/// \p FD: what they declare is in the bodies of do-expressions, each of which
+/// is in a function of its own (see ASTContext::numberLocalsOfContracts), or is
+/// declared by the first declaration of a member function.
+static unsigned getGreatestNumberInContracts(const ASTContext &Context,
+                                             const FunctionDecl *FD,
+                                             const NamedDecl *D) {
+  struct Finder : DynamicRecursiveASTVisitor {
+    const ASTContext &Context;
+    const FunctionDecl *FD;
+    const NamedDecl *D;
+    unsigned Greatest = 0;
+    Finder(const ASTContext &Context, const FunctionDecl *FD,
+           const NamedDecl *D)
+        : Context(Context), FD(FD), D(D) {}
+    bool VisitNamedDecl(NamedDecl *Other) override {
+      const DeclContext *DC = Other->getDeclContext();
+      if (isNumberedWith(D, Other) &&
+          (isDoExprBodyContext(DC) || declaresSameEntity(cast<Decl>(DC), FD)))
+        Greatest = std::max(Greatest, Context.getManglingNumber(Other));
+      return true;
+    }
+  } Search(Context, FD, D);
+  if (ContractSpecifierDecl *Contracts = FD->getContracts())
+    Search.TraverseDecl(Contracts);
+  return Search.Greatest;
+}
+
 /// The greatest of those numbers in the functions that \p FD is instantiated
 /// from, which the instantiation forwards. There can be more than one: the
 /// generic lambda of a function template is instantiated from the one that the
@@ -1044,7 +1076,8 @@ static unsigned getGreatestNumberOfPatterns(const ASTContext &Context,
       return;
     if (const FunctionDecl *Definition = Pattern->getDefinition())
       Pattern = Definition;
-    Greatest = std::max(Greatest, getGreatestNumber(Context, Pattern, D));
+    Greatest = std::max({Greatest, getGreatestNumber(Context, Pattern, D),
+                         getGreatestNumberInContracts(Context, Pattern, D)});
   };
   Consider(FD->getTemplateInstantiationPattern());
   const FunctionTemplateDecl *Template = FD->getPrimaryTemplate();

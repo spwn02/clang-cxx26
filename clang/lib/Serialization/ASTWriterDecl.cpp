@@ -975,15 +975,6 @@ void ASTDeclWriter::VisitFunctionDecl(FunctionDecl *D) {
 }
 
 void ASTDeclWriter::VisitContractSpecifierDecl(ContractSpecifierDecl *CSD) {
-  // The result name of a declaration that is not a definition, with a deduced
-  // return type, keeps its invented placeholder: in a template, until it is
-  // instantiated, and otherwise the postcondition is diagnosed, and the name
-  // invalid (-fallow-pch-with-compiler-errors writes it as it is).
-  assert((!CSD->hasInventedPlaceholdersTypes() || CSD->isInvalidDecl() ||
-          CSD->getDeclContext()->isDependentContext() ||
-          CSD->getCanonicalResultName()->isInvalidDecl()) &&
-         "Cannot have invented placeholders on a serializable declaration");
-
   // Record the number of contracts first to simplify deserialization.
   Record.push_back(CSD->NumContracts);
 
@@ -1979,7 +1970,6 @@ void ASTDeclWriter::VisitConceptDecl(ConceptDecl *D) {
 void ASTDeclWriter::VisitResultNameDecl(ResultNameDecl *D) {
   VisitValueDecl(D);
   Record.push_back(D->getFunctionScopeDepth());
-  Record.push_back(D->hasInventedPlaceholderType());
   Record.push_back(D->isCanonicalResultName());
   if (!D->isCanonicalResultName()) {
     Record.AddDeclRef(D->getCanonicalResultName());

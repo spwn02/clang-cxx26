@@ -12937,6 +12937,10 @@ bool LValueExprEvaluator::VisitVarDecl(const Expr *E, const VarDecl *VD) {
     // variable) or be ill-formed (and trigger an appropriate evaluation
     // diagnostic)).
     CallStackFrame *CurrFrame = Info.CurrentCall;
+    // (A contract that the declaration that is evaluated omits names the
+    // parameters of the one that it is written on.)
+    if (const auto *PVD = dyn_cast<ParmVarDecl>(VD); PVD && CurrFrame->Callee)
+      VD = CurrFrame->Callee->getParamForContracts(PVD);
     const DeclContext *VarCtx = skipExpansionStmts(VD->getDeclContext());
     if (IsDoExprLocal || IsMatchExprLocal) {
       // Usually the current frame, but not always: an init-hoist declaration
