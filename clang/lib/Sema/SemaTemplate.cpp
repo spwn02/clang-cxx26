@@ -72,8 +72,9 @@ unsigned Sema::getTemplateDepth(Scope *S) const {
   auto ParamsAtDepth = [&](unsigned D) { Depth = std::max(Depth, D + 1); };
 
   // Look for parameters of an enclosing generic lambda. We don't create a
-  // template parameter scope for these.
-  for (FunctionScopeInfo *FSI : getFunctionScopes()) {
+  // template parameter scope for these. (The innermost one has the largest
+  // depth.)
+  for (FunctionScopeInfo *FSI : llvm::reverse(getFunctionScopes())) {
     if (auto *LSI = dyn_cast<LambdaScopeInfo>(FSI)) {
       if (!LSI->TemplateParams.empty()) {
         ParamsAtDepth(LSI->AutoTemplateParameterDepth);
