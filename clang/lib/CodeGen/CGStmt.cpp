@@ -143,6 +143,11 @@ getSubjectCleanupKind(const Expr *Condition, bool EmitsLifetimeMarkers) {
   auto VisitInit = [&](const Stmt *S, auto &Self) -> void {
     if (S == nullptr || isa<LambdaExpr>(S))
       return;
+    // (The initializer that is used is no child of these.)
+    if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(S))
+      return Self(Default->getExpr(), Self);
+    if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(S))
+      return Self(Default->getExpr(), Self);
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(S);
         Temporary && Temporary->getExtendingDecl())
       VisitType(Temporary->getType());

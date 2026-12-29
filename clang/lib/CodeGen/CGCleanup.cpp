@@ -811,8 +811,6 @@ void CodeGenFunction::PopCleanupBlock(bool FallthroughIsBranchThrough,
 
   // - whether there's a fallthrough
   llvm::BasicBlock *FallthroughSource = Builder.GetInsertBlock();
-  bool HasFallthrough =
-      FallthroughSource != nullptr && (IsActive || HasExistingBranches);
 
   // Branch-through fall-throughs leave the insertion point set to the
   // end of the last cleanup, which points to the current scope.  The
@@ -820,6 +818,12 @@ void CodeGenFunction::PopCleanupBlock(bool FallthroughIsBranchThrough,
   // during the execution of PopCleanupBlocks().
   bool HasPrebranchedFallthrough =
     (FallthroughSource && FallthroughSource->getTerminator());
+
+  // (A cleanup that is not active any more is emitted for the fix-ups too, and
+  // what already branches to it then goes through it.)
+  bool HasFallthrough = FallthroughSource != nullptr &&
+                        (IsActive || HasExistingBranches ||
+                         (HasFixups && HasPrebranchedFallthrough));
 
   // If this is a normal cleanup, then having a prebranched
   // fallthrough implies that the fallthrough source unconditionally
