@@ -5433,6 +5433,20 @@ bool Sema::SubstParmTypes(
       Loc, Params, nullptr, ExtParamInfos, ParamTypes, OutParams, ParamInfos);
 }
 
+/// A default argument or a default member initializer is instantiated for all
+/// of its uses. If the first one (in the initializer of a constexpr variable,
+/// an exception specification, a consteval constructor) is in an immediate
+/// function context, that is not the one of the immediate invocations in it:
+/// they are evaluated by each use, as those of an initializer that is not
+/// instantiated.
+static void
+enterInitializerOfAnyUse(Sema::ExpressionEvaluationContextRecord &Context) {
+  if (!Context.InImmediateFunctionContext)
+    return;
+  Context.InImmediateFunctionContext = false;
+  Context.IsCurrentlyCheckingDefaultArgumentOrInitializer = true;
+}
+
 bool Sema::SubstDefaultArgument(
     SourceLocation Loc,
     ParmVarDecl *Param,
@@ -5465,6 +5479,7 @@ bool Sema::SubstDefaultArgument(
 
   EnterExpressionEvaluationContext EvalContext(
       *this, ExpressionEvaluationContext::PotentiallyEvaluated, Param);
+  enterInitializerOfAnyUse(ExprEvalContexts.back());
   NonSFINAEContext _(*this);
   // The lambda in the handler of a case condition that is expanded is
   // substituted with no template arguments at all.
@@ -6176,6 +6191,7 @@ bool Sema::InstantiateInClassInitializer(
       *this, Sema::ExpressionEvaluationContext::PotentiallyEvaluated);
   ExprEvalContexts.back().DelayedDefaultInitializationContext = {
       PointOfInstantiation, Instantiation, CurContext};
+  enterInitializerOfAnyUse(ExprEvalContexts.back());
 
   LocalInstantiationScope Scope(*this, true);
 
