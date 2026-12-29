@@ -402,6 +402,11 @@ public:
   /// declarator that the scope is in.
   void resetFunctionPrototypeDepth() { PrototypeDepth = 0; }
 
+  /// Counts the parameters of a requires-expression as a function prototype
+  /// scope around this scope, its body: the scope that they are parsed in ends
+  /// before the body begins.
+  void enterRequiresExprBody() { ++PrototypeDepth; }
+
   /// Return the number of parameters declared in this function
   /// prototype, increasing it by one for the next call.
   unsigned getNextFunctionPrototypeIndex() {

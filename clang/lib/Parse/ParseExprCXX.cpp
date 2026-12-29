@@ -3656,6 +3656,10 @@ ExprResult Parser::ParseRequiresExpression() {
       Actions, Sema::ExpressionEvaluationContext::Unevaluated);
 
   ParseScope BodyScope(this, Scope::DeclScope);
+  // The parameters of what is written in the body are one level deeper than
+  // those of this expression, as the mangling counts them.
+  if (Parens.getOpenLocation().isValid())
+    getCurScope()->enterRequiresExprBody();
   // Create a separate diagnostic pool for RequiresExprBodyDecl.
   // Dependent diagnostics are attached to this Decl and non-depenedent
   // diagnostics are surfaced after this parse.

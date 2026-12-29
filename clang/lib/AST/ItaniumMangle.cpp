@@ -6770,8 +6770,12 @@ void CXXNameMangler::mangleFunctionParam(const ParmVarDecl *parm) {
   // Compute 'L'.
   // parmDepth does not include the declaring function prototype.
   // FunctionTypeDepth does account for that.
-  assert(parmDepth < FunctionTypeDepth.getDepth());
-  unsigned nestingDepth = FunctionTypeDepth.getDepth() - parmDepth;
+  // The signature of a lambda is also mangled alone, to number the lambda, and
+  // can name a parameter of the declarator that the lambda is written in, which
+  // is not mangled then: that is one level further out than its depth.
+  unsigned nestingDepth = parmDepth < FunctionTypeDepth.getDepth()
+                              ? FunctionTypeDepth.getDepth() - parmDepth
+                              : parmDepth + 1;
   if (FunctionTypeDepth.isInResultType())
     nestingDepth--;
 

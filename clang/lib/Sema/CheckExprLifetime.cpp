@@ -134,10 +134,12 @@ getEntityLifetime(const InitializedEntity *Entity,
     return {nullptr, LK_StmtExprResult};
 
   case InitializedEntity::EK_MatchExprResult:
-    // A match arm is not a return-like lifetime boundary. References produced
-    // by an arm remain usable through the containing full-expression, and the
-    // completed MatchSelectExpr is inspected in its enclosing context.
-    return {nullptr, LK_FullExpression};
+    // The temporaries of a handler end with it, like those of the expression
+    // of a return statement. What the handler names lives longer: the subject
+    // and the variables of the pattern are there until the end of the
+    // full-expression that the match is in, and a result that refers to them is
+    // inspected where the completed MatchSelectExpr is used.
+    return {nullptr, LK_Return};
 
   case InitializedEntity::EK_New:
     //   -- A temporary bound to a reference in a new-initializer persists
@@ -1350,6 +1352,16 @@ checkExprLifetimeImpl(Sema &SemaRef, const InitializedEntity *InitEntity,
     // the completed do-expression is consumed (via the DoExprClass cases in
     // the visitors above). Only body locals and body temporaries get the
     // return-like diagnostics here.
+    if (InitEntity &&
+        InitEntity->getKind() == InitializedEntity::EK_MatchExprResult &&
+        (!isa<MaterializeTemporaryExpr>(L) ||
+         // (What a do-expression or a match in the handler returns has been
+         // checked there.)
+         isa<DoExpr, MatchSelectExpr>(Init->IgnoreParenImpCasts()) ||
+         llvm::any_of(Path, [](const IndirectLocalPathEntry &Entry) {
+           return Entry.Kind == IndirectLocalPathEntry::VarInit;
+         })))
+      return false;
     if (InitEntity &&
         InitEntity->getKind() == InitializedEntity::EK_DoExprResult) {
       auto IsOutsideDoExpr = [&](const Decl *D) {
