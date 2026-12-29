@@ -71,8 +71,8 @@ name std::constexpr_error_str    # P2758R5 (messages at compile time)
 name std::constexpr_print_str    # P2758R5 (messages at compile time)
 name std::constexpr_warning_str  # P2758R5 (messages at compile time)
 name std::optional::get_ptr      # P4189R0, #553
-name std::is_noreturn            # P3549R1 (the bottom type)
-name std::is_noreturn_v          # P3549R1 (the bottom type)
+name std::is_noreturn            # prototype of P3549R1, not in the text of R1
+name std::is_noreturn_v          # prototype of P3549R1, not in the text of R1
 name std::noreturn_t             # P3549R1 (the bottom type)
 macro __cpp_lib_ranges_slice     # P3216R5, #552
 # P4380R1 (token sequence injection), names that the paper specifies or uses.
