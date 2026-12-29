@@ -83,9 +83,15 @@ public:
         Entered(!Actions.currentEvaluationContext().isUnevaluated()) {
     if (!Entered)
       return;
+    // The default argument or default member initializer that the match is in
+    // is used where the enclosing expression is.
+    auto Initialized =
+        Actions.currentEvaluationContext().DelayedDefaultInitializationContext;
     Actions.PushExpressionEvaluationContext(
         Actions.currentEvaluationContext().Context,
         Sema::ReuseLambdaContextDecl);
+    Actions.currentEvaluationContext().DelayedDefaultInitializationContext =
+        Initialized;
     Actions.currentEvaluationContext()
         .EvaluatesImmediateInvocationsWhereWritten = true;
   }
