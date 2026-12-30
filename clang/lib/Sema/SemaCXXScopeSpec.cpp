@@ -24,6 +24,24 @@
 #include "llvm/ADT/STLExtras.h"
 using namespace clang;
 
+/// Whether \p D is a local class of a template that has no definition yet, and
+/// that a consteval block of the template can complete when the template is
+/// instantiated (std::meta::define_aggregate).
+static bool canConstevalBlockComplete(const TagDecl *D) {
+  if (!D->isDependentContext() || !D->getDeclContext()->isDependentContext() ||
+      D->getDefinition() || D->isEntityBeingDefined() ||
+      !D->getParentFunctionOrMethod())
+    return false;
+  for (const DeclContext *DC = D->getDeclContext(); !DC->isFileContext();
+       DC = DC->getParent()) {
+    if (llvm::any_of(DC->decls(), llvm::IsaPred<ConstevalBlockDecl>))
+      return true;
+    if (isa<FunctionDecl>(DC))
+      break;
+  }
+  return false;
+}
+
 /// Find the current instantiation that associated with the given type.
 static CXXRecordDecl *getCurrentInstantiationOf(QualType T,
                                                 DeclContext *CurContext) {
@@ -34,6 +52,9 @@ static CXXRecordDecl *getCurrentInstantiationOf(QualType T,
   if (!isa_and_present<RecordType, InjectedClassNameType>(TagTy))
     return nullptr;
   auto *RD = cast<CXXRecordDecl>(TagTy->getDecl())->getDefinitionOrSelf();
+  // The members of such a class are known in the instantiation.
+  if (canConstevalBlockComplete(RD))
+    return nullptr;
   if (isa<InjectedClassNameType>(TagTy) ||
       RD->isCurrentInstantiation(CurContext))
     return RD;

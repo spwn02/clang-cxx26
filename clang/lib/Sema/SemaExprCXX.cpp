@@ -7234,7 +7234,8 @@ ExprResult Sema::ActOnStartCXXMemberReference(Scope *S, Expr *Base,
 
     // A local class of a template is dependent, but it is declared and defined
     // in the template: if it is not complete here, it is not in an
-    // instantiation either.
+    // instantiation either. (One that a consteval block can complete has no
+    // declaration context yet.)
     if (BaseType->isIncompleteType()) {
       auto *Class =
           dyn_cast_or_null<CXXRecordDecl>(computeDeclContext(BaseType));

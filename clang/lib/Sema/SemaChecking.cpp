@@ -15055,7 +15055,13 @@ bool Sema::CheckParmsForFunctionDef(ArrayRef<ParmVarDecl *> Parameters,
     // The type of a parameter [...] for a function definition
     // shall not be a (possibly cv-qualified) class type that is incomplete
     // or abstract within the function body unless the function is deleted.
-    if (!Param->isInvalidDecl() &&
+    //
+    // (A local class of a template that a consteval block can complete is not
+    // the current instantiation: this is checked in the instantiation.)
+    const bool IsCompletedLater = Param->getType()->isDependentType() &&
+                                  Param->getType()->isRecordType() &&
+                                  !computeDeclContext(Param->getType());
+    if (!Param->isInvalidDecl() && !IsCompletedLater &&
         (RequireCompleteType(Param->getLocation(), Param->getType(),
                              diag::err_typecheck_decl_incomplete_type) ||
          RequireNonAbstractType(Param->getBeginLoc(), Param->getOriginalType(),
@@ -15087,7 +15093,7 @@ bool Sema::CheckParmsForFunctionDef(ArrayRef<ParmVarDecl *> Parameters,
     // If the parameter is a c++ class type and it has to be destructed in the
     // callee function, declare the destructor so that it can be called by the
     // callee function. Do not perform any direct access check on the dtor here.
-    if (!Param->isInvalidDecl()) {
+    if (!Param->isInvalidDecl() && !IsCompletedLater) {
       if (CXXRecordDecl *ClassDecl = Param->getType()->getAsCXXRecordDecl()) {
         if (!ClassDecl->isInvalidDecl() &&
             !ClassDecl->hasIrrelevantDestructor() &&

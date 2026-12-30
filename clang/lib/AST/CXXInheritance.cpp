@@ -170,9 +170,14 @@ bool CXXBasePaths::lookupInBases(ASTContext &Context,
     bool isCurrentInstantiation = isa<InjectedClassNameType>(BaseType);
     if (!isCurrentInstantiation) {
       if (auto *BaseRecord = cast_if_present<CXXRecordDecl>(
-              BaseSpec.getType()->getAsRecordDecl()))
+              BaseSpec.getType()->getAsRecordDecl())) {
+        // A local class of a template that is completed in the instantiation
+        // has no members to look up yet.
+        if (BaseRecord->isDependentContext() && !BaseRecord->hasDefinition())
+          continue;
         isCurrentInstantiation = BaseRecord->isDependentContext() &&
                                  BaseRecord->isCurrentInstantiation(Record);
+      }
     }
     // C++ [temp.dep]p3:
     //   In the definition of a class template or a member of a class template,

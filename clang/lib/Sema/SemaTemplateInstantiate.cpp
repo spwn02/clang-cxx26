@@ -5673,6 +5673,24 @@ bool Sema::InstantiateClassImpl(
 
   CXXRecordDecl *PatternDef
     = cast_or_null<CXXRecordDecl>(Pattern->getDefinition());
+  if (const DeclContext *Function = Pattern->getParentFunctionOrMethod()) {
+    // The definition of a local class that follows its declaration is
+    // instantiated where it is written: the class is not complete before.
+    if (PatternDef && PatternDef != Pattern &&
+        PatternDef->getParentFunctionOrMethod() == Function)
+      PatternDef = nullptr;
+    // A consteval block can have completed the class in front of it.
+    if (const CXXRecordDecl *Def = Instantiation->getDefinition();
+        PatternDef && Def && Def != Instantiation) {
+      if (Complain) {
+        Diag(Instantiation->getLocation(), diag::err_redefinition)
+            << Instantiation;
+        Diag(Def->getLocation(), diag::note_previous_definition);
+      }
+      Instantiation->setInvalidDecl();
+      return true;
+    }
+  }
   if (DiagnoseUninstantiableTemplate(PointOfInstantiation, Instantiation,
                                 Instantiation->getInstantiatedFromMemberClass(),
                                      Pattern, PatternDef, TSK, Complain))
@@ -6493,10 +6511,12 @@ Sema::InstantiateClassMembers(SourceLocation PointOfInstantiation,
       CXXRecordDecl *Pattern = Record->getInstantiatedFromMemberClass();
       assert(Pattern && "Missing instantiated-from-template information");
 
-      // A nested class of a local class that is defined after that class is
-      // instantiated where it is defined.
+      // A nested class of a local class, or a class that is first declared as a
+      // friend of one, that is defined after that class is instantiated where it
+      // is defined.
       if (const CXXRecordDecl *Def = Pattern->getDefinition();
-          Def && Def->isOutOfLine() && Def->getParentFunctionOrMethod())
+          Def && Def->getParentFunctionOrMethod() &&
+          (Def->isOutOfLine() || (Def != Pattern && !Record->getDefinition())))
         continue;
 
       if (!Record->getDefinition()) {

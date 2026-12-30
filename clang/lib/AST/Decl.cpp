@@ -5078,7 +5078,9 @@ bool FieldDecl::isZeroSize(const ASTContext &Ctx) const {
     return false;
   const RecordDecl *RD = RT->getDecl()->getDefinition();
   if (!RD) {
-    assert(isInvalidDecl() && "valid field has incomplete type");
+    // (A consteval block can complete a local class of a template later.)
+    assert((isInvalidDecl() || getParent()->isDependentContext()) &&
+           "valid field has incomplete type");
     return false;
   }
 
