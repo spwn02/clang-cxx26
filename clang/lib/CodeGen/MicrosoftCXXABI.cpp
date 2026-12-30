@@ -1376,9 +1376,22 @@ bool MicrosoftCXXABI::addConstantVBaseMembers(
   for (unsigned I = 0, E = VBGlobals.VBTables->size(); I != E; ++I) {
     const std::unique_ptr<VPtrInfo> &VBT = (*VBGlobals.VBTables)[I];
     llvm::GlobalVariable *GV = VBGlobals.Globals[I];
-    // The address of an imported table is not known before the program runs.
-    if (GV->hasDLLImportStorageClass())
-      return false;
+    // The address of an imported table is not known before the program runs,
+    // but the table has only offsets: use a copy.
+    if (GV->hasDLLImportStorageClass()) {
+      std::string Name = (GV->getName() + ".local").str();
+      llvm::GlobalVariable *Copy = CGM.getModule().getNamedGlobal(Name);
+      if (!Copy) {
+        Copy = new llvm::GlobalVariable(
+            CGM.getModule(), GV->getValueType(), /*isConstant=*/true,
+            llvm::GlobalValue::InternalLinkage, /*Initializer=*/nullptr, Name);
+        Copy->setAlignment(GV->getAlign());
+        Copy->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        emitVBTableDefinition(*VBT, RD, Copy);
+        Copy->setLinkage(llvm::GlobalValue::InternalLinkage);
+      }
+      GV = Copy;
+    }
     CharUnits Offs =
         VBT->NonVirtualOffset +
         Context.getASTRecordLayout(VBT->IntroducingObject).getVBPtrOffset();

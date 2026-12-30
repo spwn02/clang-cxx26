@@ -1,5 +1,5 @@
 // RUN: %clang_cc1 -std=c++26 -triple x86_64-linux-gnu -emit-llvm -o - %s | FileCheck %s
-// RUN: %clang_cc1 -std=c++26 -triple x86_64-pc-windows-msvc -Wno-unknown-attributes -emit-llvm -o - %s | FileCheck %s --check-prefix=MS
+// RUN: %clang_cc1 -std=c++26 -triple x86_64-pc-windows-msvc -fms-extensions -Wno-unknown-attributes -emit-llvm -o - %s | FileCheck %s --check-prefix=MS
 
 // The virtual bases of a constant object were put before the members of the
 // class: a member at a lower address then overwrote the padding in front of
@@ -51,7 +51,24 @@ struct Char : Float { char l = 5; };
 // CHECK: @gch ={{.*}} global {{.*}} float 2.0{{.*}}, i8 85, i8 5, [14 x i8] undef }
 Char gch;
 
+// A union whose active member is smaller, after such a member: the members
+// that follow were put at a wrong offset, in a local variable without any
+// error.
+struct Int { int p; };
+struct After { [[no_unique_address]] Int a; union { char n; long v; }; char z; };
+// CHECK: @gaf ={{.*}} global { %struct.Int, [4 x i8], { i8 }, [7 x i8], i8, [7 x i8] } { %struct.Int { i32 4 }, [4 x i8] undef, { i8 } { i8 9 }, [7 x i8] undef, i8 7, [7 x i8] undef }
+After gaf = {{4}, {.n = 9}, 7};
+
 // A temporary bound to a reference has to be a constant.
 // CHECK: @_ZGR2rb_ ={{.*}} global {{.*}}@_ZTV1B{{.*}}i32 11, i32 7
 // MS: @"?$RT1@rb@@3AEBUB@@EB" = {{.*}}ptr @"??_8B@@7B@", i32 11
 const B &rb = B();
+
+#ifdef _WIN32
+// An object of an imported class has a copy of the table: the address of the
+// imported one is not a constant.
+struct __declspec(dllimport) Imported : virtual V { int i = 1; constexpr Imported() {} };
+// MS: @"??_8Imported@@7B@.local" = internal unnamed_addr constant [2 x i32] [i32 0, i32 16]
+// MS: @"?$RT1@ri@@3AEBUImported@@EB" = {{.*}}{ ptr @"??_8Imported@@7B@.local", i32 1
+const Imported &ri = Imported();
+#endif

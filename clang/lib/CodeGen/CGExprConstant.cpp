@@ -137,7 +137,12 @@ public:
   /// Otherwise, the constant will be of exactly the same size as \p DesiredTy
   /// even if we can't represent it as that type.
   llvm::Constant *build(llvm::Type *DesiredTy, bool AllowOversized) const {
-    return buildFrom(CGM, Elems, Offsets, CharUnits::Zero(), Size,
+    // Trailing undef that split() removed has to be padding again: it can be
+    // the tail padding of the last member that something else was put into.
+    CharUnits UsedSize = Size;
+    if (!Elems.empty() && Size <= getSize(DesiredTy))
+      UsedSize = std::min(Size, Offsets.back() + getSize(Elems.back()));
+    return buildFrom(CGM, Elems, Offsets, CharUnits::Zero(), UsedSize,
                      NaturalLayout, DesiredTy, AllowOversized);
   }
 };
@@ -457,10 +462,6 @@ llvm::Constant *ConstantAggregateBuilder::buildFrom(
     assert(AllowOversized && "Elems are oversized");
     DesiredSize = Size;
   }
-
-  // Undef that was dropped at the end, as the tail padding of the last member
-  // when something else was put into it, is padding here.
-  Size = std::min(Size, Offset(Elems.size() - 1) + Utils.getSize(Elems.back()));
 
   // The natural alignment of an unpacked LLVM struct with the given elements.
   CharUnits Align = CharUnits::One();
