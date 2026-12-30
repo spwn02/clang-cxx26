@@ -1874,7 +1874,7 @@ ExprResult Sema::ActOnCXXBuiltinTokenize(SourceLocation KwLoc,
                                          SourceLocation RParenLoc) {
   if (Args.empty()) {
     Diag(KwLoc, diag::err_typecheck_call_too_few_args_at_least)
-        << 0 << 1 << 0;
+        << 0 /*function call*/ << 1 << 0 << /*is non object*/ 0;
     return ExprError();
   }
 
@@ -1973,8 +1973,10 @@ ExprResult Sema::ActOnCXXBuiltinStringize(SourceLocation KwLoc,
                                           ArrayRef<Expr *> Args,
                                           SourceLocation RParenLoc) {
   if (Args.size() != 1) {
-    Diag(KwLoc, diag::err_typecheck_call_too_few_args_at_least)
-        << 0 << 1 << static_cast<unsigned>(Args.size());
+    Diag(KwLoc, Args.empty() ? diag::err_typecheck_call_too_few_args
+                             : diag::err_typecheck_call_too_many_args)
+        << 0 /*function call*/ << 1 << static_cast<unsigned>(Args.size())
+        << /*is non object*/ 0;
     return ExprError();
   }
 
