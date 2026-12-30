@@ -56,7 +56,7 @@ Char gch;
 // error.
 struct Int { int p; };
 struct After { [[no_unique_address]] Int a; union { char n; long v; }; char z; };
-// CHECK: @gaf ={{.*}} global { %struct.Int, [4 x i8], { i8 }, [7 x i8], i8, [7 x i8] } { %struct.Int { i32 4 }, [4 x i8] undef, { i8 } { i8 9 }, [7 x i8] undef, i8 7, [7 x i8] undef }
+// CHECK: @gaf ={{.*}} global { %struct.Int, [4 x i8], { i8, [7 x i8] }, i8, [7 x i8] } { %struct.Int { i32 4 }, [4 x i8] undef, { i8, [7 x i8] } { i8 9, [7 x i8] undef }, i8 7, [7 x i8] undef }
 After gaf = {{4}, {.n = 9}, 7};
 
 // A temporary bound to a reference has to be a constant.

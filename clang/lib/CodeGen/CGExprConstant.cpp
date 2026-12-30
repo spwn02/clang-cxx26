@@ -723,6 +723,11 @@ bool ConstStructBuilder::Build(const InitListExpr *ILE, bool AllowOverwrite) {
   auto *RD = ILE->getType()->castAsRecordDecl();
   const ASTRecordLayout &Layout = CGM.getContext().getASTRecordLayout(RD);
 
+  // Whether the list updates a value that has been emitted already. A member
+  // after a [[no_unique_address]] one may overwrite its tail padding, but is a
+  // new value.
+  const bool IsUpdate = AllowOverwrite;
+
   unsigned FieldNo = -1;
   unsigned ElementNo = 0;
 
@@ -778,9 +783,9 @@ bool ConstStructBuilder::Build(const InitListExpr *ILE, bool AllowOverwrite) {
     // When emitting a DesignatedInitUpdateExpr, a nested InitListExpr
     // represents additional overwriting of our current constant value, and not
     // a new constant to emit independently.
-    if (AllowOverwrite &&
+    if (IsUpdate &&
         (Field->getType()->isArrayType() || Field->getType()->isRecordType())) {
-      if (auto *SubILE = dyn_cast<InitListExpr>(Init)) {
+      if (auto *SubILE = dyn_cast_if_present<InitListExpr>(Init)) {
         CharUnits Offset = CGM.getContext().toCharUnitsFromBits(
             Layout.getFieldOffset(FieldNo));
         if (!EmitDesignatedInitUpdater(Emitter, Builder, StartOffset + Offset,
