@@ -484,7 +484,7 @@ int f() {
 const void *g() { return &typeid(int); } // expected-error {{you need to include <typeinfo> or import std before using the 'typeid' operator}}
 const void *p = __builtin_source_location(); // expected-error {{'std::source_location::__impl' was not found; it must be defined before '__builtin_source_location' is called}}
 api::Task coro() { co_return; } // expected-error {{std::coroutine_traits type was not found; include <coroutine> before defining a coroutine}}
-constexpr auto tokens = ^^{ int x; }; // expected-error {{a token sequence requires the definition of 'std::meta::token_sequence'; include <meta>}}
+constexpr auto tokens = ^^{ int x; }; // expected-error {{a token sequence requires the definition of 'std::meta::token_sequence'; include <meta> or use 'import std;'}}
 
 //--- unreachable-partition-use.cpp
 import ImplPart;
@@ -492,7 +492,7 @@ namespace std {}
 const void *g() { return &typeid(int); } // expected-error {{you need to include <typeinfo> or import std before using the 'typeid' operator}}
 const void *p = __builtin_source_location(); // expected-error {{'std::source_location::__impl' was not found; it must be defined before '__builtin_source_location' is called}}
 api::Task coro() { co_return; } // expected-error {{std::coroutine_traits type was not found; include <coroutine> before defining a coroutine}}
-constexpr auto tokens = ^^{ int x; }; // expected-error {{a token sequence requires the definition of 'std::meta::token_sequence'; include <meta>}}
+constexpr auto tokens = ^^{ int x; }; // expected-error {{a token sequence requires the definition of 'std::meta::token_sequence'; include <meta> or use 'import std;'}}
 
 // The same consumers of a module where the entities are reachable.
 //--- reachable-use.cpp

@@ -3286,7 +3286,7 @@ def err_macro_overload_shape : Error<
   "token sequences">;
 def err_token_sequence_requires_meta : Error<
   "a token sequence requires the definition of 'std::meta::token_sequence'; "
-  "include <meta>">;
+  "include <meta> or use 'import std;'">;
 def err_macro_undefined : Error<
   "expression macro %0 is invoked before it is defined">;
 def err_macro_token_argument_not_constant : Error<
