@@ -114,6 +114,54 @@ bool isRootStmt(const Node *N) {
   return true;
 }
 
+// Whether a macro invocation (P4380) that is a statement made S: a marker of
+// the invocation is in the block before the statements that the macro makes.
+bool isMadeBy(const Stmt *S, const CXXMacroInvocationExpr *Invocation,
+              const SourceManager &SM) {
+  CharSourceRange Range = SM.getExpansionRange(Invocation->getSourceRange());
+  SourceLocation Loc = SM.getFileLoc(S->getBeginLoc());
+  return S != Invocation && Loc.isValid() && Range.isValid() &&
+         SM.isPointWithin(Loc, Range.getBegin(), Range.getEnd());
+}
+
+// The outermost selected macro invocation among the children of Parent that
+// made N, or null.
+const CXXMacroInvocationExpr *
+selectedInvocation(const Node *Parent, const Node *N, const SourceManager &SM) {
+  const auto *S = N->ASTNode.get<Stmt>();
+  if (!S || !Parent->ASTNode.get<CompoundStmt>())
+    return nullptr;
+  for (const Node *Child : Parent->Children)
+    if (Child->Selected == SelectionTree::Complete)
+      if (const auto *E = Child->ASTNode.get<CXXMacroInvocationExpr>())
+        if (isMadeBy(S, E, SM))
+          return E;
+  return nullptr;
+}
+
+// Whether every child of Parent is a root statement. The statements that a
+// macro invocation makes are, if the whole invocation is selected. Without it
+// only a statement that is written in its arguments can be extracted.
+bool areRootStmts(const Node *Parent, const SourceManager &SM) {
+  llvm::SmallVector<const CXXMacroInvocationExpr *> Invocations;
+  if (const auto *Body = Parent->ASTNode.get<CompoundStmt>())
+    for (const Stmt *S : Body->body())
+      if (const auto *E = dyn_cast_or_null<CXXMacroInvocationExpr>(S))
+        Invocations.push_back(E);
+  return llvm::all_of(Parent->Children, [&](const Node *N) {
+    const auto *S = N->ASTNode.get<Stmt>();
+    if (!S || Invocations.empty())
+      return isRootStmt(N);
+    if (selectedInvocation(Parent, N, SM))
+      return N->Selected != SelectionTree::Partial;
+    return isRootStmt(N) &&
+           ((S->getBeginLoc().isFileID() && S->getEndLoc().isFileID()) ||
+            llvm::none_of(Invocations, [&](const CXXMacroInvocationExpr *E) {
+              return isMadeBy(S, E, SM);
+            }));
+  });
+}
+
 // Returns the (unselected) parent of all RootStmts given the commonAncestor.
 // Returns null if:
 // 1. any node is partially selected
@@ -124,7 +172,8 @@ bool isRootStmt(const Node *N) {
 // having to change the selection range. Also, this means that any scope that
 // begins in selection range, ends in selection range and any scope that begins
 // outside the selection range, ends outside as well.
-const Node *getParentOfRootStmts(const Node *CommonAnc) {
+const Node *getParentOfRootStmts(const Node *CommonAnc,
+                                 const SourceManager &SM) {
   if (!CommonAnc)
     return nullptr;
   const Node *Parent = nullptr;
@@ -150,7 +199,7 @@ const Node *getParentOfRootStmts(const Node *CommonAnc) {
     break;
   }
   // Ensure all Children are RootStmts.
-  return llvm::all_of(Parent->Children, isRootStmt) ? Parent : nullptr;
+  return areRootStmts(Parent, SM) ? Parent : nullptr;
 }
 
 // The ExtractionZone class forms a view of the code wrt Zone.
@@ -173,6 +222,13 @@ struct ExtractionZone {
   // The last root statement is important to decide where we need to insert a
   // semicolon after the extraction.
   const Node *getLastRootStmt() const { return Parent->Children.back(); }
+  // The last statement as it is written: the macro invocation that made the
+  // last root statement, if there is one.
+  const Stmt *getLastWrittenStmt(const SourceManager &SM) const {
+    if (const Stmt *S = selectedInvocation(Parent, getLastRootStmt(), SM))
+      return S;
+    return getLastRootStmt()->ASTNode.get<Stmt>();
+  }
 
   // Checks if declarations inside extraction zone are accessed afterwards.
   //
@@ -268,6 +324,7 @@ const FunctionDecl *findEnclosingFunction(const Node *CommonAnc) {
 // Zone Range is the union of SourceRanges of all child Nodes in Parent since
 // all child Nodes are RootStmts
 std::optional<SourceRange> findZoneRange(const Node *Parent,
+                                         const Stmt *LastWritten,
                                          const SourceManager &SM,
                                          const LangOptions &LangOpts) {
   SourceRange SR;
@@ -276,8 +333,8 @@ std::optional<SourceRange> findZoneRange(const Node *Parent,
     SR.setBegin(BeginFileRange->getBegin());
   else
     return std::nullopt;
-  if (auto EndFileRange = toHalfOpenFileRange(
-          SM, LangOpts, Parent->Children.back()->ASTNode.getSourceRange()))
+  if (auto EndFileRange =
+          toHalfOpenFileRange(SM, LangOpts, LastWritten->getSourceRange()))
     SR.setEnd(EndFileRange->getEnd());
   else
     return std::nullopt;
@@ -317,7 +374,7 @@ std::optional<ExtractionZone> findExtractionZone(const Node *CommonAnc,
                                                  const SourceManager &SM,
                                                  const LangOptions &LangOpts) {
   ExtractionZone ExtZone;
-  ExtZone.Parent = getParentOfRootStmts(CommonAnc);
+  ExtZone.Parent = getParentOfRootStmts(CommonAnc, SM);
   if (!ExtZone.Parent || ExtZone.Parent->Children.empty())
     return std::nullopt;
   ExtZone.EnclosingFunction = findEnclosingFunction(ExtZone.Parent);
@@ -331,7 +388,8 @@ std::optional<ExtractionZone> findExtractionZone(const Node *CommonAnc,
   if (auto FuncRange =
           computeEnclosingFuncRange(ExtZone.EnclosingFunction, SM, LangOpts))
     ExtZone.EnclosingFuncRange = *FuncRange;
-  if (auto ZoneRange = findZoneRange(ExtZone.Parent, SM, LangOpts))
+  if (auto ZoneRange = findZoneRange(
+          ExtZone.Parent, ExtZone.getLastWrittenStmt(SM), SM, LangOpts))
     ExtZone.ZoneRange = *ZoneRange;
   if (ExtZone.EnclosingFuncRange.isInvalid() || ExtZone.ZoneRange.isInvalid())
     return std::nullopt;
@@ -718,8 +776,7 @@ getSemicolonPolicy(ExtractionZone &ExtZone, const SourceManager &SM,
   SourceRange FuncBodyRange = {ExtZone.ZoneRange.getBegin(),
                                ExtZone.ZoneRange.getEnd().getLocWithOffset(-1)};
   auto SemicolonPolicy = tooling::ExtractionSemicolonPolicy::compute(
-      ExtZone.getLastRootStmt()->ASTNode.get<Stmt>(), FuncBodyRange, SM,
-      LangOpts);
+      ExtZone.getLastWrittenStmt(SM), FuncBodyRange, SM, LangOpts);
   // Update ZoneRange.
   ExtZone.ZoneRange.setEnd(FuncBodyRange.getEnd().getLocWithOffset(1));
   return SemicolonPolicy;

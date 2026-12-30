@@ -630,6 +630,57 @@ int main() {
   EXPECT_EQ(apply(Before), After);
 }
 
+// A macro invocation (P4380) and the statements it makes are extracted
+// together, as the invocation is written.
+TEST_F(ExtractFunctionTest, MacroInvocations) {
+  ExtraArgs = {"-std=c++2d"};
+  Context = File;
+  Header = R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro incr(token_sequence m) { return ^^{ \(m) += 1; }; }
+__macro var(token_sequence m, token_sequence e) { return ^^{ int \(m) = \(e); }; }
+__macro body(token_sequence m) { return m; }
+)cpp";
+  auto Extract = [&](llvm::StringRef Zone) {
+    std::string Result =
+        apply(("int f(int y) {\n[[" + Zone + "]]\nreturn y;\n}").str());
+    return Result;
+  };
+  for (llvm::StringRef Zone : {
+           "incr!(y);",
+           "incr!(y);\ny += 2;",
+           "y += 2;\nincr!(y);",
+           "y += 2;\nincr!(y);\ny *= 2;",
+           "var!(a, y + 1);\ny += a;",
+           "body!({ y += 1; });",
+           "y += 2;\nbody!({ y += 1; });",
+           "body!(y += 1; y += 2;);",
+           "body!(incr!(y););\ny += 2;",
+       })
+    EXPECT_EQ(Extract(Zone), ("void extracted(int &y) {\n" + Zone +
+                              "\n}\nint f(int y) {\nextracted(y);\n"
+                              "return y;\n}")
+                                 .str())
+        << Zone;
+  // A statement in an argument, without the invocation.
+  EXPECT_EQ(apply("int f(int y) {\nbody!([[y += 1; y += 2;]]);\nreturn y;\n}"),
+            "void extracted(int &y) {\ny += 1; y += 2;\n}\n"
+            "int f(int y) {\nbody!(extracted(y););\nreturn y;\n}");
+  // An argument that is a part of what the macro makes.
+  EXPECT_EQ(apply("int f(int y) {\nvar!([[a, y + 1]]);\nreturn y;\n}"),
+            "unavailable");
+  EXPECT_EQ(apply("int f(int y) {\nincr!([[y]]);\nreturn y;\n}"),
+            "unavailable");
+}
+
 } // namespace
 } // namespace clangd
 } // namespace clang
