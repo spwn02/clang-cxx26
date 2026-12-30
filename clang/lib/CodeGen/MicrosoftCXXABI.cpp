@@ -665,6 +665,9 @@ private:
 
   /// - Initialize all vbptrs of 'this' with RD as the complete type.
   void EmitVBPtrStores(CodeGenFunction &CGF, const CXXRecordDecl *RD);
+  bool addConstantVBaseMembers(
+      const CXXRecordDecl *RD,
+      llvm::function_ref<bool(CharUnits, llvm::Constant *)> Add) override;
 
   /// Caching wrapper around VBTableBuilder::enumerateVBTables().
   const VBTableGlobals &enumerateVBTables(const CXXRecordDecl *RD);
@@ -1360,6 +1363,39 @@ void MicrosoftCXXABI::EmitVBPtrStores(CodeGenFunction &CGF,
     VBPtr = VBPtr.withElementType(GVPtr->getType());
     CGF.Builder.CreateStore(GVPtr, VBPtr);
   }
+}
+
+bool MicrosoftCXXABI::addConstantVBaseMembers(
+    const CXXRecordDecl *RD,
+    llvm::function_ref<bool(CharUnits, llvm::Constant *)> Add) {
+  const ASTContext &Context = getContext();
+  const ASTRecordLayout &Layout = Context.getASTRecordLayout(RD);
+
+  // The pointers that EmitVBPtrStores stores.
+  const VBTableGlobals &VBGlobals = enumerateVBTables(RD);
+  for (unsigned I = 0, E = VBGlobals.VBTables->size(); I != E; ++I) {
+    const std::unique_ptr<VPtrInfo> &VBT = (*VBGlobals.VBTables)[I];
+    llvm::GlobalVariable *GV = VBGlobals.Globals[I];
+    // The address of an imported table is not known before the program runs.
+    if (GV->hasDLLImportStorageClass())
+      return false;
+    CharUnits Offs =
+        VBT->NonVirtualOffset +
+        Context.getASTRecordLayout(VBT->IntroducingObject).getVBPtrOffset();
+    if (VBT->getVBaseWithVPtr())
+      Offs += Layout.getVBaseClassOffset(VBT->getVBaseWithVPtr());
+    if (!Add(Offs, GV))
+      return false;
+  }
+
+  // Outside of constructors and destructors a vtordisp is zero. It is in the
+  // 32 bits before the virtual base.
+  for (const auto &[VBase, Info] : Layout.getVBaseOffsetsMap())
+    if (Info.hasVtorDisp() &&
+        !Add(Info.VBaseOffset - CharUnits::fromQuantity(4),
+             llvm::ConstantInt::get(CGM.Int32Ty, 0)))
+      return false;
+  return true;
 }
 
 CGCXXABI::AddedStructorArgCounts

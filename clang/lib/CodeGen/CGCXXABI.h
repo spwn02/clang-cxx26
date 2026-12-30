@@ -481,6 +481,16 @@ public:
   getVTableAddressPoint(BaseSubobject Base,
                         const CXXRecordDecl *VTableClass) = 0;
 
+  /// Add the hidden members, apart from the vtable pointers, that a complete
+  /// object of class \p RD has because of its virtual bases, for an object that
+  /// is a constant. \p Add gets the offset and the value of each. Returns false
+  /// if a value is not a constant.
+  virtual bool addConstantVBaseMembers(
+      const CXXRecordDecl *RD,
+      llvm::function_ref<bool(CharUnits, llvm::Constant *)> Add) {
+    return true;
+  }
+
   /// Get the address point of the vtable for the given base subobject while
   /// building a constructor or a destructor.
   virtual llvm::Value *

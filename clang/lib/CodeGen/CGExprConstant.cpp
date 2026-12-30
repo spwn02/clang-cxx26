@@ -386,15 +386,6 @@ bool ConstantAggregateBuilder::split(size_t Index, CharUnits Hint) {
   }
 
   if (isa<llvm::UndefValue>(C)) {
-    // Undef at the end is part of the size: something can be put into the tail
-    // padding of the last member and leave the rest of it.
-    if (Index + 1 == Elems.size()) {
-      CharUnits End = Offset + getSize(C);
-      replace(Elems, Index, Index + 1,
-              {getPadding(Hint - Offset), getPadding(End - Hint)});
-      replace(Offsets, Index, Index + 1, {Offset, Hint});
-      return true;
-    }
     // Drop undef; it doesn't contribute to the final layout.
     replace(Elems, Index, Index + 1, {});
     replace(Offsets, Index, Index + 1, {});
@@ -466,6 +457,10 @@ llvm::Constant *ConstantAggregateBuilder::buildFrom(
     assert(AllowOversized && "Elems are oversized");
     DesiredSize = Size;
   }
+
+  // Undef that was dropped at the end, as the tail padding of the last member
+  // when something else was put into it, is padding here.
+  Size = std::min(Size, Offset(Elems.size() - 1) + Utils.getSize(Elems.back()));
 
   // The natural alignment of an unpacked LLVM struct with the given elements.
   CharUnits Align = CharUnits::One();
@@ -852,11 +847,6 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
   const ASTRecordLayout &Layout = CGM.getContext().getASTRecordLayout(RD);
 
   if (const CXXRecordDecl *CD = dyn_cast<CXXRecordDecl>(RD)) {
-    // The pointer to the virtual base table of the Microsoft ABI has no constant
-    // here: initialize the object at run time.
-    if (Layout.hasVBPtr())
-      return false;
-
     // Add a vtable pointer, if we need one and it hasn't already been added.
     // A class whose primary base is virtual has no pointer of its own, but in
     // a complete object that base can be at another address (a diamond), and
@@ -971,6 +961,14 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
                  Layout.getPrimaryBase() == Base.Decl, VTableClass,
                  Offset + Base.Offset, /*AllowOverwrite=*/true))
         return false;
+    // The hidden members of the Microsoft ABI.
+    if (CD->getNumVBases() &&
+        !CGM.getCXXABI().addConstantVBaseMembers(
+            CD, [&](CharUnits MemberOffset, llvm::Constant *C) {
+              return AppendBytes(Offset + MemberOffset, C,
+                                 /*AllowOverwrite=*/true);
+            }))
+      return false;
   }
 
   return true;
