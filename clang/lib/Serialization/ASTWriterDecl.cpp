@@ -3214,7 +3214,9 @@ void ASTRecordWriter::AddFunctionDefinition(const FunctionDecl *FD) {
 
   assert(FD->doesThisDeclarationHaveABody());
   bool ModulesCodegen = shouldFunctionGenerateHereOnly(FD);
-  Record->push_back(ModulesCodegen);
+  // (Whether the function is an immediate one can depend on its body.)
+  Record->push_back(ModulesCodegen |
+                    FD->BodyContainsImmediateEscalatingExpressions() << 1);
   if (ModulesCodegen)
     Writer->AddDeclRef(FD, Writer->ModularCodegenDecls);
   if (auto *CD = dyn_cast<CXXConstructorDecl>(FD)) {

@@ -520,7 +520,9 @@ uint64_t ASTDeclReader::GetCurrentCursorOffset() {
 }
 
 void ASTDeclReader::ReadFunctionDefinition(FunctionDecl *FD) {
-  if (Record.readInt()) {
+  uint64_t Flags = Record.readInt();
+  FD->setBodyContainsImmediateEscalatingExpressions(Flags & 2);
+  if (Flags & 1) {
     Reader.DefinitionSource[FD] =
         Loc.F->Kind == ModuleKind::MK_MainFile ||
         Reader.getContext().getLangOpts().BuildingPCHWithObjectFile;
