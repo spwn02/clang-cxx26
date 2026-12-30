@@ -361,7 +361,12 @@ public:
     return true;
   }
 
+  // Like test(), this may be asked about any location when nothing is
+  // selected, such as a cursor in a comment: a node with an attribute is
+  // visited even if it cannot be hit.
   SelectionTree::Selection testSpelledLocation(SourceLocation Loc) const {
+    if (SelectedSpelled.empty())
+      return SelectionTree::Unselected;
     if (auto Offset = offsetInSelFile(Loc))
       return testToken(*Offset);
     return NoTokens;

@@ -684,6 +684,63 @@ int use_zz() { return zz; }
   EXPECT_TRUE(SelectsDeclaredZZ);
 }
 
+// A class with an attribute, such as 'final', is visited wherever the cursor
+// is. When the cursor is on no token (in a comment or on an empty line), the
+// name of such a class, a raw macro argument, was tested against an empty
+// selection.
+TEST(SelectionTest, DeclMacroRawArgumentNothingSelected) {
+  TestTU TU;
+  TU.Code = R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+
+__macro make(token_sequence name) {
+  return ^^{
+    struct \(name) final {
+      struct alignas(8) Inner final {};
+    };
+  };
+}
+
+// A comment.
+make!(Status);
+
+/* another
+   comment */
+namespace n {
+  make!(Other);  // NOLINT
+
+}
+Status s;
+)cpp";
+  TU.ExtraArgs.push_back("-std=c++29");
+  auto AST = TU.build();
+  EXPECT_THAT(AST.getDiagnostics(), testing::IsEmpty());
+  // Every position, on tokens and between them.
+  for (unsigned Offset = 0; Offset <= TU.Code.size(); ++Offset) {
+    SelectionTree::createEach(AST.getASTContext(), AST.getTokens(), Offset,
+                              Offset, [&](SelectionTree T) { return false; });
+    SelectionTree::createRight(AST.getASTContext(), AST.getTokens(), Offset,
+                               Offset);
+  }
+  unsigned Comment = TU.Code.find("A comment");
+  SelectionTree T = SelectionTree::createRight(
+      AST.getASTContext(), AST.getTokens(), Comment, Comment + 1);
+  EXPECT_EQ(T.commonAncestor(), nullptr);
+  unsigned Name = TU.Code.find("Status");
+  T = SelectionTree::createRight(AST.getASTContext(), AST.getTokens(), Name,
+                                 Name);
+  ASSERT_NE(T.commonAncestor(), nullptr);
+  EXPECT_EQ(T.commonAncestor()->kind(), "CXXRecordDecl");
+}
+
 // The marker of a declaration macro invocation claims only the tokens of the
 // invocation itself, the callee through '(' and ')': the user's token that
 // names a declaration the macro makes is claimed by that declaration (#570).
