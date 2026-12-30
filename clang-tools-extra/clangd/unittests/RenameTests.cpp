@@ -1045,6 +1045,48 @@ int use_a() { [[aa]] a{}; return a.x; }
   ASSERT_EQ(1u, ClassResults->GlobalChanges.size());
   EXPECT_EQ(applyEdits(std::move(ClassResults->GlobalChanges)).front().second,
             withReflectionOperator(expectedResult(ClassCode, "renamed_aa")));
+
+  // A name that is passed on to another macro, and one of a declaration in a
+  // function body: from the argument and from the use.
+  for (const char *Body : {
+           "wrap!([[N^ame]]); [[Name]] n;",
+           "wrap!([[Name]]); [[Na^me]] n;",
+           "wrap2!([[N^ame]]); [[Name]] n;",
+           "void f() { cls!([[N^ame]]); [[Name]] n; }",
+           "void f() { cls!([[Name]]); [[Na^me]] n; }",
+           "int f() { var!([[N^ame]]); return [[Name]]; }",
+           "void f() { wrap!([[N^ame]]); [[Name]] n; }",
+       }) {
+    Annotations NestedCode(std::string(R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro cls(token_sequence m) { return @@{ struct \(m) final { int v; }; }; }
+__macro var(token_sequence m) { return @@{ int \(m) = 5; }; }
+__macro wrap(token_sequence m) { return @@{ cls!(\(m)); }; }
+__macro wrap2(token_sequence m) { return @@{ wrap!(\(m)); }; }
+)cpp") + Body);
+    TestTU NestedTU =
+        TestTU::withCode(withReflectionOperator(NestedCode.code()));
+    NestedTU.ExtraArgs.push_back("-std=c++29");
+    auto NestedAST = NestedTU.build();
+    auto NestedIndex = NestedTU.index();
+    auto NestedResults = rename({NestedCode.point(), "Renamed", NestedAST,
+                                 testPath(NestedTU.Filename),
+                                 getVFSFromAST(NestedAST), NestedIndex.get()});
+    ASSERT_TRUE(bool(NestedResults))
+        << Body << ": " << llvm::toString(NestedResults.takeError());
+    ASSERT_EQ(1u, NestedResults->GlobalChanges.size()) << Body;
+    EXPECT_EQ(
+        applyEdits(std::move(NestedResults->GlobalChanges)).front().second,
+        withReflectionOperator(expectedResult(NestedCode, "Renamed")));
+  }
 }
 
 TEST(RenameTest, TokenSequenceQuoteRenameSafety) {

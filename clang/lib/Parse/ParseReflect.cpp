@@ -1448,7 +1448,14 @@ void Parser::relocateExpansionTokens(SourceManager &SM,
   if (Invocation.isInvalid())
     return;
   SourceLocation Begin = Invocation.getBegin(), End = Invocation.getEnd();
-  SourceLocation FileBegin = SM.getFileLoc(Begin), FileEnd = SM.getFileLoc(End);
+  // An invocation that another macro made is where that one is invoked, from
+  // the name through the closing bracket: a raw argument token that is passed
+  // on keeps its location too. (getFileLoc is the beginning of an expansion.)
+  SourceLocation FileBegin = SM.getFileLoc(Begin), FileEnd = End;
+  while (FileEnd.isMacroID())
+    FileEnd = SM.isMacroArgExpansion(FileEnd)
+                  ? SM.getImmediateSpellingLoc(FileEnd)
+                  : SM.getImmediateExpansionRange(FileEnd).getEnd();
 
   auto Relocates = [&](const Token &Tok) {
     SourceLocation Loc = Tok.getLocation();

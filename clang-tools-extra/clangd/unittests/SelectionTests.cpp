@@ -684,6 +684,57 @@ int use_zz() { return zz; }
   EXPECT_TRUE(SelectsDeclaredZZ);
 }
 
+// The name of a declaration that a macro makes in a function body, and of one
+// that a macro makes through another macro, is the argument token.
+TEST(SelectionTest, DeclMacroRawArgumentInBodyAndNested) {
+  const llvm::StringRef Prelude = R"cpp(
+namespace std::meta {
+template <class... Ts> consteval auto id(Ts const &...) -> int;
+using token = decltype(id("x"));
+class token_sequence {
+public:
+  constexpr token_sequence() noexcept = default;
+};
+} // namespace std::meta
+using std::meta::token_sequence;
+__macro fin(token_sequence m) { return @@{ struct \(m) final { int v; }; }; }
+__macro cls(token_sequence m) { return @@{ struct \(m) { int v; }; }; }
+__macro var(token_sequence m) { return @@{ int \(m) = 5; }; }
+__macro enu(token_sequence m) { return @@{ enum \(m) { aa }; }; }
+__macro fld(token_sequence m) { return @@{ struct Q { int \(m); }; }; }
+__macro wrap(token_sequence m) { return @@{ fin!(\(m)); }; }
+__macro wrap2(token_sequence m) { return @@{ wrap!(\(m)); }; }
+)cpp";
+  struct Case {
+    const char *Code;
+    const char *Kind;
+  };
+  for (const Case &C : {
+           Case{"void f() { fin!(^Name); Name n; }", "CXXRecordDecl"},
+           Case{"void f() { cls!(^Name); Name n; }", "CXXRecordDecl"},
+           Case{"int f() { var!(^Name); return Name; }", "VarDecl"},
+           Case{"void f() { enu!(^Name); Name n; }", "EnumDecl"},
+           Case{"void f() { fld!(^Name); Q q; }", "FieldDecl"},
+           Case{"void f() { f^in!(Name); Name n; }", "CXXMacroInvocationExpr"},
+           Case{"wrap!(^Name); Name n;", "CXXRecordDecl"},
+           Case{"wrap2!(^Name); Name n;", "CXXRecordDecl"},
+           Case{"namespace n { wrap!(^Name); }", "CXXRecordDecl"},
+           Case{"void f() { wrap!(^Name); Name n; }", "CXXRecordDecl"},
+       }) {
+    std::string Marked = (Prelude + C.Code).str();
+    TestTU TU =
+        TestTU::withCode(withReflectionOperator(Annotations(Marked).code()));
+    TU.ExtraArgs.push_back("-std=c++29");
+    auto AST = TU.build();
+    auto T = makeSelectionTree(Marked, AST);
+    ASSERT_NE(T.commonAncestor(), nullptr) << C.Code << "\n" << T;
+    const SelectionTree::Node *Common = T.commonAncestor();
+    if (Common->ASTNode.get<UnresolvedLookupExpr>())
+      Common = Common->Parent;
+    EXPECT_EQ(C.Kind, nodeKind(Common)) << C.Code << "\n" << T;
+  }
+}
+
 // A class with an attribute, such as 'final', is visited wherever the cursor
 // is. When the cursor is on no token (in a comment or on an empty line), the
 // name of such a class, a raw macro argument, was tested against an empty

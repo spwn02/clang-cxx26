@@ -897,12 +897,15 @@ private:
                    N.Selected);
     // The declarations the macro makes follow the marker, so its argument
     // tokens are released only when its parent pops.
+    const CXXMacroInvocationExpr *Marker = nullptr;
     if (N.ASTNode.get<ConstevalBlockDecl>())
-      if (const CXXMacroInvocationExpr *Invocation =
-              declMacroInvocation(N.ASTNode, /*Parent=*/nullptr))
-        InvocationArguments.emplace_back(
-            N.Parent, SourceRange(Invocation->getLParenLoc(),
-                                  Invocation->getRParenLoc()));
+      Marker = declMacroInvocation(N.ASTNode, /*Parent=*/nullptr);
+    else if (N.Parent && N.Parent->ASTNode.get<CompoundStmt>())
+      Marker = N.ASTNode.get<CXXMacroInvocationExpr>();
+    if (const CXXMacroInvocationExpr *Invocation = Marker)
+      InvocationArguments.emplace_back(
+          N.Parent,
+          SourceRange(Invocation->getLParenLoc(), Invocation->getRParenLoc()));
     if (N.Selected == NoTokens)
       N.Selected = SelectionTree::Unselected;
     if (N.Selected || !N.Children.empty()) {
@@ -990,6 +993,23 @@ private:
             SM.isBeforeInTranslationUnit(End, Name));
   }
 
+  // Adds the names that D and its members have from argument tokens of the
+  // macro invocation with the range Invocation.
+  void collectArgumentNames(const Decl *D, SourceRange Invocation,
+                            llvm::DenseSet<SourceLocation> &Names) {
+    if (D->isImplicit())
+      return;
+    DynTypedNode N = DynTypedNode::create(*D);
+    SourceRange Early = earlySourceRange(N);
+    if (isRawArgumentName(N, Early) &&
+        SM.isPointWithin(Early.getBegin(), Invocation.getBegin(),
+                         Invocation.getEnd()))
+      Names.insert(Early.getBegin());
+    if (const auto *TD = dyn_cast<TagDecl>(D))
+      for (const Decl *Member : TD->decls())
+        collectArgumentNames(Member, Invocation, Names);
+  }
+
   // Claim tokens for N, after processing its children.
   // By default this claims all unclaimed tokens in getSourceRange().
   // We override this if we want to claim fewer tokens (e.g. there are gaps).
@@ -1007,6 +1027,30 @@ private:
           Result);
       claimRange(Invocation->getRParenLoc(), Result);
       return;
+    }
+    // In a function body the marker is a statement. It claims its arguments,
+    // except the names of declarations that the macro makes.
+    if (const auto *Invocation = N.get<CXXMacroInvocationExpr>()) {
+      llvm::DenseSet<SourceLocation> Names;
+      if (const auto *Body = Parent ? Parent->get<CompoundStmt>() : nullptr;
+          Body && SelChecker.mayHit(Invocation->getSourceRange()))
+        for (const Stmt *S : Body->body())
+          if (const auto *DS = dyn_cast<DeclStmt>(S))
+            for (const Decl *D : DS->decls())
+              collectArgumentNames(D, Invocation->getSourceRange(), Names);
+      if (!Names.empty()) {
+        for (llvm::ArrayRef<syntax::Token> Rest =
+                 TokenBuf.expandedTokens(Invocation->getSourceRange());
+             !Rest.empty();) {
+          auto Piece = Rest.take_until([&](const syntax::Token &T) {
+            return Names.contains(T.location());
+          });
+          if (!Piece.empty())
+            claimTokens(Piece, Result);
+          Rest = Rest.drop_front(std::min(Rest.size(), Piece.size() + 1));
+        }
+        return;
+      }
     }
     // CXXConstructExpr often shows implicit construction, like `string s;`.
     // Don't associate any tokens with it unless there's some syntax like {}.
@@ -1118,10 +1162,14 @@ private:
   // This runs for every node in the AST, and must be fast in common cases.
   // This is usually called from pop(), so we can take children into account.
   // The existing state of Result is relevant.
-  void claimRange(SourceRange S, SelectionTree::Selection &Result) {
-    for (const auto &ClaimedRange :
-         UnclaimedExpandedTokens.erase(TokenBuf.expandedTokens(S)))
+  void claimTokens(llvm::ArrayRef<syntax::Token> Tokens,
+                   SelectionTree::Selection &Result) {
+    for (const auto &ClaimedRange : UnclaimedExpandedTokens.erase(Tokens))
       update(Result, SelChecker.test(ClaimedRange));
+  }
+
+  void claimRange(SourceRange S, SelectionTree::Selection &Result) {
+    claimTokens(TokenBuf.expandedTokens(S), Result);
 
     if (Result && Result != NoTokens)
       dlog("{1}hit selection: {0}", S.printToString(SM), indent());
