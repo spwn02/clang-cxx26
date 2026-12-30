@@ -10268,6 +10268,11 @@ TreeTransform<Derived>::TransformCXXReflectExpr(CXXReflectExpr *E) {
                                           Result.get()));
   }
 
+  // The operand is kept without its source information. What it names, such as a
+  // class to instantiate, is named here.
+  TemporaryBase Rebase(*this, E->getOperandRange().getBegin(),
+                       DeclarationName());
+
   APValue RV = E->getReflection();
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Type: {
