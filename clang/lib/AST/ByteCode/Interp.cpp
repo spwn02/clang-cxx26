@@ -2210,7 +2210,14 @@ bool CheckNewTypeMismatch(InterpState &S, CodePtr OpPC, const Expr *E,
     return false;
   if (!CheckGlobal(S, OpPC, Ptr))
     return false;
-  if (!CheckConst(S, OpPC, Ptr))
+  // Creating an object starts its lifetime, so the qualifiers of a member are not
+  // relevant. It is undefined in the storage of a const complete object with
+  // static, thread or automatic storage duration ([basic.life]).
+  Pointer Complete = Ptr;
+  while (!Complete.isRoot())
+    Complete = Complete.getBase();
+  if (Complete.isConst() && !Ptr.block()->isDynamic() &&
+      !CheckConst(S, OpPC, Ptr))
     return false;
   if (!S.inConstantContext() && isConstexprUnknown(Ptr))
     return false;

@@ -5176,6 +5176,23 @@ findSubobject(EvalInfo &Info, const Expr *E, const CompleteObject &Obj,
   const FieldDecl *LastField = nullptr;
   const FieldDecl *VolatileField = nullptr;
 
+  // Creating an object starts its lifetime. It modifies nothing that is const:
+  // [dcl.type.cv]p4 is about const objects during their lifetime. What is
+  // undefined is to create an object in the storage of a const complete object
+  // with static, thread or automatic storage duration ([basic.life]). So the
+  // qualifiers of a member are not relevant, but those of the complete object
+  // are.
+  auto RemoveConstForConstruction = [&](QualType T) {
+    if (handler.AccessKind != AK_Construct)
+      return T;
+    Qualifiers Quals;
+    T = Info.Ctx.getUnqualifiedArrayType(T, Quals);
+    Quals.removeConst();
+    return Info.Ctx.getQualifiedType(T, Quals);
+  };
+  if (Obj.Base.template is<DynamicAllocLValue>())
+    ObjType = RemoveConstForConstruction(ObjType);
+
   // Walk the designator's path to find the subobject.
   for (unsigned I = 0, N = Sub.Entries.size(); /**/; ++I) {
     // Constructing an element of an array that has not been created yet inside
@@ -5385,7 +5402,9 @@ findSubobject(EvalInfo &Info, const Expr *E, const CompleteObject &Obj,
       } else
         O = &O->getStructField(Field->getFieldIndex());
 
-      ObjType = getSubobjectType(ObjType, Field->getType(), Field->isMutable());
+      ObjType = getSubobjectType(ObjType,
+                                 RemoveConstForConstruction(Field->getType()),
+                                 Field->isMutable());
       LastField = Field;
       if (Field->getType().isVolatileQualified())
         VolatileField = Field;
