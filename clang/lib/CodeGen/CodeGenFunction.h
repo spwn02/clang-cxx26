@@ -1632,6 +1632,37 @@ private:
   /// decls.
   DeclMapTy LocalDeclMap;
 
+  /// If set, where to keep LocalDeclMap as it is before the first test of the
+  /// match pattern that is emitted.
+  std::optional<DeclMapTy> *LocalsBeforeMatchTest = nullptr;
+
+  /// An instruction in front of the first test of the innermost match. It
+  /// dominates everything that the match emits.
+  llvm::Instruction *MatchTestsBegin = nullptr;
+
+  /// Marks the place of MatchTestsBegin for the match that is emitted next.
+  class MatchTestsRAII {
+    CodeGenFunction &CGF;
+    llvm::Instruction *Outer;
+
+  public:
+    explicit MatchTestsRAII(CodeGenFunction &CGF)
+        : CGF(CGF), Outer(CGF.MatchTestsBegin) {
+      CGF.MatchTestsBegin =
+          CGF.HaveInsertPoint() ? CGF.CreateMatchPlaceholder() : nullptr;
+    }
+    MatchTestsRAII(const MatchTestsRAII &) = delete;
+    MatchTestsRAII &operator=(const MatchTestsRAII &) = delete;
+    ~MatchTestsRAII() {
+      if (CGF.MatchTestsBegin)
+        CGF.MatchTestsBegin->eraseFromParent();
+      CGF.MatchTestsBegin = Outer;
+    }
+  };
+  llvm::Instruction *CreateMatchPlaceholder() {
+    return Builder.CreateFlagLoad(llvm::Constant::getNullValue(Int8PtrTy));
+  }
+
   // Keep track of the cleanups for callee-destructed parameters pushed to the
   // cleanup stack so that they can be deactivated later.
   llvm::DenseMap<const ParmVarDecl *, EHScopeStack::stable_iterator>
@@ -5471,6 +5502,18 @@ public:
       llvm::BasicBlock *Success, llvm::BasicBlock *Failure,
       ArrayRef<const MatchPattern *> KnownTestPatterns = {},
       ArrayRef<const MatchPattern *> CompletedPatterns = {});
+  /// Call this before the branch of a test of a pattern: what is emitted later
+  /// does not dominate the block where the pattern fails.
+  void NoteMatchPatternTest() {
+    if (LocalsBeforeMatchTest && !*LocalsBeforeMatchTest)
+      *LocalsBeforeMatchTest = LocalDeclMap;
+  }
+  /// Call \p Emit, which constructs objects on one of the paths through the
+  /// current match: the cleanups that it pushes, which are in the scope of the
+  /// match, do nothing on the other paths.
+  void EmitConditionalMatchObjects(llvm::function_ref<void()> Emit);
+  /// Emit a variable of a projection if it is not there yet.
+  void EmitMatchVariable(const VarDecl *D);
   void EmitMatchDiscriminator(const MatchProjection &Projection);
   void EmitMatchProjectionValue(const MatchProjection &Projection);
   void EmitSharedDeclarationProjections(

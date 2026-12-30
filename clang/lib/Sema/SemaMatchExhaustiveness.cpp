@@ -207,6 +207,9 @@ struct CoveragePattern {
     const OrPattern *Pattern;
     unsigned Index;
     SourceLocation Loc;
+    /// Which or-pattern of the case this is. It is the same in all copies of
+    /// the case, see numberOrPatterns.
+    unsigned Position = 0;
   };
 
   enum Kind { Wild, Ctor, Opaque } K = Opaque;
@@ -596,9 +599,10 @@ CoveragePattern makeAlternativeDomainPattern(
 // Build an upper bound on the candidate's structural domain. Constraints away
 // from the path to Candidate become wildcards, so an imprecise result can only
 // retain an unnecessary specialization.
+/// \p InOrPattern is set if \p Candidate is in an or-pattern of \p Pattern.
 std::optional<CoveragePattern> makeCandidateDomainPattern(
     MatchPattern *Pattern, const AlternativePattern *Candidate,
-    const Sema::MatchPatternState &State) {
+    const Sema::MatchPatternState &State, bool &InOrPattern) {
   if (Pattern == Candidate) {
     const MatchPatternInfo *Info = State.find(Pattern);
     if (!Info || Info->SelectedAlternatives.size() != 1)
@@ -614,13 +618,17 @@ std::optional<CoveragePattern> makeCandidateDomainPattern(
   switch (Pattern->getMatchPatternClass()) {
   case MatchPattern::ParenPatternClass:
     return makeCandidateDomainPattern(
-        static_cast<ParenPattern *>(Pattern)->getSubPattern(), Candidate, State);
+        static_cast<ParenPattern *>(Pattern)->getSubPattern(), Candidate, State,
+        InOrPattern);
 
   case MatchPattern::OrPatternClass:
     for (MatchPattern *Child : Pattern->children())
       if (std::optional<CoveragePattern> Domain =
-              makeCandidateDomainPattern(Child, Candidate, State))
+              makeCandidateDomainPattern(Child, Candidate, State,
+                                         InOrPattern)) {
+        InOrPattern = true;
         return Domain;
+      }
     break;
 
   case MatchPattern::AlternativePatternClass: {
@@ -630,7 +638,7 @@ std::optional<CoveragePattern> makeCandidateDomainPattern(
         !Alternative->getSubPattern())
       break;
     std::optional<CoveragePattern> Field = makeCandidateDomainPattern(
-        Alternative->getSubPattern(), Candidate, State);
+        Alternative->getSubPattern(), Candidate, State, InOrPattern);
     if (!Field)
       break;
     return makeAlternativeDomainPattern(
@@ -657,7 +665,8 @@ std::optional<CoveragePattern> makeCandidateDomainPattern(
     std::optional<unsigned> CandidateField;
     std::optional<CoveragePattern> CandidateDomain;
     for (auto [I, Child] : llvm::enumerate(Patterns)) {
-      CandidateDomain = makeCandidateDomainPattern(Child, Candidate, State);
+      CandidateDomain =
+          makeCandidateDomainPattern(Child, Candidate, State, InOrPattern);
       if (CandidateDomain) {
         CandidateField = I;
         break;
@@ -1270,6 +1279,33 @@ std::string printWitness(Sema &S, SourceLocation Loc,
   return printWitnessPattern(S, Loc, Witness, Offset);
 }
 
+void collectOrPatterns(const MatchPattern *Pattern,
+                       llvm::SmallDenseMap<const OrPattern *, unsigned> &Found) {
+  if (const auto *Or = dyn_cast<OrPattern>(Pattern))
+    Found.try_emplace(Or, Found.size());
+  for (const MatchPattern *Child : Pattern->children())
+    collectOrPatterns(Child, Found);
+}
+
+/// Sets the position of the or-patterns in \p Root. A case is checked once for
+/// each alternative that a pattern such as `{T: _}` selects, with a copy of the
+/// pattern: the or-patterns of the copies correspond by their order. (Their
+/// locations do not tell: several can come from the same injected tokens.)
+void numberOrPatterns(const MatchPattern *Root, CoveragePatterns &Patterns) {
+  if (llvm::all_of(Patterns, [](const CoveragePattern &Pattern) {
+        return Pattern.OrAlternatives.empty();
+      }))
+    return;
+  llvm::SmallDenseMap<const OrPattern *, unsigned> Found;
+  collectOrPatterns(Root, Found);
+  for (CoveragePattern &Pattern : Patterns)
+    for (CoveragePattern::OrAlternative &Alternative : Pattern.OrAlternatives) {
+      auto Position = Found.find(Alternative.Pattern);
+      assert(Position != Found.end() && "or-pattern of another case");
+      Alternative.Position = Position->second;
+    }
+}
+
 bool hasGuard(const MatchCaseInstantiation &Case) {
   return Case.Guard.hasGuard() || Case.IfLoc.isValid();
 }
@@ -1350,6 +1386,12 @@ static bool hasUnchosenOrAlternative(
       if (Viable > 1)
         return true;
     }
+    // Nothing is chosen in an alternative that does not apply.
+    for (auto [I, Alternative] : llvm::enumerate(Or->alternatives()))
+      if (Instantiation->isViableOrAlternative(Or, I) &&
+          hasUnchosenOrAlternative(Alternative, Instantiation))
+        return true;
+    return false;
   }
   return llvm::any_of(Pattern->children(), [&](const MatchPattern *Child) {
     return hasUnchosenOrAlternative(Child, Instantiation);
@@ -1425,6 +1467,7 @@ Sema::MatchPatternUsefulness Sema::UpdateMatchUsefulness(
   }
   CoveragePatterns Patterns = makePatterns(*this, Pattern, PatternInstantiation,
                                            State.InitialTypes.front());
+  numberOrPatterns(Pattern, Patterns);
   Usefulness Result = State.addCandidate(*this, CaseIndex, std::move(Patterns),
                                          ContributesCoverage,
                                          /*ClassifyContinuation=*/true,
@@ -1444,8 +1487,10 @@ Sema::MatchPatternUsefulness Sema::UpdateMatchCandidateDomainUsefulness(
   if (State.CoverageMatrix.empty())
     return MatchPatternUsefulness::Useful;
 
+  bool InOrPattern = false;
   CoveragePattern Domain =
-      makeCandidateDomainPattern(RootPattern, Candidate, PatternState)
+      makeCandidateDomainPattern(RootPattern, Candidate, PatternState,
+                                 InOrPattern)
           .value_or(CoveragePattern::wild(RootPattern->getBeginLoc()));
   PatternRow Row;
   Row.push_back(Domain);
@@ -1455,6 +1500,11 @@ Sema::MatchPatternUsefulness Sema::UpdateMatchCandidateDomainUsefulness(
   if (Result == Usefulness::Useful)
     return MatchPatternUsefulness::Useful;
   if (Result == Usefulness::MaybeUseful)
+    return MatchPatternUsefulness::MaybeUseful;
+
+  // Another alternative of the or-pattern can still be useful: the complete
+  // pattern decides.
+  if (RecordNotUseful && InOrPattern)
     return MatchPatternUsefulness::MaybeUseful;
 
   if (RecordNotUseful)
@@ -1491,7 +1541,7 @@ Sema::FinalizeMatchUsefulness(MatchUsefulnessContext &UsefulnessContext,
     bool AnyUseful = false;
     bool AnyMaybeUseful = false;
     struct OrAlternativeUsefulness {
-      const OrPattern *Pattern;
+      unsigned Position;
       unsigned Index;
       SourceLocation Loc;
       bool Useful = false;
@@ -1515,13 +1565,14 @@ Sema::FinalizeMatchUsefulness(MatchUsefulnessContext &UsefulnessContext,
         AnyMaybeUseful |= Result == Usefulness::MaybeUseful;
         for (const CoveragePattern::OrAlternative &Alternative :
              Pattern.OrAlternatives) {
+          // One of the copies of the case being useful is enough.
           auto Existing = llvm::find_if(OrUsefulness, [&](const auto &Use) {
-            return Use.Pattern == Alternative.Pattern &&
-                   Use.Index == Alternative.Index;
+            return Use.Index == Alternative.Index &&
+                   Use.Position == Alternative.Position;
           });
           if (Existing == OrUsefulness.end()) {
             OrUsefulness.push_back(
-                {Alternative.Pattern, Alternative.Index, Alternative.Loc});
+                {Alternative.Position, Alternative.Index, Alternative.Loc});
             Existing = std::prev(OrUsefulness.end());
           }
           Existing->Useful |= Result == Usefulness::Useful;
@@ -1594,6 +1645,7 @@ Sema::CheckMatchExhaustiveness(Expr *Subject, ArrayRef<MatchCase> Cases,
   for (const MatchCaseInstantiation &Case : Instantiations) {
     CoveragePatterns Patterns = makePatterns(
         *this, Case.Pattern, Case.PatternInstantiation, Subject->getType());
+    numberOrPatterns(Case.Pattern, Patterns);
     Usefulness.State->addCandidate(*this, Case.CaseIndex, std::move(Patterns),
                                    /*ContributesCoverage=*/!hasGuard(Case),
                                    /*ClassifyContinuation=*/false,

@@ -924,16 +924,18 @@ static bool determineAlternativeProjections(Sema &S, SourceLocation Loc,
     Sema::SFINAETrap Trap(S, /*ForValidityCheck=*/true);
     ExprResult IndexCall =
         buildAlternativeTraitsCall(S, Loc, Info, "index", Probe);
-    if (!IndexCall.isUsable() || Trap.hasErrorOccurred())
-      return true;
-    Info.IndexType =
-        IndexCall.get()->getType().getNonReferenceType().getUnqualifiedType();
-    if (!Info.IndexType->isStructuralType()) {
-      S.Diag(Loc, diag::err_alternative_traits_member_missing)
-          << Subject->getType().getNonReferenceType().getUnqualifiedType()
-          << "structural-valued 'index'";
-      return true;
-    }
+    if (IndexCall.isUsable() && !Trap.hasErrorOccurred())
+      Info.IndexType =
+          IndexCall.get()->getType().getNonReferenceType().getUnqualifiedType();
+  }
+  // The trap above would swallow this diagnostic.
+  if (Info.IndexType.isNull() || !Info.IndexType->isStructuralType()) {
+    S.Diag(Loc, diag::err_alternative_traits_member_missing)
+        << Subject->getType().getNonReferenceType().getUnqualifiedType()
+        << "structural-valued 'index'";
+    return true;
+  }
+  {
     if (auto *Record =
             const_cast<CXXRecordDecl *>(Info.IndexType->getAsCXXRecordDecl())) {
       LookupResult IndexName(S, S.PP.getIdentifierInfo("index"), Loc,
@@ -3477,24 +3479,26 @@ checkBracedAlternativePattern(Sema &S, Expr *Subject,
   };
 
   unsigned CacheKey = Pattern->isEmpty() ? 0 : Selected.front() + 1;
-  if (MatchProjection *Projection = findMatchProjection(
-          S, ProjectionCache, Subject, MatchProjection::AlternativeProjection,
-          Traits.Type, CacheKey)) {
+  ExprValueKind SubjectValueKind = Subject->getValueKind();
+  MatchProjection *Projection = findMatchProjection(
+      S, ProjectionCache, Subject, MatchProjection::AlternativeProjection,
+      Traits.Type, CacheKey);
+  if (Projection) {
     PatternInfo.Projection = Projection;
     if (!Pattern->getSubPattern())
       return false;
-    return CheckSubPattern(Projection->getProjectedExpr());
+    if (Projection->getProjectedExpr())
+      return CheckSubPattern(Projection->getProjectedExpr());
+    // Only the state was tested so far (`{ .name }`), without its value.
+  } else {
+    Projection = createMatchProjection(
+        S, ProjectionCache, Subject, MatchProjection::AlternativeProjection,
+        Traits.Type, CacheKey);
+    PatternInfo.Projection = Projection;
+    if (initializeAlternativeStateProjection(S, Loc, Subject, Traits, Selected,
+                                             Projection, ProjectionCache))
+      return true;
   }
-
-  MatchProjection *Projection = createMatchProjection(
-      S, ProjectionCache, Subject, MatchProjection::AlternativeProjection,
-      Traits.Type, CacheKey);
-  PatternInfo.Projection = Projection;
-
-  ExprValueKind SubjectValueKind = Subject->getValueKind();
-  if (initializeAlternativeStateProjection(S, Loc, Subject, Traits, Selected,
-                                           Projection, ProjectionCache))
-    return true;
   VarDecl *HoldingVar = Projection->getHoldingVar();
   Expr *HoldingRef = S.BuildDeclRefExpr(
       HoldingVar, HoldingVar->getType().getNonReferenceType(), VK_LValue, Loc);

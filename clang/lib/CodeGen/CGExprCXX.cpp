@@ -2529,24 +2529,91 @@ llvm::Value *CodeGenFunction::EmitDynamicCast(Address ThisAddr,
   return Value;
 }
 
+void CodeGenFunction::EmitConditionalMatchObjects(
+    llvm::function_ref<void()> Emit) {
+  if (!MatchTestsBegin || !HaveInsertPoint())
+    return Emit();
+
+  EHScopeStack::stable_iterator OldDepth = EHStack.stable_begin();
+  llvm::Instruction *Begin = CreateMatchPlaceholder();
+  Emit();
+
+  RawAddress Constructed = RawAddress::invalid();
+  for (auto I = EHStack.begin(), End = EHStack.find(OldDepth); I != End; ++I) {
+    auto *Cleanup = dyn_cast<EHCleanupScope>(&*I);
+    if (!Cleanup || Cleanup->isLifetimeMarker() || Cleanup->hasActiveFlag())
+      continue;
+    if (!Constructed.isValid()) {
+      Constructed = CreateTempAlloca(Builder.getInt1Ty(), CharUnits::One(),
+                                     "match.object.constructed");
+      llvm::IRBuilderBase::InsertPointGuard Guard(Builder);
+      Builder.SetInsertPoint(MatchTestsBegin);
+      Builder.CreateStore(Builder.getFalse(), Constructed);
+      // The flag is set before the objects are there, so that an exception from
+      // the initialization of the second one destroys the first one: a cleanup
+      // is only reached from what is emitted after it was pushed.
+      Builder.SetInsertPoint(Begin);
+      Builder.CreateStore(Builder.getTrue(), Constructed);
+    }
+    Cleanup->setActiveFlag(Constructed);
+    if (Cleanup->isNormalCleanup())
+      Cleanup->setTestFlagInNormalCleanup();
+    if (Cleanup->isEHCleanup())
+      Cleanup->setTestFlagInEHCleanup();
+  }
+  Begin->eraseFromParent();
+}
+
+void CodeGenFunction::EmitMatchVariable(const VarDecl *D) {
+  if (!D || LocalDeclMap.count(D))
+    return;
+  EmitConditionalMatchObjects([&] {
+    if (isa<DecompositionDecl>(D))
+      EmitDecl(*D, /*EvaluateConditionDecl=*/true);
+    else
+      EmitVarDecl(*D);
+  });
+}
+
+static bool referencesDeclaration(const Stmt *S, const ValueDecl *D);
+
 void CodeGenFunction::EmitMatchDiscriminator(
     const MatchProjection &Projection) {
   assert(Projection.getHoldingVar() && "expected alternative projection");
-  if (!LocalDeclMap.count(Projection.getHoldingVar()))
-    EmitVarDecl(*Projection.getHoldingVar());
-  if (const VarDecl *Intermediate = Projection.getIntermediateVar();
-      Intermediate && !LocalDeclMap.count(Intermediate))
-    EmitVarDecl(*Intermediate);
+  EmitMatchVariable(Projection.getHoldingVar());
+  EmitMatchVariable(Projection.getIntermediateVar());
 }
 
 void CodeGenFunction::EmitMatchProjectionValue(
     const MatchProjection &Projection) {
-  if (const VarDecl *Projected = Projection.getProjectedVar();
-      Projected && !LocalDeclMap.count(Projected))
-    EmitVarDecl(*Projected);
-  else if (!Projected && Projection.getProjectedExpr() &&
-           Projection.getProjectedExpr()->getType()->isVoidType())
+  const VarDecl *Projected = Projection.getProjectedVar();
+  if (Projected && LocalDeclMap.count(Projected))
+    return;
+
+  // The test can be known from a path whose variables do not dominate this one:
+  // emit those that the value uses. (Without a variable for the value, the
+  // subpattern has the expression.)
+  EmitMatchVariable(Projection.getHoldingVar());
+  const Expr *Value =
+      Projected ? Projected->getInit() : Projection.getProjectedExpr();
+  const VarDecl *Intermediate = Projection.getIntermediateVar();
+  const VarDecl *Condition = Projection.getConditionVar();
+  const bool NeedsCondition =
+      Condition && referencesDeclaration(Value, Condition);
+  if (Intermediate &&
+      (referencesDeclaration(Value, Intermediate) ||
+       (NeedsCondition &&
+        referencesDeclaration(Condition->getInit(), Intermediate))))
+    EmitMatchVariable(Intermediate);
+  if (NeedsCondition)
+    EmitMatchVariable(Condition);
+
+  if (Projected) {
+    EmitMatchVariable(Projected);
+  } else if (Projection.getProjectedExpr() &&
+             Projection.getProjectedExpr()->getType()->isVoidType()) {
     EmitIgnoredExpr(Projection.getProjectedExpr());
+  }
 }
 
 void CodeGenFunction::EmitMatchPatternBranch(
@@ -2578,16 +2645,35 @@ void CodeGenFunction::EmitMatchPatternBranch(
       if (Instantiation->isViableOrAlternative(Or, I))
         Viable.push_back(Alternative);
     assert(!Viable.empty() && "or-pattern has no viable alternatives");
+    if (Viable.size() == 1)
+      return EmitMatchPatternBranch(Viable.front(), Instantiation, Subject,
+                                    Success, Failure, KnownTestPatterns,
+                                    CompletedPatterns);
+    // Only what comes before the first test dominates the other alternatives
+    // and what follows the or-pattern.
+    std::optional<DeclMapTy> Common;
     for (auto [I, Alternative] : llvm::enumerate(Viable)) {
       llvm::BasicBlock *NextBB =
           I + 1 == Viable.size() ? Failure : createBasicBlock("match.or.next");
-      EmitMatchPatternBranch(Alternative, Instantiation, Subject, Success,
-                             NextBB, KnownTestPatterns,
-                             CompletedPatterns);
+      {
+        llvm::SaveAndRestore SavedLocals(LocalsBeforeMatchTest, &Common);
+        EmitMatchPatternBranch(Alternative, Instantiation, Subject, Success,
+                               NextBB, KnownTestPatterns, CompletedPatterns);
+      }
+      if (I + 1 != Viable.size() && NextBB->use_empty()) {
+        // This alternative always matches. What the following ones would emit
+        // is not reachable, and does not dominate anything.
+        delete NextBB;
+        break;
+      }
+      if (Common)
+        LocalDeclMap = *Common;
       if (I + 1 == Viable.size())
         break;
       EmitBlock(NextBB);
     }
+    if (Common)
+      NoteMatchPatternTest();
     return;
   }
   case MatchPattern::MatchPatternClass::AlternativePatternClass: {
@@ -2598,18 +2684,21 @@ void CodeGenFunction::EmitMatchPatternBranch(
 
     if (!llvm::is_contained(KnownTestPatterns, Alternative)) {
       EmitMatchDiscriminator(*Projection);
-      if (const VarDecl *Condition = Projection->getConditionVar();
-          Condition && !LocalDeclMap.count(Condition))
-        EmitVarDecl(*Condition);
+      EmitMatchVariable(Projection->getConditionVar());
       llvm::BasicBlock *TypeCheckPassed =
           createBasicBlock("match.alt.type_check_passed");
       const Expr *Condition = Projection->getConditionExpr();
       assert(Condition && "expected alternative condition");
-      EmitBranchOnBoolExpr(Condition, TypeCheckPassed, Failure,
-                           getProfileCount(Condition));
+      NoteMatchPatternTest();
+      EmitConditionalMatchObjects([&] {
+        EmitBranchOnBoolExpr(Condition, TypeCheckPassed, Failure,
+                             getProfileCount(Condition));
+      });
       EmitBlock(TypeCheckPassed);
     }
-    EmitMatchProjectionValue(*Projection);
+    // Another case can use the value of the state that this one only tests.
+    if (Alternative->getSubPattern())
+      EmitMatchProjectionValue(*Projection);
 
     if (const TypePattern *Selector = Alternative->getTypeSelector()) {
       const MatchPatternInfo *SelectorInfo = Instantiation->find(Selector);
@@ -2643,8 +2732,7 @@ void CodeGenFunction::EmitMatchPatternBranch(
                         ? Info->Projection->getDecomposedDecl()
                         : nullptr;
     assert(D && "expected decomposition projection");
-    if (!LocalDeclMap.count(D))
-      EmitDecl(*D, /*EvaluateConditionDecl=*/true);
+    EmitMatchVariable(D);
 
     ArrayRef<MatchPattern *> Patterns =
         Instantiation->getDecompositionPatterns(Decomposition);
@@ -2687,9 +2775,13 @@ void CodeGenFunction::EmitMatchPatternBranch(
       EmitMatchPattern(Pattern, Instantiation, Subject)
           .getScalarVal();
   if (const auto *Constant = dyn_cast<llvm::ConstantInt>(Result)) {
+    // What follows a pattern that never matches is not reachable.
+    if (!Constant->isOne())
+      NoteMatchPatternTest();
     EmitBranch(Constant->isOne() ? Success : Failure);
     return;
   }
+  NoteMatchPatternTest();
   Builder.CreateCondBr(Result, Success, Failure);
 }
 
@@ -2726,12 +2818,9 @@ RValue CodeGenFunction::EmitMatchPattern(
     if (!Projection || Projection->getKind() != MatchProjection::CastProjection)
       return RValue::get(Builder.getTrue());
 
-    if (!LocalDeclMap.count(Projection->getHoldingVar()))
-      EmitVarDecl(*Projection->getHoldingVar());
-    if (!LocalDeclMap.count(Projection->getIntermediateVar()))
-      EmitVarDecl(*Projection->getIntermediateVar());
-    if (!LocalDeclMap.count(Projection->getConditionVar()))
-      EmitVarDecl(*Projection->getConditionVar());
+    EmitMatchVariable(Projection->getHoldingVar());
+    EmitMatchVariable(Projection->getIntermediateVar());
+    EmitMatchVariable(Projection->getConditionVar());
     return RValue::get(EmitScalarExpr(Projection->getConditionExpr()));
   }
   case MatchPattern::MatchPatternClass::TypePatternClass: {
@@ -2741,12 +2830,9 @@ RValue CodeGenFunction::EmitMatchPattern(
     const MatchProjection *Projection = Info->Projection;
     if (Projection &&
         Projection->getKind() == MatchProjection::CastProjection) {
-      if (!LocalDeclMap.count(Projection->getHoldingVar()))
-        EmitVarDecl(*Projection->getHoldingVar());
-      if (!LocalDeclMap.count(Projection->getIntermediateVar()))
-        EmitVarDecl(*Projection->getIntermediateVar());
-      if (!LocalDeclMap.count(Projection->getConditionVar()))
-        EmitVarDecl(*Projection->getConditionVar());
+      EmitMatchVariable(Projection->getHoldingVar());
+      EmitMatchVariable(Projection->getIntermediateVar());
+      EmitMatchVariable(Projection->getConditionVar());
       return RValue::get(EmitScalarExpr(Projection->getConditionExpr()));
     }
     return RValue::get(Builder.getInt1(Info->TypePatternMatches));
@@ -2758,14 +2844,16 @@ RValue CodeGenFunction::EmitMatchPattern(
     if (const MatchProjection *Projection = Info->Projection) {
       assert(Projection->getKind() == MatchProjection::AlternativeProjection &&
              "unexpected expression-pattern projection");
-      if (!LocalDeclMap.count(Projection->getHoldingVar()))
-        EmitVarDecl(*Projection->getHoldingVar());
-      if (!LocalDeclMap.count(Projection->getIntermediateVar()))
-        EmitVarDecl(*Projection->getIntermediateVar());
-      if (!LocalDeclMap.count(Projection->getConditionVar()))
-        EmitVarDecl(*Projection->getConditionVar());
+      EmitMatchVariable(Projection->getHoldingVar());
+      EmitMatchVariable(Projection->getIntermediateVar());
+      EmitMatchVariable(Projection->getConditionVar());
     }
-    return RValue::get(EmitScalarExpr(Info->Condition));
+    // The value of the alternative and the operand can be temporaries, which
+    // live as long as the variables of the projections.
+    llvm::Value *Result = nullptr;
+    EmitConditionalMatchObjects(
+        [&] { Result = EmitScalarExpr(Info->Condition); });
+    return RValue::get(Result);
   }
   case MatchPattern::MatchPatternClass::WildcardPatternClass: {
     // Regardless of what's in Subject, this always yields a boolean true.
@@ -2822,13 +2910,13 @@ void CodeGenFunction::EmitSharedDeclarationProjections(
       if (Projection->getKind() == MatchProjection::DecompositionProjection) {
         const DecompositionDecl *D = Projection->getDecomposedDecl();
         assert(D && "expected declaration decomposition projection");
-        if (!LocalDeclMap.count(D))
-          EmitDecl(*D, /*EvaluateConditionDecl=*/true);
+        EmitMatchVariable(D);
       } else {
         assert(Projection->getKind() == MatchProjection::CastProjection &&
                "unexpected declaration projection");
-        if (!LocalDeclMap.count(Projection->getProjectedVar()))
-          EmitVarDecl(*Projection->getProjectedVar());
+        EmitMatchDiscriminator(*Projection);
+        EmitMatchVariable(Projection->getConditionVar());
+        EmitMatchVariable(Projection->getProjectedVar());
       }
     }
     return;
@@ -3030,7 +3118,8 @@ RValue CodeGenFunction::EmitMatchGuard(const MatchGuard &MG,
   Builder.CreateCondBr(PatBoolRes, GuardCheckBB, GuardFailBB);
 
   EmitBlock(GuardCheckBB);
-  EmitMatchGuardBranch(MG, GuardPassBB, GuardFailBB);
+  EmitConditionalMatchObjects(
+      [&] { EmitMatchGuardBranch(MG, GuardPassBB, GuardFailBB); });
 
   EmitBlock(GuardFailBB);
   llvm::BasicBlock *GuardFailEndBB = Builder.GetInsertBlock();
@@ -3110,11 +3199,21 @@ void CodeGenFunction::EmitMatchCandidate(
   EmitSharedDeclarationProjections(Pattern, Instantiation);
   if (!IsTestExpression)
     OrdinaryCaseScope.emplace(*this);
-  EmitMatchPatternDeclarations(Pattern, Instantiation);
+  // The variables of a test that is an expression live to the end of the
+  // full-expression.
+  auto EmitCaseObjects = [&](llvm::function_ref<void()> Emit) {
+    if (IsTestExpression)
+      EmitConditionalMatchObjects(Emit);
+    else
+      Emit();
+  };
+  EmitCaseObjects([&] { EmitMatchPatternDeclarations(Pattern, Instantiation); });
 
   if (Guard.hasGuard())
-    EmitMatchGuardBranch(Guard, ExecuteActionBB, GuardFailedBB,
-                         GuardLikelihood);
+    EmitCaseObjects([&] {
+      EmitMatchGuardBranch(Guard, ExecuteActionBB, GuardFailedBB,
+                           GuardLikelihood);
+    });
   else
     Builder.CreateCondBr(Builder.getTrue(), ExecuteActionBB, GuardFailedBB);
 
@@ -3157,6 +3256,14 @@ void CodeGenFunction::EmitMatchTestDispatch(
     EmitMatchTestSubject(S);
   }
 
+  EnsureInsertPoint();
+  MatchTestsRAII Tests(*this);
+  // The objects of a test expression live to the end of the full-expression,
+  // also those of a pattern that is not tried because another one matched: what
+  // tells whether they exist is initialized in front of the first pattern.
+  ConditionalEvaluation Conditional(*this);
+  if (!IsCondition)
+    Conditional.begin(*this);
   MatchTestInstantiation DirectInstantiation = S.getDirectInstantiation();
   ArrayRef<MatchTestInstantiation> Instantiations = S.getInstantiations();
   if (Instantiations.empty())
@@ -3177,11 +3284,19 @@ void CodeGenFunction::EmitMatchTestDispatch(
                              Instantiation.PatternInstantiation, S.getSubject(),
                              Success, Failure);
     };
-    EmitMatchCandidate(
-        Instantiation.Pattern, Instantiation.PatternInstantiation,
-        Instantiation.Guard, NextPatternBB, NoMatchBB, CaseSucceededBB,
-        EmitPattern, [&] { EmitSuccess(Instantiation); }, Stmt::LH_None,
-        IsCondition ? MatchCandidateKind::Condition : MatchCandidateKind::Test);
+    std::optional<DeclMapTy> Common;
+    {
+      llvm::SaveAndRestore SavedLocals(LocalsBeforeMatchTest, &Common);
+      EmitMatchCandidate(Instantiation.Pattern,
+                         Instantiation.PatternInstantiation,
+                         Instantiation.Guard, NextPatternBB, NoMatchBB,
+                         CaseSucceededBB, EmitPattern,
+                         [&] { EmitSuccess(Instantiation); }, Stmt::LH_None,
+                         IsCondition ? MatchCandidateKind::Condition
+                                     : MatchCandidateKind::Test);
+    }
+    if (Common && NextPatternBB != NoMatchBB)
+      LocalDeclMap = std::move(*Common);
 
     EmitBlock(CaseSucceededBB);
     if (IsCondition)
@@ -3198,6 +3313,8 @@ void CodeGenFunction::EmitMatchTestDispatch(
     else
       EmitBranch(FailureDest.getBlock());
   }
+  if (!IsCondition)
+    Conditional.end(*this);
   if (Subjects)
     Subjects->Live.resize(NumLiveSubjects);
 }
@@ -3226,6 +3343,7 @@ RValue CodeGenFunction::EmitMatchTestExpr(const MatchTestExpr &S) {
       MatchScope.emplace(*this);
     EmitMatchTestSubject(S);
 
+    MatchTestsRAII Tests(*this);
     ConditionalEvaluation Conditional(*this);
     if (IsTestExpression)
       Conditional.begin(*this);
@@ -3253,7 +3371,9 @@ RValue CodeGenFunction::EmitMatchTestExpr(const MatchTestExpr &S) {
     EmitBlock(InitBB);
     EmitSharedDeclarationProjections(S.getPattern(),
                                      S.getPatternInstantiation());
-    EmitMatchPatternDeclarations(S.getPattern(), S.getPatternInstantiation());
+    EmitConditionalMatchObjects([&] {
+      EmitMatchPatternDeclarations(S.getPattern(), S.getPatternInstantiation());
+    });
     RValue MatchResult = RValue::get(Builder.getTrue());
     if (S.getGuard().hasGuard())
       MatchResult = EmitMatchGuard(S.getGuard(), MatchResult.getScalarVal());
@@ -3373,6 +3493,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
   SubjectScope.reset();
   if (!MatchScope)
     MatchScope.emplace(*this);
+  MatchTestsRAII Tests(*this);
 
   bool IgnoreResult = S.getType()->isVoidType();
   bool IsReference = S.isGLValue();
@@ -3543,6 +3664,9 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
                                S.getSubject());
           llvm::Value *Condition =
               ApplyCaseLikelihood(MatchResult.getScalarVal(), Case);
+          if (const auto *Constant = dyn_cast<llvm::ConstantInt>(Condition);
+              !Constant || !Constant->isOne())
+            NoteMatchPatternTest();
           Builder.CreateCondBr(Condition, Success, Failure);
         };
 
@@ -3625,8 +3749,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
       case MatchProjection::DecompositionProjection: {
         const DecompositionDecl *D = Projection->getDecomposedDecl();
         assert(D && "expected decomposition projection");
-        if (!LocalDeclMap.count(D))
-          EmitDecl(*D, /*EvaluateConditionDecl=*/true);
+        EmitMatchVariable(D);
         break;
       }
       case MatchProjection::CastProjection:
@@ -3734,13 +3857,22 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
       llvm::BasicBlock *GuardFailure =
           Node.GuardFailure ? createBasicBlock("match.decision.next_case")
                             : PatternFailure;
-      EmitCandidate(
-          *Node.MatchCandidate.Case, Node.MatchCandidate.KnownTestPatterns,
-          Node.MatchCandidate.CompletedPatterns,
-          Node.MatchCandidate.ShareAction, PatternFailure, GuardFailure);
+      std::optional<DeclMapTy> Common;
+      {
+        llvm::SaveAndRestore SavedLocals(LocalsBeforeMatchTest, &Common);
+        EmitCandidate(
+            *Node.MatchCandidate.Case, Node.MatchCandidate.KnownTestPatterns,
+            Node.MatchCandidate.CompletedPatterns,
+            Node.MatchCandidate.ShareAction, PatternFailure, GuardFailure);
+      }
       SmallVector<PendingDecision, 2> Subtrees;
       Subtrees.push_back(MakeSubtree(Node.Failure.get(), PatternFailure,
                                      /*IsOptional=*/true));
+      // The whole pattern dominates the block where the guard fails, but only
+      // what comes before the first test the one where the pattern fails.
+      if (Common)
+        Subtrees.back().Locals =
+            std::make_shared<DeclMapTy>(std::move(*Common));
       if (Node.GuardFailure)
         Subtrees.push_back(MakeSubtree(Node.GuardFailure.get(), GuardFailure,
                                        /*IsOptional=*/true));
@@ -3778,8 +3910,11 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
 
         if (Tests.size() > 1) {
           EmitProjectionPath(Node.PatternMatch.ProjectionPath);
-          llvm::Value *Discriminator =
-              EmitScalarExpr(First->IntegralComparison->getLHS());
+          llvm::Value *Discriminator = nullptr;
+          EmitConditionalMatchObjects([&] {
+            Discriminator =
+                EmitScalarExpr(First->IntegralComparison->getLHS());
+          });
           Discriminator->setName("match.value");
           EmitSwitchDecision(Discriminator, Tests, Values, Default);
           return;

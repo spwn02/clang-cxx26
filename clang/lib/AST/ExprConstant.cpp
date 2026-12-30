@@ -23284,8 +23284,11 @@ EvaluateMatchPattern(const MatchPattern *Pattern,
            EvaluateAsBooleanCondition(
                PatternInfo->Projection->getConditionExpr(), Result, Info) &&
            (!Result ||
-            (EvaluateProjectionValue(PatternInfo->Projection, Info,
-                                     ProjectionCache) &&
+            // Another case can use the value of the state that this one only
+            // tests.
+            ((!P->getSubPattern() ||
+              EvaluateProjectionValue(PatternInfo->Projection, Info,
+                                      ProjectionCache)) &&
              ([&] {
                if (const TypePattern *Selector = P->getTypeSelector()) {
                  const MatchPatternInfo *SelectorInfo =

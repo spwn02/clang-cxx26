@@ -20811,6 +20811,10 @@ auto TreeTransform<Derived>::TransformCaseConditionChain(
   // chain to the right (see TransformMatchTestExpr), so split both operands.
   auto Collect = [&](Expr *Current, SourceLocation AndLoc,
                      auto &Collect) -> void {
+    // An operand can have cleanups of its own.
+    if (Expr *Inner = MatchTestExpr::getConditionSubExpr(Current);
+        MatchTestExpr::containsCaseCondition(Inner))
+      Current = Inner;
     if (auto *And = dyn_cast<BinaryOperator>(Current);
         And && And->getOpcode() == BO_LAnd) {
       Collect(And->getLHS(), AndLoc, Collect);

@@ -148,3 +148,7 @@ int local() {
   return match (e) { case Scoped::x => 1; } // expected-error {{missing case: Scoped::y}}
          + match (Class::Member::x) { case Class::Member::x => 1; }; // expected-error {{missing case: Class::Member::y}}
 }
+
+// A pattern that selects several alternatives is redundant only if each of them is covered.
+int either(const R &r) { return match (r) { case ({ .value: int v } or { int v }) => v; }; }
+int covered(const R &r) { return match (r) { case ({ int: _ } or { .value: _ }) => 1; }; } // expected-error {{or-pattern alternative is redundant}}
