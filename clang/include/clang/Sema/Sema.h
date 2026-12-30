@@ -8904,6 +8904,14 @@ public:
   };
   static ConditionResult ConditionError() { return ConditionResult(true); }
 
+  /// The value of \p Condition, the guard of an arm of a constexpr match, if it
+  /// is a constant expression without the test of the arm.
+  std::optional<bool> evaluateConstantMatchGuard(const Expr *Condition) const;
+
+  /// The guard \p Guard of the arm that a constexpr match selected, with a
+  /// condition that has the value true.
+  ConditionResult markMatchGuardSelected(const ConditionResult &Guard);
+
   /// CheckBooleanCondition - Diagnose problems involving the use of
   /// the given expression as a boolean condition (e.g. in an if
   /// statement).  Also performs the standard function and array

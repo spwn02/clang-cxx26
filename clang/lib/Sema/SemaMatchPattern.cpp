@@ -2024,6 +2024,34 @@ static void diagnoseArmsAfterIrrefutableArm(Sema &S, const Expr *Subject,
   }
 }
 
+std::optional<bool>
+Sema::evaluateConstantMatchGuard(const Expr *Condition) const {
+  if (!Condition || Condition->isInstantiationDependent() ||
+      Condition->containsErrors())
+    return std::nullopt;
+  SmallVector<PartialDiagnosticAt, 4> Notes;
+  Expr::EvalResult Result;
+  Result.Diag = &Notes;
+  // (A note without a failure tells what is not allowed in a constant
+  // expression.)
+  if (!Condition->EvaluateAsConstantExpr(Result, Context) || !Notes.empty() ||
+      Result.HasSideEffects || !Result.Val.isInt())
+    return std::nullopt;
+  return Result.Val.getInt().getBoolValue();
+}
+
+Sema::ConditionResult
+Sema::markMatchGuardSelected(const ConditionResult &Guard) {
+  auto [Variable, Condition] = Guard.get();
+  if (isa<ConstantExpr>(Condition))
+    return Guard;
+  return ConditionResult(*this, Variable,
+                         ConstantExpr::Create(Context, Condition,
+                                              APValue(Context.MakeIntValue(
+                                                  1, Condition->getType()))),
+                         /*IsConstexpr=*/true);
+}
+
 void Sema::noteSubjectCleanups(const MatchSelectExpr *E) {
   // As for a temporary object: a trivially destructible one has its storage
   // to end there.
