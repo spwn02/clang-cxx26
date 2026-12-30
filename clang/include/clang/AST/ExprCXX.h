@@ -5581,9 +5581,6 @@ class MatchTestExpr : public Expr {
   bool NeedsCaseInstantiation;
   bool HasSemanticInstantiations;
   bool HasSubjectProduct;
-  /// Whether this only tells if an arm of a constexpr match is selected. Such a
-  /// test is evaluated and not kept.
-  bool SelectsConstexprArm = false;
 
 protected:
   explicit MatchTestExpr(StmtClass SC, const ASTContext &Ctx,
@@ -5649,9 +5646,6 @@ public:
   void setRParenLoc(SourceLocation Loc) { RParenLoc = Loc; }
 
   bool hasSubjectProduct() const { return HasSubjectProduct; }
-
-  bool selectsConstexprArm() const { return SelectsConstexprArm; }
-  void setSelectsConstexprArm() { SelectsConstexprArm = true; }
 
   ArrayRef<Expr *> getSubjectProductElements() const;
 

@@ -1141,12 +1141,6 @@ namespace {
     /// starts without a function call frame.
     llvm::SmallPtrSet<const VarDecl *, 16> MatchExprLocalVarDecls;
 
-    /// The objects that exist when the condition of a guard that selects an arm
-    /// of a constexpr match is evaluated. The condition can read them, and
-    /// cannot modify them: it is a constant when the match is executed, and
-    /// the handler would not see the change.
-    llvm::SmallPtrSet<const APValue *, 8> ObjectsBeforeGuard;
-
     struct EvaluatingConstructorRAII {
       EvalInfo &EI;
       ObjectUnderConstruction Object;
@@ -5804,11 +5798,6 @@ static CompleteObject findCompleteObject(EvalInfo &Info, const Expr *E,
       Info.FFDiag(E, diag::note_constexpr_access_deleted_object) << AK;
       return CompleteObject();
     }
-    if (isModification(AK) &&
-        Info.ObjectsBeforeGuard.contains(&(*Alloc)->Value)) {
-      Info.FFDiag(E, diag::note_constexpr_modify_global);
-      return CompleteObject();
-    }
     return CompleteObject(LVal.Base, &(*Alloc)->Value,
                           LVal.Base.getDynamicAllocType());
   }
@@ -5918,12 +5907,6 @@ static CompleteObject findCompleteObject(EvalInfo &Info, const Expr *E,
        Info.EvalStatus.HasSideEffects) ||
       (isModification(AK) && VisibleDepth < Info.SpeculativeEvaluationDepth))
     return CompleteObject();
-
-  if (isModification(AK) && BaseVal &&
-      Info.ObjectsBeforeGuard.contains(BaseVal)) {
-    Info.FFDiag(E, diag::note_constexpr_modify_global);
-    return CompleteObject();
-  }
 
   return CompleteObject(LVal.getLValueBase(), BaseVal, BaseType);
 }
@@ -23468,73 +23451,6 @@ static bool EvaluateSharedDeclarationProjections(
 }
 
 bool IntExprEvaluator::VisitMatchTestExpr(const MatchTestExpr *E) {
-  // The variables of a guard are created by this evaluation, as those of the
-  // pattern are.
-  auto RegisterGuardLocals = [&](const MatchGuard &Guard) {
-    if (Guard.Init)
-      registerMatchLocals(Guard.Init);
-    if (Guard.ConditionVariable)
-      registerMatchLocal(Guard.ConditionVariable);
-  };
-  // The variables that the guard of an arm of a constexpr match declares are
-  // initialized when the match is executed, where `if consteval` is false
-  // unless the variable is a constant.
-  auto InitializedAtRunTime = [&](const Decl *D) {
-    if (!E->selectsConstexprArm())
-      return false;
-    const auto *VD = dyn_cast<VarDecl>(D);
-    return !VD || !VD->mightBeUsableInConstantExpressions(Info.Ctx);
-  };
-  auto EvaluateGuard = [&](const MatchGuard &Guard, bool &Result) {
-    if (Guard.Init) {
-      const auto *DS = dyn_cast<DeclStmt>(Guard.Init);
-      llvm::SaveAndRestore<bool> Context(
-          Info.InConstantContext,
-          Info.InConstantContext &&
-              !(DS ? llvm::all_of(DS->decls(), InitializedAtRunTime)
-                   : E->selectsConstexprArm()));
-      APValue InitValue;
-      StmtResult InitResult = {InitValue, nullptr};
-      if (EvaluateStmt(InitResult, Info, Guard.Init) != ESR_Succeeded)
-        return false;
-    }
-    if (!Guard.Condition)
-      return true;
-    if (!E->selectsConstexprArm())
-      return EvaluateCond(Info, Guard.ConditionVariable, Guard.Condition,
-                          Result);
-    if (Guard.Condition->isValueDependent())
-      return false;
-    FullExpressionRAII GuardScope(Info);
-    if (const VarDecl *VD = Guard.ConditionVariable) {
-      llvm::SaveAndRestore<bool> Context(Info.InConstantContext,
-                                         Info.InConstantContext &&
-                                             !InitializedAtRunTime(VD));
-      if (!EvaluateDecl(Info, VD))
-        return false;
-    }
-    auto Outer = Info.ObjectsBeforeGuard;
-    llvm::scope_exit Restore([&] { Info.ObjectsBeforeGuard = Outer; });
-    for (const auto &Object : Info.CurrentCall->Temporaries)
-      Info.ObjectsBeforeGuard.insert(&Object.second);
-    SmallVector<DynamicAllocLValue, 4> Allocations;
-    for (const auto &Allocation : Info.HeapAllocs) {
-      Info.ObjectsBeforeGuard.insert(&Allocation.second.Value);
-      Allocations.push_back(Allocation.first);
-    }
-    if (!EvaluateAsBooleanCondition(Guard.Condition, Result, Info))
-      return false;
-    if (llvm::any_of(Allocations, [&](DynamicAllocLValue Allocation) {
-          return !Info.HeapAllocs.count(Allocation);
-        })) {
-      Info.FFDiag(Guard.Condition, diag::note_constexpr_modify_global);
-      return false;
-    }
-    if (!GuardScope.destroy())
-      return false;
-    Info.ObjectsBeforeGuard = Outer;
-    return MaybeEvaluateDeferredVarDeclInit(Info, Guard.ConditionVariable);
-  };
   // A test whose pattern still has to be specialized per candidate (an
   // or-pattern that declares variables, a braced alternative, a pack of
   // inferred arity) has no semantic state yet: the projections the evaluation
@@ -23591,9 +23507,16 @@ bool IntExprEvaluator::VisitMatchTestExpr(const MatchTestExpr *E) {
                       Instantiation.Pattern, Instantiation.PatternInstantiation,
                       Info, ProjectionCache))
       return false;
-    if (Result)
-      RegisterGuardLocals(Instantiation.Guard);
-    if (Result && !EvaluateGuard(Instantiation.Guard, Result))
+    if (Result && Instantiation.Guard.Init) {
+      APValue InitValue;
+      StmtResult InitResult = {InitValue, nullptr};
+      if (EvaluateStmt(InitResult, Info, Instantiation.Guard.Init) !=
+          ESR_Succeeded)
+        return false;
+    }
+    if (Result && Instantiation.Guard.Condition &&
+        !EvaluateCond(Info, Instantiation.Guard.ConditionVariable,
+                      Instantiation.Guard.Condition, Result))
       return false;
     if (Result && Instantiation.Condition) {
       bool ContinuationMatched;

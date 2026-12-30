@@ -21632,12 +21632,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     }
     if (Case.Guard.hasGuard())
       getSema().CheckGuardedMatchPattern(TransformedPattern);
-    // (The guard of a constexpr match can read the variables of its pattern,
-    // which only have a value in the test of the arm: it is evaluated there,
-    // below, and not alone.)
     Sema::ConditionResult Guard = getDerived().TransformCondition(
         Case.IfLoc, Case.Guard.ConditionVariable, Case.Guard.Condition,
-        Sema::ConditionKind::Boolean);
+        SelectsConstexprArm ? Sema::ConditionKind::ConstexprIf
+                            : Sema::ConditionKind::Boolean);
     CopyOfGuard.reset();
     if (Guard.isInvalid())
       return TransformCaseResult::Error;
@@ -21648,14 +21646,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       } else if (Semantic.Domain.empty() &&
                  Semantic.Refutability ==
                      Sema::MatchPatternRefutability::Irrefutable) {
-        // Nothing is tested but the guard. One that is constant without the
-        // variables of the pattern does not need a constant subject.
         ConstexprConditionValue =
-            Case.Guard.hasGuard()
-                ? getSema().evaluateConstantMatchGuard(Guard.get().second)
-                : true;
-      }
-      if (!ProbedSelection && !ConstexprConditionValue) {
+            Case.Guard.hasGuard() ? Guard.getKnownValue() : true;
+      } else {
         // The test of the arm is built for each candidate of the arm (each
         // alternative of an or-pattern) from the same code, and a candidate
         // that is invalid does not stop the others from telling what they get
@@ -21663,29 +21656,15 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         // expression) is the same for all of them, and is told once.
         Sema::CaseCodeDiagnosticsScope CopyOfTest(
             getSema(), Sema::CaseCodeDiagnosticsScope::Copy);
-        // An error about a test that is not constant is told at the guard if
-        // the pattern has nothing to test, or tests a constant.
-        SourceLocation TestLoc = E->getMatchLoc();
-        if (Expr *Condition = Guard.get().second) {
-          const Expr *Tested = HoldingVar ? HoldingVar->getInit() : LHS.get();
-          if (Semantic.Refutability ==
-                  Sema::MatchPatternRefutability::Irrefutable ||
-              (Tested && !Tested->isInstantiationDependent() &&
-               !Tested->getType()->isVoidType() &&
-               Tested->isCXX11ConstantExpr(getSema().Context)))
-            TestLoc = Condition->getBeginLoc();
-        }
         ExprResult Test = getSema().ActOnMatchTestExpr(
-            HoldingVar, LHS.get(), TestLoc, TransformedPattern,
+            HoldingVar, LHS.get(), E->getMatchLoc(), TransformedPattern,
             PatternInstantiation, Case.IfLoc,
             {GuardInit.get(), Guard.get().first, Guard.get().second},
             /*PatternIsIrrefutable=*/false,
             /*NeedsCaseInstantiation=*/false);
         if (Test.isInvalid())
           return TransformCaseResult::Error;
-        cast<MatchTestExpr>(Test.get()->IgnoreImplicit())
-            ->setSelectsConstexprArm();
-        Test = getSema().CheckBooleanCondition(TestLoc, Test.get(),
+        Test = getSema().CheckBooleanCondition(E->getMatchLoc(), Test.get(),
                                                /*IsConstexpr=*/true);
         if (Test.isInvalid())
           return TransformCaseResult::Error;
@@ -21693,13 +21672,6 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                 Test.get()->getIntegerConstantExpr(getSema().Context))
           ConstexprConditionValue = !!*Value;
       }
-      // The guard that selected the arm is a constant from here on, as the
-      // condition of a constexpr if is: it is not evaluated again when the
-      // match is executed. (What a probe told is the value for all candidates
-      // of the arm together, and not for this one.)
-      if (!ProbedSelection && Guard.get().second && ConstexprConditionValue &&
-          *ConstexprConditionValue)
-        Guard = getSema().markMatchGuardSelected(Guard);
 
       if (ConstexprConditionValue && !*ConstexprConditionValue) {
         MatchGuard SubstitutedGuard{GuardInit.get(), Guard.get().first,

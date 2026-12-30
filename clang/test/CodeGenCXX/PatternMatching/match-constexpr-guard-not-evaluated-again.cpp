@@ -19,7 +19,7 @@ int a() { return match constexpr (3) -> int { case 3 if (ce()) => 3; case _ => 0
 // CHECK: br i1 true, label %match.select.action
 // CHECK-NOT: {{call.*(_Z2cev|_Z4eveni)}}
 // CHECK: ret i32
-int b() { return match constexpr (4) -> int { case int m if (ce() && even(m)) => m; case _ => 0; }; }
+int b() { return match constexpr (4) -> int { case constexpr int m if (ce() && even(m)) => m; case _ => 0; }; }
 
 // CHECK-LABEL: define {{.*}}i32 @_Z1cv(
 // CHECK-NOT: {{call.*(_Z2cev|_Z4eveni)}}
@@ -37,10 +37,3 @@ template <class T> int g(T v) {
   return match constexpr (v) -> int { case auto m if (sizeof(m) == 4) => m; case auto m => m + 1; };
 }
 template int g(int);
-
-// The variable of a guard has its value of the execution in the test, too.
-// CHECK-LABEL: define {{.*}}i32 @_Z1dv(
-// CHECK-NOT: store i32 1,
-// CHECK: store i32 8,
-// CHECK: ret i32
-int d() { return match constexpr (3) -> int { case int m if (int q = ce() ? 7 : 8; q == 7) => 1; case _ if (int q = ce() ? 7 : 8; q == 8) => 8; case _ => 2; }; }
