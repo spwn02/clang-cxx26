@@ -3538,6 +3538,10 @@ DEF_TRAVERSE_STMT(MatchSelectExpr, {
                                           S->getHoldingVar()->getInit()
                                       ? S->getHoldingVar()->getInit()
                                       : S->getSubject());
+  // (The type is `auto` without a location if none is written.)
+  if (TypeLoc ResultType = S->getOrigResultType();
+      !ResultType.isNull() && ResultType.getBeginLoc().isValid())
+    TRY_TO(TraverseTypeLoc(ResultType));
   for (Stmt *Statement : S->getPreamble())
     TRY_TO_TRAVERSE_OR_ENQUEUE_STMT(Statement);
   for (const MatchCase &Case : S->getCases()) {

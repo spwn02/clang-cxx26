@@ -4715,6 +4715,9 @@ ExprResult Parser::BuildCaseForRangeCondition(const ForRangeInfo &FRI) {
       Semantic.isUnconditionallyMatched(), NeedsCaseInstantiation);
 }
 
+static bool FinishMatchStatement(Sema::MatchArmPackScope &Scope,
+                                 Stmt *Statement);
+
 ExprResult Parser::ParseMatchSelection(bool IsStatement,
                                        bool MissingSubjectParens) {
   SourceLocation MatchLoc = ConsumeToken();
@@ -4772,6 +4775,10 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
     MaybeParseCXX11Attributes(Attrs);
     bool InvalidSubjects = false;
     if (HasInitStatement) {
+      // The init-statement of a match expression is part of the full-expression
+      // that holds the match, as the guard of an arm is.
+      std::optional<Sema::MatchArmPackScope> InitScope;
+      InitScope.emplace(Actions, /*Active=*/!IsStatement);
       ConditionOrInitStatement ClauseKind =
           isCXXConditionDeclarationOrInitStatement(
               /*InitStmt=*/true, /*CanBeForRangeDecl=*/false);
@@ -4805,6 +4812,13 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
       } else {
         InvalidSubjects = true;
       }
+      if (InitStmt.isUsable() &&
+          FinishMatchStatement(*InitScope, InitStmt.get())) {
+        // The error is told: go to the parenthesis that ends the subjects.
+        InvalidSubjects = true;
+        SkipUntil(tok::r_paren, StopAtSemi | StopBeforeMatch);
+      }
+      InitScope.reset();
 
       if (!InvalidSubjects)
         InvalidSubjects =
@@ -4876,7 +4890,7 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   VarDecl *HoldingVar = nullptr;
   Subject = Actions.ActOnMatchSubjects(Subjects, MatchLoc, HoldingVar);
   if (Subject.isInvalid()) {
-    if (Subjects.size() != 1 && Tok.is(tok::l_brace)) {
+    if (Tok.is(tok::l_brace)) {
       BalancedDelimiterTracker Body(*this, tok::l_brace);
       Body.consumeOpen();
       Body.skipToEnd();
@@ -5217,6 +5231,14 @@ static Sema::ConditionResult FinishMatchGuard(Sema::MatchArmPackScope &ArmScope,
   return Guard;
 }
 
+/// End \p Scope, which \p Statement (the init-statement, or a declaration in
+/// front of the cases) was parsed in. Returns true if a pack was diagnosed.
+static bool FinishMatchStatement(Sema::MatchArmPackScope &Scope,
+                                 Stmt *Statement) {
+  return Scope.finish(
+      computeDependence(MatchGuard{Statement, nullptr, nullptr}));
+}
+
 /// End \p ArmScope, which \p Pattern was parsed in: the type of a variable
 /// that it declares can name a pack that is expanded outside of the match.
 static ActionResult<MatchPattern *>
@@ -5410,7 +5432,11 @@ bool Parser::ParseMatchBody(Expr *Subject, TypeLoc OrigResultType,
            GetLookAheadToken(2).is(tok::equal);
   };
   while (StartsPreambleDeclaration()) {
+    Sema::MatchArmPackScope DeclarationScope(Actions, /*Active=*/!IsStatement);
     StmtResult Declaration = ParseStatement();
+    if (Declaration.isUsable() &&
+        FinishMatchStatement(DeclarationScope, Declaration.get()))
+      InvalidBody = true;
     if (Declaration.isInvalid()) {
       InvalidBody = true;
       SkipUntil(tok::r_brace, StopAtSemi | StopBeforeMatch);

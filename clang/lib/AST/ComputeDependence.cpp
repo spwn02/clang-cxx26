@@ -1405,6 +1405,9 @@ ExprDependence clang::computeDependence(MatchTestExpr *E) {
 ExprDependence clang::computeDependence(MatchSelectExpr *E) {
   ExprDependence D =
       toExprDependenceForImpliedType(E->getType()->getDependence());
+  // The result type is written here, with the packs that it names.
+  if (E->getOrigResultType().getType()->containsUnexpandedParameterPack())
+    D |= ExprDependence::UnexpandedPack;
   if (const Stmt *Init = E->getInitStmt())
     D |= turnTypeToValueDependence(getMatchStmtDependence(Init));
   D |= turnTypeToValueDependence(E->getSubject()->getDependence());

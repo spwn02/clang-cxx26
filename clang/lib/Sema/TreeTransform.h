@@ -21282,7 +21282,12 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   // not decided yet (`k + match (w) {...}` names a constant `k`, which is read
   // and not odr-used, in a lambda without a capture).
   EnterMatchEvaluationContext MatchEvaluation(getSema());
-  StmtResult Init = getDerived().TransformStmt(E->getInitStmt());
+  // (A pack that the init-statement names is expanded by what holds the match,
+  // as one that an arm names.)
+  StmtResult Init = [&] {
+    Sema::MatchArmPackScope PacksOfInit(getSema(), !E->isStatement());
+    return getDerived().TransformStmt(E->getInitStmt());
+  }();
   if (Init.isInvalid())
     return ExprError();
 
@@ -21331,6 +21336,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
   SmallVector<Stmt *, 8> Preamble;
   Preamble.reserve(E->getPreamble().size());
   for (Stmt *Statement : E->getPreamble()) {
+    Sema::MatchArmPackScope PacksOfDeclaration(getSema(), !E->isStatement());
     StmtResult Transformed = getDerived().TransformStmt(Statement);
     if (Transformed.isInvalid())
       return ExprError();

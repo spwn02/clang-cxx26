@@ -411,6 +411,7 @@ class CollectUnexpandedParameterPacksVisitor
       TraverseStmt(HoldingVar && HoldingVar->getInit()
                        ? const_cast<Expr *>(HoldingVar->getInit())
                        : E->getSubject());
+      TraverseTypeLoc(E->getOrigResultType());
       for (Stmt *Statement : E->getPreamble())
         TraverseStmt(Statement);
       for (const MatchCaseInstantiation &Case : E->getCaseInstantiations()) {
