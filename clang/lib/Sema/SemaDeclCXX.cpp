@@ -10530,6 +10530,21 @@ bool SpecialMemberDeletionInfo::shouldDeleteForField(FieldDecl *FD) {
           AllVariantFieldsAreConst = false;
 
         CXXRecordDecl *UnionFieldRecord = UnionFieldType->getAsCXXRecordDecl();
+        // C++11 [class.copy]p23:
+        // -- a non-static data member of const non-class type (or array thereof)
+        // The members of an anonymous union are assigned to by the operator of
+        // the enclosing class, which cannot use that of the union either.
+        if (IsAssignment && !UnionFieldRecord &&
+            (UnionFieldType.isConstQualified() ||
+             UnionFieldType->isReferenceType())) {
+          if (Diagnose)
+            S.Diag(UI->getLocation(), diag::note_deleted_assign_field)
+                << isMove() << MD->getParent() << UI << UI->getType()
+                << (UnionFieldType->isReferenceType() ? /*Reference*/ 0
+                                                      : /*Const*/ 1);
+          return true;
+        }
+
         if (UnionFieldRecord &&
             shouldDeleteForClassSubobject(UnionFieldRecord, UI,
                                           UnionFieldType.getCVRQualifiers()))
