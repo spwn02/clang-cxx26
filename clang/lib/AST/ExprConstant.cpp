@@ -4150,6 +4150,12 @@ static bool HandleLValueMember(EvalInfo &Info, const Expr *E, LValue &LVal,
                                const ASTRecordLayout *RL = nullptr) {
   if (!RL) {
     if (FD->getParent()->isInvalidDecl()) return false;
+    // The class has no layout while it is being defined: a lambda in the
+    // declaration of a friend can name a member of a parameter.
+    if (!FD->getParent()->isCompleteDefinition()) {
+      Info.FFDiag(E);
+      return false;
+    }
     RL = &Info.Ctx.getASTRecordLayout(FD->getParent());
   }
 
