@@ -41,7 +41,7 @@ int instantiate_dependent_maybe_useful_alternative() {
 }
 
 int missing_partial_ordering(std::partial_ordering value) {
-  return match (value) { // expected-error {{match expression is not exhaustive}}
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: std::partial_ordering::unordered}}
     case std::partial_ordering::less => -1;
     case std::partial_ordering::equivalent => 0;
     case std::partial_ordering::greater => 1;

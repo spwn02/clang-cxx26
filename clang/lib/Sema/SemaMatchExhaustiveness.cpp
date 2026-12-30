@@ -1170,9 +1170,67 @@ std::string printTypePattern(ASTContext &Context, QualType Type) {
   return Type.getAsString(Context.getPrintingPolicy());
 }
 
+/// The public constant of a class such as std::strong_ordering that has the
+/// value \p Value, or null.
+const VarDecl *findConstantOfClass(ASTContext &Context, QualType Type,
+                                   const APValue &Value) {
+  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition() || !Value.hasValue())
+    return nullptr;
+  llvm::FoldingSetNodeID ID;
+  Value.Profile(ID);
+  for (const Decl *D : Record->getDefinition()->decls()) {
+    const auto *Var = dyn_cast<VarDecl>(D);
+    if (!Var || !Var->isStaticDataMember() || Var->getAccess() != AS_public ||
+        !Context.hasSameUnqualifiedType(Var->getType(), Type))
+      continue;
+    const VarDecl *Definition = nullptr;
+    if (!Var->getAnyInitializer(Definition) || !Definition->isConstexpr() ||
+        Definition->getInit()->isValueDependent())
+      continue;
+    const APValue *Constant = Definition->evaluateValue();
+    if (!Constant)
+      continue;
+    llvm::FoldingSetNodeID ConstantID;
+    Constant->Profile(ConstantID);
+    if (ID == ConstantID)
+      return Var;
+  }
+  return nullptr;
+}
+
 std::string printExpressionPattern(ASTContext &Context, const Expr *E) {
   std::string Result;
   llvm::raw_string_ostream OS(Result);
+  // The value of an alternative is what the traits reflect: a constant, or a
+  // value that no expression in the program stands for.
+  PrintingPolicy Policy = Context.getPrintingPolicy();
+  Policy.SuppressUnwrittenScope = true;
+  const ValueDecl *Named = nullptr;
+  if (const auto *Reference = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()))
+    Named = Reference->getDecl();
+  if (const auto *Constant = dyn_cast<ConstantExpr>(E);
+      Constant && isa<OpaqueValueExpr>(Constant->getSubExpr())) {
+    APValue Value = Constant->getAPValueResult();
+    if (Constant->isGLValue() && Value.isLValue() && Value.hasLValuePath() &&
+        Value.getLValuePath().empty())
+      Named = Value.getLValueBase().dyn_cast<const ValueDecl *>();
+    // A reflection of a value has an object of its own.
+    if (const auto *Object = dyn_cast_or_null<TemplateParamObjectDecl>(Named)) {
+      Value = Object->getValue();
+      Named = nullptr;
+    }
+    if (!Named)
+      Named = findConstantOfClass(Context, E->getType(), Value);
+    if (!Named) {
+      Value.printPretty(OS, Policy, E->getType(), &Context);
+      return Result;
+    }
+  }
+  if (Named) {
+    Named->printQualifiedName(OS, Policy);
+    return Result;
+  }
   E->printPretty(OS, nullptr, Context.getPrintingPolicy());
   return Result;
 }
