@@ -212,8 +212,12 @@ struct ExtractionZone {
   const FunctionDecl *EnclosingFunction = nullptr;
   // The half-open file range of the enclosing function.
   SourceRange EnclosingFuncRange;
-  // Set of statements that form the ExtractionZone.
+  // Set of statements that form the ExtractionZone. This includes statements
+  // that a macro invocation in the zone makes without any token of its
+  // arguments: they are not in the selection tree.
   llvm::DenseSet<const Stmt *> RootStmts;
+  // The last of them.
+  const Stmt *LastStmt = nullptr;
 
   SourceLocation getInsertionPoint() const {
     return EnclosingFuncRange.getBegin();
@@ -281,7 +285,7 @@ struct ExtractionZone {
 // This is a very naive check (does it end with a return stmt).
 // Doing some rudimentary control flow analysis would cover more cases.
 bool alwaysReturns(const ExtractionZone &EZ) {
-  const Stmt *Last = EZ.getLastRootStmt()->ASTNode.get<Stmt>();
+  const Stmt *Last = EZ.LastStmt;
   // Unwrap enclosing (unconditional) compound statement.
   while (const auto *CS = llvm::dyn_cast<CompoundStmt>(Last)) {
     if (CS->body_empty())
@@ -396,6 +400,22 @@ std::optional<ExtractionZone> findExtractionZone(const Node *CommonAnc,
 
   for (const Node *Child : ExtZone.Parent->Children)
     ExtZone.RootStmts.insert(Child->ASTNode.get<Stmt>());
+  ExtZone.LastStmt = ExtZone.getLastRootStmt()->ASTNode.get<Stmt>();
+  if (const auto *Body = ExtZone.Parent->ASTNode.get<CompoundStmt>()) {
+    llvm::SmallVector<const CXXMacroInvocationExpr *> Invocations;
+    for (const Node *Child : ExtZone.Parent->Children)
+      if (const auto *E = Child->ASTNode.get<CXXMacroInvocationExpr>())
+        Invocations.push_back(E);
+    if (!Invocations.empty())
+      for (const Stmt *S : Body->body()) {
+        if (S && llvm::any_of(Invocations, [&](const auto *E) {
+              return isMadeBy(S, E, SM);
+            }))
+          ExtZone.RootStmts.insert(S);
+        if (ExtZone.RootStmts.contains(S))
+          ExtZone.LastStmt = S;
+      }
+  }
 
   return ExtZone;
 }

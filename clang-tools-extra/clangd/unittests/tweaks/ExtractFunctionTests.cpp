@@ -648,6 +648,12 @@ using std::meta::token_sequence;
 __macro incr(token_sequence m) { return ^^{ \(m) += 1; }; }
 __macro var(token_sequence m, token_sequence e) { return ^^{ int \(m) = \(e); }; }
 __macro body(token_sequence m) { return m; }
+__macro own(token_sequence m) { return ^^{ int k_ = y; \(m) += k_; }; }
+__macro use() { return ^^{ y += 1; }; }
+__macro tmp(token_sequence m) { return ^^{ int t_ = 1; \(m) += 1; }; }
+__macro early() { return ^^{ if (y > 2) return 7; }; }
+__macro ret() { return ^^{ return y; }; }
+__macro brk() { return ^^{ break; }; }
 )cpp";
   auto Extract = [&](llvm::StringRef Zone) {
     std::string Result =
@@ -664,12 +670,32 @@ __macro body(token_sequence m) { return m; }
            "y += 2;\nbody!({ y += 1; });",
            "body!(y += 1; y += 2;);",
            "body!(incr!(y););\ny += 2;",
+           "own!(y);",
+           "y += 2;\nown!(y);",
+           "own!(y);\ny += 2;",
+           "y += 2;\nown!(y);\ny += 2;",
+           "use!();\ny += 2;",
+           "y += 2;\nuse!();",
        })
     EXPECT_EQ(Extract(Zone), ("void extracted(int &y) {\n" + Zone +
                               "\n}\nint f(int y) {\nextracted(y);\n"
                               "return y;\n}")
                                  .str())
         << Zone;
+  // What a macro makes without a token of its arguments counts too: a return
+  // on some paths, a variable that is used later, a break.
+  for (llvm::StringRef Zone : {"y += 2;\nearly!();", "early!();\ny += 2;",
+                               "y += 2;\nearly!();\ny += 2;"})
+    EXPECT_EQ(Extract(Zone), "unavailable") << Zone;
+  EXPECT_EQ(apply("int f(int y) {\n[[tmp!(y);\ny += 2;]]\nreturn t_;\n}"),
+            "unavailable");
+  EXPECT_THAT(
+      apply(
+          "int f(int y) {\nfor (;;) {\n[[y += 2;\nbrk!();]]\n}\nreturn y;\n}"),
+      StartsWith("fail"));
+  EXPECT_EQ(apply("int f(int y) {\n[[y += 2;\nret!();]]\n}"),
+            "int extracted(int &y) {\ny += 2;\nret!();\n}\n"
+            "int f(int y) {\nreturn extracted(y);\n}");
   // A statement in an argument, without the invocation.
   EXPECT_EQ(apply("int f(int y) {\nbody!([[y += 1; y += 2;]]);\nreturn y;\n}"),
             "void extracted(int &y) {\ny += 1; y += 2;\n}\n"
