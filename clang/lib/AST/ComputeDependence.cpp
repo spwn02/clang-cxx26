@@ -1294,6 +1294,7 @@ getMatchPatternDependence(const MatchPattern *Pattern,
                           const MatchPatternInstantiation *Instantiation) {
   if (!Instantiation)
     return Pattern->getDependence();
+  Pattern = Pattern->IgnoreParens();
   if (const auto *Or = dyn_cast<OrPattern>(Pattern)) {
     ExprDependence D = ExprDependence::None;
     for (auto [I, Alternative] : llvm::enumerate(Or->alternatives()))
