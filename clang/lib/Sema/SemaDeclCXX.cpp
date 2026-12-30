@@ -904,7 +904,11 @@ Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
 
     QualType QT;
     if (B.EllipsisLoc.isValid()) {
-      if (VarName && !cast<Decl>(DC)->isTemplated() && !IsPatternDecl)
+      // (A do-expression can be written in the declaration of a template, whose
+      // context is not a dependent one: a trailing return type, a
+      // requires-clause, a default template argument, a concept.)
+      if (VarName && !cast<Decl>(DC)->isTemplated() && !IsPatternDecl &&
+          !(S && getTemplateDepth(S)))
         Diag(B.EllipsisLoc, diag::err_pack_outside_template);
       QT = Context.getPackExpansionType(Context.DependentTy, std::nullopt,
                                         /*ExpectsPackInType=*/false);
