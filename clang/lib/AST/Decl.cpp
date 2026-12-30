@@ -2528,6 +2528,22 @@ VarDecl *VarDecl::getDefinition(ASTContext &C) {
   return nullptr;
 }
 
+bool FunctionDecl::isInjectedIntoInstantiation() const {
+  for (const DeclContext *DC = getLexicalDeclContext();
+       DC && !DC->isFileContext(); DC = DC->getLexicalParent()) {
+    TemplateSpecializationKind Kind = TSK_Undeclared;
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(DC))
+      Kind = Class->getTemplateSpecializationKind();
+    else if (const auto *Function = dyn_cast<FunctionDecl>(DC))
+      Kind = Function->getTemplateSpecializationKind();
+    // What an explicit specialization declares is no longer a template's, unless
+    // the specialization is itself a member of one.
+    if (Kind != TSK_Undeclared && Kind != TSK_ExplicitSpecialization)
+      return true;
+  }
+  return false;
+}
+
 const VarDecl *VarDecl::getInjectedMemberDefinition() const {
   if (!isStaticDataMember() || getTemplateSpecializationKind() != TSK_Undeclared)
     return nullptr;

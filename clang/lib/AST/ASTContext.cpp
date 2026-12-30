@@ -13474,7 +13474,15 @@ static GVALinkage basicGVALinkageForFunction(const ASTContext &Context,
 
   GVALinkage External;
   switch (FD->getTemplateSpecializationKind()) {
-  case TSK_Undeclared:
+  case TSK_Undeclared: {
+    // Everything that instantiates the template that a token sequence injects a
+    // definition into has that definition, as it would have an instantiated one.
+    const FunctionDecl *Def = nullptr;
+    External = FD->isDefined(Def) && Def->isInjectedIntoInstantiation()
+                   ? GVA_DiscardableODR
+                   : GVA_StrongExternal;
+    break;
+  }
   case TSK_ExplicitSpecialization:
     External = GVA_StrongExternal;
     break;

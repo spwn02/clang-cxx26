@@ -288,6 +288,11 @@ namespace {
     }
 
     void HandleTranslationUnit(ASTContext &Ctx) override {
+      // What is instantiated at the end of the translation unit can have
+      // injected members, and no declaration of the top level follows it.
+      if (!Diags.hasUnrecoverableErrorOccurred() && Builder)
+        EmitDeferredDecls();
+
       // Release the Builder when there is no error.
       if (!Diags.hasUnrecoverableErrorOccurred() && Builder)
         Builder->Release();

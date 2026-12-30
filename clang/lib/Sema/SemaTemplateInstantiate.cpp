@@ -196,6 +196,23 @@ bool isLambdaEnclosedByTypeAliasDecl(
               .TraverseType(Underlying);
 }
 
+/// Whether a partial specialization was injected into the instantiation of a
+/// class template, and has no parameters of that template around its own.
+template <class PartialSpecialization>
+bool isInjectedPartialSpecialization(const PartialSpecialization *Partial) {
+  if (const_cast<PartialSpecialization *>(Partial)->getInstantiatedFromMember())
+    return false;
+  const auto *Class = dyn_cast<CXXRecordDecl>(Partial->getLexicalDeclContext());
+  if (!Class || Class->isDependentContext())
+    return false;
+  for (const DeclContext *DC = Class; DC && !DC->isFileContext();
+       DC = DC->getLexicalParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC);
+        RD && isTemplateInstantiation(RD->getTemplateSpecializationKind()))
+      return true;
+  return false;
+}
+
 // Add template arguments from a variable template instantiation.
 Response
 HandleVarTemplateSpec(const VarTemplateSpecializationDecl *VarTemplSpec,
@@ -222,7 +239,8 @@ HandleVarTemplateSpec(const VarTemplateSpecializationDecl *VarTemplSpec,
       Result.addOuterTemplateArguments(
           Partial, VarTemplSpec->getTemplateInstantiationArgs().asArray(),
           /*Final=*/false);
-    if (Partial->isMemberSpecialization())
+    if (Partial->isMemberSpecialization() ||
+        isInjectedPartialSpecialization(Partial))
       return Response::Done();
   } else {
     VarTemplateDecl *Tmpl = cast<VarTemplateDecl *>(Specialized);
@@ -284,6 +302,12 @@ HandleClassTemplateSpec(const ClassTemplateSpecializationDecl *ClassTemplSpec,
     // specialized member that is a class template, we're done.
     assert(ClassTemplSpec->getSpecializedTemplate() && "No class template?");
     if (ClassTemplSpec->getSpecializedTemplate()->isMemberSpecialization())
+      return Response::Done();
+
+    if (const auto *Partial =
+            ClassTemplSpec->getSpecializedTemplateOrPartial()
+                .dyn_cast<ClassTemplatePartialSpecializationDecl *>();
+        Partial && isInjectedPartialSpecialization(Partial))
       return Response::Done();
 
     // The parameters of a class template that was injected into the
@@ -414,6 +438,17 @@ Response HandleFunction(Sema &SemaRef, const FunctionDecl *Function,
                                      TemplateArgs->asArray(),
                                      /*Final=*/false);
 
+    // If this function template was injected into a class template
+    // specialization (rather than instantiated from a member of the class
+    // template pattern), its template parameters are at depth 0 and we
+    // should not add the enclosing class template's arguments as an
+    // additional level. Deduction guides are excluded: their template
+    // parameter depth is handled by the CTAD machinery.
+    if (FunctionTemplateDecl *FTD = Function->getPrimaryTemplate();
+        FTD && !isa<CXXDeductionGuideDecl>(Function) &&
+        Sema::isInjectedIntoSpecialization(Function->getDeclContext(), FTD))
+      return Response::Done();
+
     // The constraint of a lambda in a friend function template that a class
     // template declares: in a definition in the class it is as it was written,
     // and names the parameters of the class. In a definition outside of it
@@ -446,18 +481,6 @@ Response HandleFunction(Sema &SemaRef, const FunctionDecl *Function,
     if (!ForConstraintInstantiation &&
         isGenericLambdaCallOperatorOrStaticInvokerSpecialization(Function))
       return Response::Done();
-
-    // If this function template was injected into a class template
-    // specialization (rather than instantiated from a member of the class
-    // template pattern), its template parameters are at depth 0 and we
-    // should not add the enclosing class template's arguments as an
-    // additional level. Deduction guides are excluded: their template
-    // parameter depth is handled by the CTAD machinery.
-    if (FunctionTemplateDecl *FTD = Function->getPrimaryTemplate()) {
-      if (!isa<CXXDeductionGuideDecl>(Function) &&
-          Sema::isInjectedIntoSpecialization(Function->getDeclContext(), FTD))
-        return Response::Done();
-    }
 
   } else if (auto *Template = Function->getDescribedFunctionTemplate()) {
     assert(
@@ -818,8 +841,14 @@ Response HandleGenericDeclContext(const Decl *CurDecl) {
 
 bool Sema::isInjectedIntoSpecialization(
     const DeclContext *DC, const RedeclarableTemplateDecl *Pattern) {
+  if (!Pattern)
+    return false;
+  // A friend is injected into the class that declares it.
+  const bool IsFriend = Pattern->getFriendObjectKind() != Decl::FOK_None;
+  if (IsFriend)
+    DC = Pattern->getLexicalDeclContext();
   const auto *Class = dyn_cast_or_null<CXXRecordDecl>(DC);
-  if (!Class || Class->isLambda() || !Pattern)
+  if (!Class || Class->isLambda())
     return false;
 
   // The function of the body of a variable template that is a member of the
@@ -843,17 +872,52 @@ bool Sema::isInjectedIntoSpecialization(
   DeclarationName Name = Pattern->getDeclName();
   if (!Name)
     return false;
+  auto IsNotDeclaredBy = [&](const CXXRecordDecl *PatternRD) {
+    if (IsFriend && !PatternRD->hasDefinition())
+      return false;
+    // What is instantiated has the location of what it is instantiated from.
+    auto IsTheSame = [&](const Decl *D) {
+      return llvm::any_of(D->redecls(), [&](const Decl *Redecl) {
+        return Redecl->getLocation() == Pattern->getLocation();
+      });
+    };
+    if (IsFriend)
+      return llvm::none_of(PatternRD->friends(), [&](const FriendDecl *F) {
+        return F->getFriendDecl() && IsTheSame(F->getFriendDecl());
+      });
+    DeclContext::lookup_result Members = PatternRD->lookup(Name);
+    if (Members.empty())
+      return true;
+    // The pattern can have another member of this name.
+    return !Pattern->isImplicit() && !Pattern->isOutOfLine() &&
+           llvm::none_of(Members, IsTheSame);
+  };
+
+  // Nothing instantiated a partial specialization: what is declared in it is
+  // written there. (Its primary template can have members of the same names.)
+  if (isa<ClassTemplatePartialSpecializationDecl>(Class))
+    return false;
+
+  // What the class is instantiated from: that can be a partial specialization,
+  // or a member of a template that is itself instantiated.
+  if (const CXXRecordDecl *PatternRD = Class->getTemplateInstantiationPattern();
+      PatternRD && PatternRD->hasDefinition())
+    return IsNotDeclaredBy(PatternRD->getDefinition());
+  // Nothing instantiated this class, so its friends are where they are written.
+  if (IsFriend && (Class->isDependentContext() ||
+                   isa<ClassTemplateSpecializationDecl>(Class)))
+    return false;
 
   if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(Class)) {
     const CXXRecordDecl *PatternRD =
         Spec->getSpecializedTemplate()->getTemplatedDecl();
-    return PatternRD && PatternRD->lookup(Name).empty();
+    return PatternRD && IsNotDeclaredBy(PatternRD);
   }
 
   // A member class of a specialization has such a pattern as well. If it has
   // none, it was itself injected, with everything that is in it.
   if (const CXXRecordDecl *PatternRD = Class->getInstantiatedFromMemberClass())
-    return PatternRD->lookup(Name).empty();
+    return IsNotDeclaredBy(PatternRD);
   for (const DeclContext *Outer = Class->getLexicalParent();
        Outer && !Outer->isFileContext(); Outer = Outer->getLexicalParent())
     if (const auto *RD = dyn_cast<CXXRecordDecl>(Outer);

@@ -135,6 +135,54 @@ template <class T> struct Static {
     });
   }
 };
+
+// So are those of a friend template, of a partial specialization of a variable
+// template, and of a template that shares its name with a member of the class
+// template.
+template <class T> struct Friends {
+  consteval {
+    queue_injection(^^{
+      template <class U> friend int constrained(Friends, U) requires Same<U, long> { return 1; }
+      template <class U> friend constexpr int body(Friends, U u) { U v = u; return sizeof(v) + sizeof(T) * 10; }
+      friend constexpr int abbreviated(Friends, auto u) requires Same<decltype(u), long> { return 3; }
+    });
+  }
+};
+template <class T, class U> concept CanCallFriend = requires(T t, U u) { constrained(t, u); };
+static_assert(CanCallFriend<Friends<int>, long> && !CanCallFriend<Friends<int>, int>);
+static_assert(body(Friends<int>(), 1L) == 48 && body(Friends<long>(), 'c') == 81);
+static_assert(abbreviated(Friends<int>(), 1L) == 3);
+
+// Nothing is injected here: the friends are those of a partial and of an explicit
+// specialization of a template without a definition.
+template <class... Ts> struct Undefined;
+template <class T, class... R> struct Undefined<T, R...> {
+  template <class U> friend constexpr int friendOf(const Undefined &, U) requires Same<U, T> { return sizeof(T); }
+  struct Inner { template <class U> friend constexpr int friendOfInner(const Inner &, U) requires Same<U, T> { return sizeof(T); } };
+};
+template <> struct Undefined<> { template <class U> friend constexpr int friendOf(const Undefined &, U) requires Same<U, int> { return 1; } };
+static_assert(friendOf(Undefined<long, char>(), 1L) == 8 && friendOf(Undefined<>(), 1) == 1);
+static_assert(friendOfInner(Undefined<long>::Inner(), 1L) == 8);
+
+template <class T> struct Partial {
+  int f(T);
+  template <class U> struct S;
+  template <class U> static constexpr int handwritten = 1;
+  consteval {
+    queue_injection(^^{
+      template <class U> static constexpr int v = sizeof(U);
+      template <class U> static constexpr int v<U *> = 100 + sizeof(U);
+      template <class U> static constexpr int handwritten<U *> = sizeof(U);
+      template <class U> static constexpr U f(U u, U) requires Same<U, long> { return u; }
+      template <class U> struct S<U *> { U q; };
+    });
+  }
+};
+static_assert(Partial<char>::v<long> == 8 && Partial<char>::v<long *> == 108);
+static_assert(Partial<char>::handwritten<long> == 1 && Partial<char>::handwritten<long *> == 8);
+static_assert(Partial<char>::f(5L, 1L) == 5);
+static_assert(same<decltype(Partial<char>::S<long *>().q), long>);
+
 #endif
 
 #if defined(CODEGEN) || defined(USE)

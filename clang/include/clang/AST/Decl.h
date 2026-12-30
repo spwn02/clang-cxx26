@@ -3197,6 +3197,13 @@ public:
   DependentFunctionTemplateSpecializationInfo *
   getDependentSpecializationInfo() const;
 
+  /// Whether this is declared by tokens that were injected into an entity that
+  /// was instantiated from a template: it is created in a templated entity
+  /// ([temp.pre]p8), like what the same tokens declare in the template itself.
+  /// (Nothing else declares a function there. An out-of-line declaration has
+  /// another lexical context.)
+  bool isInjectedIntoInstantiation() const;
+
   /// Determine what kind of template instantiation this function
   /// represents.
   TemplateSpecializationKind getTemplateSpecializationKind() const;
