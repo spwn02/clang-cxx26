@@ -5527,8 +5527,11 @@ CodeGenModule::GetOrCreateLLVMGlobal(StringRef MangledName, llvm::Type *Ty,
     // inline initializers as definitions.
     if (getContext().isMSStaticDataMemberInlineDefinition(D)) {
       EmitGlobalVarDefinition(D);
-    } else if (const VarDecl *Def = D->getInjectedMemberDefinition()) {
-      addDeferredDeclToEmit(Def);
+    } else if (!IsForDefinition) {
+      // (The definition itself is created again if the type of its initializer
+      // is another one than that of the variable in memory.)
+      if (const VarDecl *Def = D->getInjectedMemberDefinition())
+        addDeferredDeclToEmit(Def);
     }
 
     // Emit section information for extern variables.
