@@ -15146,8 +15146,8 @@ std::optional<std::pair<
 
 /// Compute the alignment and offset of the base class object given the
 /// derived-to-base cast expression and the alignment and offset of the derived
-/// class object.
-static std::pair<CharUnits, CharUnits>
+/// class object. Nothing is known while the derived class is being defined.
+static std::optional<std::pair<CharUnits, CharUnits>>
 getDerivedToBaseAlignmentAndOffset(const CastExpr *CE, QualType DerivedType,
                                    CharUnits BaseAlignment, CharUnits Offset,
                                    ASTContext &Ctx) {
@@ -15165,8 +15165,10 @@ getDerivedToBaseAlignmentAndOffset(const CastExpr *CE, QualType DerivedType,
       BaseAlignment = std::min(BaseAlignment, NonVirtualAlignment);
       Offset = CharUnits::Zero();
     } else {
-      const ASTRecordLayout &RL =
-          Ctx.getASTRecordLayout(DerivedType->getAsCXXRecordDecl());
+      const CXXRecordDecl *Derived = DerivedType->getAsCXXRecordDecl();
+      if (!Derived->isCompleteDefinition())
+        return std::nullopt;
+      const ASTRecordLayout &RL = Ctx.getASTRecordLayout(Derived);
       Offset += RL.getBaseClassOffset(BaseDecl);
     }
     DerivedType = Base->getType();
@@ -15260,7 +15262,8 @@ std::optional<std::pair<
     auto *ME = cast<MemberExpr>(E);
     auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
     if (!FD || FD->getType()->isReferenceType() ||
-        FD->getParent()->isInvalidDecl())
+        FD->getParent()->isInvalidDecl() ||
+        !FD->getParent()->isCompleteDefinition())
       break;
     std::optional<std::pair<CharUnits, CharUnits>> P;
     if (ME->isArrow())
@@ -15335,6 +15338,8 @@ std::optional<std::pair<
   }
   case Stmt::CXXThisExprClass: {
     auto *RD = E->getType()->getPointeeType()->getAsCXXRecordDecl();
+    if (!RD->isCompleteDefinition())
+      break;
     CharUnits Alignment = Ctx.getASTRecordLayout(RD).getNonVirtualAlignment();
     return std::make_pair(Alignment, CharUnits::Zero());
   }
@@ -16366,7 +16371,8 @@ void Sema::RefersToMemberWithReducedAlignment(
     if (ME->isArrow())
       BaseType = BaseType->getPointeeType();
     auto *RD = BaseType->castAsRecordDecl();
-    if (RD->isInvalidDecl())
+    // (A class that is being defined has no layout yet.)
+    if (RD->isInvalidDecl() || !RD->isCompleteDefinition())
       return;
 
     ValueDecl *MD = ME->getMemberDecl();

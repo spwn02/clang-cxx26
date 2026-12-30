@@ -8376,6 +8376,9 @@ bool offset_of(APValue &Result, ASTContext &C, MetaActions &Meta,
                                   DescriptionOf(RV));
   case ReflectionKind::Declaration: {
     if (const FieldDecl *FD = dyn_cast<FieldDecl>(RV.getReflectedDecl())) {
+      if (!FD->getParent()->isCompleteDefinition())
+        return Diagnoser(Range.getBegin(), diag::metafn_cannot_introspect_type)
+               << 5 << 0 << Range;
       size_t Offset = getBitOffsetOfField(C, FD) / C.getTypeSize(C.CharTy);
       return SetAndSucceed(Result, APValue(C.MakeIntValue(Offset, ResultTy)));
     }
@@ -8389,6 +8392,9 @@ bool offset_of(APValue &Result, ASTContext &C, MetaActions &Meta,
                        diag::metafn_offset_virtual_base_of_abstract)
           << Range;
 
+    if (!Base->getDerived()->isCompleteDefinition())
+      return Diagnoser(Range.getBegin(), diag::metafn_cannot_introspect_type)
+             << 5 << 0 << Range;
     size_t Offset = getOffsetOfBase(C, Base);
     return SetAndSucceed(Result, APValue(C.MakeIntValue(Offset, ResultTy)));
   }
@@ -8480,6 +8486,9 @@ bool bit_offset_of(APValue &Result, ASTContext &C, MetaActions &Meta,
                                   DescriptionOf(RV));
   case ReflectionKind::Declaration: {
     if (FieldDecl *FD = dyn_cast<FieldDecl>(RV.getReflectedDecl())) {
+      if (!FD->getParent()->isCompleteDefinition())
+        return Diagnoser(Range.getBegin(), diag::metafn_cannot_introspect_type)
+               << 5 << 0 << Range;
       size_t Offset = getBitOffsetOfField(C, FD) % C.getTypeSize(C.CharTy);
       return SetAndSucceed(Result, APValue(C.MakeIntValue(Offset, ResultTy)));
     }
@@ -8635,6 +8644,9 @@ bool alignment_of(APValue &Result, ASTContext &C, MetaActions &Meta,
     if (const FieldDecl *FD = dyn_cast<const FieldDecl>(VD)) {
       if (FD->isBitField())
         return true;
+      if (!FD->getParent()->isCompleteDefinition())
+        return Diagnoser(Range.getBegin(), diag::metafn_cannot_introspect_type)
+               << 3 << 0 << Range;
     }
     size_t Align = C.getDeclAlign(VD, false).getQuantity();
 

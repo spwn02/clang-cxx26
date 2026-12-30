@@ -4030,6 +4030,19 @@ static bool handleVectorVectorBinOp(EvalInfo &Info, const BinaryOperator *E,
   return true;
 }
 
+/// Whether the layout of \p RD is known. It is not while the class is being
+/// defined, and code that names its members can be instantiated then: the body
+/// of a lambda in the declaration of a friend, or in an alias.
+static bool checkHasLayout(EvalInfo &Info, const Expr *E,
+                           const RecordDecl *RD) {
+  if (RD->isInvalidDecl())
+    return false;
+  if (RD->isCompleteDefinition())
+    return true;
+  Info.FFDiag(E);
+  return false;
+}
+
 /// Cast an lvalue referring to a base subobject to a derived class, by
 /// truncating the lvalue's path to the given length.
 static bool CastToDerivedClass(EvalInfo &Info, const Expr *E, LValue &Result,
@@ -4048,7 +4061,8 @@ static bool CastToDerivedClass(EvalInfo &Info, const Expr *E, LValue &Result,
   // Truncate the path to the subobject, and remove any derived-to-base offsets.
   const RecordDecl *RD = TruncatedType;
   for (unsigned I = TruncatedElements, N = D.Entries.size(); I != N; ++I) {
-    if (RD->isInvalidDecl()) return false;
+    if (!checkHasLayout(Info, E, RD))
+      return false;
     const ASTRecordLayout &Layout = Info.Ctx.getASTRecordLayout(RD);
     const CXXRecordDecl *Base = getAsBaseClass(D.Entries[I]);
     if (isVirtualBaseClass(D.Entries[I]))
@@ -4073,7 +4087,8 @@ static bool HandleLValueDirectBase(EvalInfo &Info, const Expr *E, LValue &Obj,
                                    const CXXRecordDecl *Base,
                                    const ASTRecordLayout *RL = nullptr) {
   if (!RL) {
-    if (Derived->isInvalidDecl()) return false;
+    if (!checkHasLayout(Info, E, Derived))
+      return false;
     RL = &Info.Ctx.getASTRecordLayout(Derived);
   }
 
@@ -4108,7 +4123,8 @@ static bool HandleLValueBase(EvalInfo &Info, const Expr *E, LValue &Obj,
     return false;
 
   // Find the virtual base class.
-  if (DerivedDecl->isInvalidDecl()) return false;
+  if (!checkHasLayout(Info, E, DerivedDecl))
+    return false;
   const ASTRecordLayout &Layout = Info.Ctx.getASTRecordLayout(DerivedDecl);
   Obj.addDecl(Info, E, BaseDecl, /*Virtual*/ true);
   Obj.getLValueOffset() += Layout.getVBaseClassOffset(BaseDecl);
@@ -4149,13 +4165,8 @@ static bool HandleLValueMember(EvalInfo &Info, const Expr *E, LValue &LVal,
                                const FieldDecl *FD,
                                const ASTRecordLayout *RL = nullptr) {
   if (!RL) {
-    if (FD->getParent()->isInvalidDecl()) return false;
-    // The class has no layout while it is being defined: a lambda in the
-    // declaration of a friend can name a member of a parameter.
-    if (!FD->getParent()->isCompleteDefinition()) {
-      Info.FFDiag(E);
+    if (!checkHasLayout(Info, E, FD->getParent()))
       return false;
-    }
     RL = &Info.Ctx.getASTRecordLayout(FD->getParent());
   }
 
@@ -19692,7 +19703,8 @@ static bool isDesignatorAtObjectEnd(const ASTContext &Ctx, const LValue &LVal) {
 
   auto IsLastOrInvalidFieldDecl = [&Ctx](const FieldDecl *FD) {
     const RecordDecl *Parent = FD->getParent();
-    if (Parent->isInvalidDecl() || Parent->isUnion())
+    if (Parent->isInvalidDecl() || Parent->isUnion() ||
+        !Parent->isCompleteDefinition())
       return true;
     const ASTRecordLayout &Layout = Ctx.getASTRecordLayout(Parent);
     return FD->getFieldIndex() + 1 == Layout.getFieldCount();
