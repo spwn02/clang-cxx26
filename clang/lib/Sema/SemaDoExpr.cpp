@@ -1108,9 +1108,13 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
                           : ResultType,
         /*IsDoReturn=*/true);
 
-  auto *Result = new (Context)
-      DoExpr(InitStmt, Compound, ResultType, VK, ExplicitType, DoLoc, LBraceLoc,
-             RBraceLoc, TemplateDepth, Entry.ContainsUnexpandedParameterPack);
+  auto *Result = new (Context) DoExpr(
+      InitStmt, Compound, ResultType, VK, ExplicitType, DoLoc, LBraceLoc,
+      RBraceLoc, TemplateDepth,
+      // A pack can also be named in the result type alone.
+      Entry.ContainsUnexpandedParameterPack ||
+          (Entry.ExplicitTypeInfo && Entry.ExplicitTypeInfo->getType()
+                                         ->containsUnexpandedParameterPack()));
 
   // A deferred do_return operand that already contains errors makes the whole
   // do-expression erroneous, so callers (e.g. the constant evaluator) can tell
