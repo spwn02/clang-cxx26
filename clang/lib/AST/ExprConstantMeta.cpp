@@ -2274,7 +2274,10 @@ bool get_begin_enumerator_decl_of(APValue &Result, ASTContext &C,
 
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Type: {
-    Decl *D = findTypeDecl(RV.getReflectedType());
+    // The enumeration is the one that dealias(type_enum) represents.
+    QualType QT = desugarType(RV.getReflectedType(), /*UnwrapAliases=*/true,
+                              /*DropCV=*/true, /*DropRefs=*/false);
+    Decl *D = findTypeDecl(QT);
 
     if (auto enumDecl = dyn_cast_or_null<EnumDecl>(D)) {
       if (auto itr = enumDecl->enumerator_begin();
@@ -2639,13 +2642,15 @@ bool is_structural_type(APValue &Result, ASTContext &C, MetaActions &Meta,
   if (RV.isReflectedType()) {
     // If this is a declared type with a reachable definition, ensure that the
     // type is instantiated.
-    if (Decl *typeDecl = findTypeDecl(RV.getReflectedType()))
+    const QualType QT = RV.getReflectedType();
+    // (An alias has no definition to instantiate, but its type has.)
+    if (Decl *typeDecl = findTypeDecl(
+            desugarType(C.getBaseElementType(QT), /*UnwrapAliases=*/true,
+                        /*DropCV=*/true, /*DropRefs=*/false)))
       Meta.EnsureInstantiated(typeDecl, Range);
 
-    const QualType QT = RV.getReflectedType();
-    const Type* T = QT.getTypePtr();
-
-    result = T->isStructuralType();
+    const auto *RD = C.getBaseElementType(QT)->getAsCXXRecordDecl();
+    result = (!RD || RD->hasDefinition()) && QT->isStructuralType();
   }
 
   return SetAndSucceed(Result, makeBool(C, result));

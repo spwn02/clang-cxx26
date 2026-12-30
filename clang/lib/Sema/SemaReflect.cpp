@@ -382,6 +382,18 @@ public:
                              TSK_ImplicitInstantiation,
                              /*Complain=*/false))
         return false;
+    } else if (auto *ED = dyn_cast<EnumDecl>(D);
+               ED && !ED->getDefinition() && !ED->isDependentContext()) {
+      // A member enumeration that is defined outside of its class template.
+      EnumDecl *Pattern = ED->getInstantiatedFromMemberEnum();
+      if (Pattern && Pattern->getDefinition() &&
+          !Pattern->getDefinition()->isBeingDefined() &&
+          ED->getMemberSpecializationInfo()->getTemplateSpecializationKind() !=
+              TSK_ExplicitSpecialization &&
+          S.InstantiateEnum(Range.getBegin(), ED, Pattern,
+                            S.getTemplateInstantiationArgs(ED),
+                            TSK_ImplicitInstantiation))
+        return false;
     } else if (auto *VTSD = dyn_cast<VarTemplateSpecializationDecl>(D);
         VTSD && !VTSD->isCompleteDefinition()) {
       if (!validateConstraints(VTSD->getSpecializedTemplate(),

@@ -60,3 +60,40 @@ static_assert(std::meta::is_complete_type(^^CompleteAlias));
 static_assert(!std::meta::is_complete_type(^^IncompleteAlias));
 
 int main() { return 0; }
+
+// The same for is_structural_type and the types of the members of define_aggregate:
+// nothing else instantiates the specializations.
+namespace structural_and_define_aggregate {
+template <int>
+struct Public {
+  int m;
+};
+template <int>
+struct Private {
+private:
+  int m;
+};
+template <int I>
+using PublicAlias  = Public<I>;
+using Public1      = Public<1>;
+using Private1     = const Private<1>;
+struct Incomplete;
+using IncompleteAlias = Incomplete;
+
+static_assert(std::meta::is_structural_type(^^Public1));
+static_assert(std::meta::is_structural_type(^^PublicAlias<2>));
+static_assert(!std::meta::is_structural_type(^^Private1));
+static_assert(!std::meta::is_structural_type(^^IncompleteAlias));
+
+using Public3 = Public<3>;
+using Public4 = const Public<4>[2];
+struct Defined;
+consteval {
+  std::meta::define_aggregate(
+      ^^Defined,
+      {std::meta::data_member_spec(^^Public3, {.name = "a"}),
+       std::meta::data_member_spec(^^Public4, {.name = "b"}),
+       std::meta::data_member_spec(^^PublicAlias<5>, {.name = "c"})});
+}
+static_assert(sizeof(Defined) == 4 * sizeof(int));
+} // namespace structural_and_define_aggregate
