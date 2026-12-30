@@ -2025,11 +2025,11 @@ void CodeGenFunction::emitZeroOrPatternForAutoVarInit(QualType type,
 
 namespace {
 /// Looks at the initializer of a variable with constant initialization: does
-/// it use an immediate function, whose calls cannot be emitted, and which
-/// temporaries does the variable extend?
+/// it use an immediate function or a value of consteval-only type, which cannot
+/// be emitted, and which temporaries does the variable extend?
 struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
   const VarDecl &D;
-  bool UsesImmediateFunction = false;
+  bool IsConstevalOnly = false;
   llvm::SmallVector<const MaterializeTemporaryExpr *, 4> Temporaries;
 
   ConstantInitVisitor(const VarDecl &D) : D(D) {
@@ -2046,6 +2046,21 @@ struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
   }
   bool TraverseCXXDefaultArgExpr(const CXXDefaultArgExpr *E) override {
     return TraverseStmt(E->getExpr());
+  }
+  bool TraverseInitListExpr(const InitListExpr *E) override {
+    // (By default only the syntactic form is visited. It does not have the
+    // temporaries.)
+    if (!E->isSemanticForm())
+      E = E->getSemanticForm();
+    IsConstevalOnly |= E->getType()->isConstevalOnly();
+    for (const Expr *Init : E->inits())
+      if (!TraverseStmt(Init))
+        return false;
+    return !E->hasArrayFiller() || TraverseStmt(E->getArrayFiller());
+  }
+  bool VisitExpr(const Expr *E) override {
+    IsConstevalOnly |= E->getType()->isConstevalOnly();
+    return true;
   }
   bool VisitDeclRefExpr(const DeclRefExpr *E) override {
     note(E->getDecl());
@@ -2069,7 +2084,7 @@ struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
 private:
   void note(const Decl *Used) {
     if (const auto *FD = dyn_cast<FunctionDecl>(Used))
-      UsesImmediateFunction |= FD->isImmediateFunction();
+      IsConstevalOnly |= FD->isImmediateFunction();
   }
 };
 
@@ -2155,8 +2170,8 @@ static bool splitLocalAddresses(const ASTContext &Ctx, APValue &Value,
 }
 
 /// Since C++26 a constant can refer to local objects, so that the variable is
-/// initialized at run time. An initializer that uses an immediate function
-/// cannot be emitted as an expression: its calls have no value of their own,
+/// initialized at run time. An initializer that uses an immediate function (or
+/// a reflection) cannot be emitted as an expression: its calls have no value,
 /// and the value of the variable may depend on them in any way. Emit the value
 /// of the variable, and those of the temporaries that it extends, instead.
 bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
@@ -2169,7 +2184,7 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
     return false;
   ConstantInitVisitor Init(D);
   Init.TraverseStmt(D.getInit());
-  if (!Init.UsesImmediateFunction)
+  if (!Init.IsConstevalOnly)
     return false;
 
   struct Object {

@@ -27,6 +27,17 @@ int binding() {
   return a * b;
 }
 
+// In braces.
+// CHECK-LABEL: define{{.*}} @_Z6bracesv(
+// CHECK-NOT: call {{.*}}@_Z{{(3one|4pair)}}
+// CHECK: ret i32
+int braces() {
+  const int &r{one()};
+  const int &s = {one() + 1};
+  auto &&[a, b]{pair()};
+  return r + s + a + b;
+}
+
 #ifndef CXX23
 consteval int *first(int *p) { return p; }
 constexpr int *at(int *p, int i) { return p + i; }
@@ -77,5 +88,16 @@ struct Dtor { int v; constexpr Dtor(int v) : v(v) {} ~Dtor(); };
 int destructor() {
   const Dtor &d = Dtor(one());
   return d.v;
+}
+
+// CHECK-LABEL: define{{.*}} @_Z10reflectionv(
+// CHECK: ret i32
+int reflection() {
+  int a = 3;
+  constexpr const decltype(^^int) &r = ^^char;
+  struct S { decltype(^^int) i; int *p; };
+  constexpr S s{^^char, &a};
+  static_assert(r == s.i);
+  return *s.p;
 }
 #endif
