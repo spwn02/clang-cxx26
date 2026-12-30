@@ -21683,6 +21683,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
             /*NeedsCaseInstantiation=*/false);
         if (Test.isInvalid())
           return TransformCaseResult::Error;
+        cast<MatchTestExpr>(Test.get()->IgnoreImplicit())
+            ->setSelectsConstexprArm();
         Test = getSema().CheckBooleanCondition(TestLoc, Test.get(),
                                                /*IsConstexpr=*/true);
         if (Test.isInvalid())

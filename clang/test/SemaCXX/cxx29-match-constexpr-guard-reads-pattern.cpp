@@ -48,3 +48,29 @@ static_assert(j(1) == 1 && j('a') == 'a' + 1 && k({1, 2}) == 3 && l(6) == 6 && n
 constexpr int q() { return match constexpr (P{5, 5}) -> int { case [5, int w] or [int w, 5] if (w > 5) => 1; case _ => 2; }; }
 template <int N> constexpr int r() { return match constexpr (P{1, N}) -> int { case [0, int w] or [1, int w] if (w > 5) => w; case _ => 2; }; }
 static_assert(q() == 2 && r<7>() == 7 && r<3>() == 2);
+
+// The condition of the guard is a constant when the match is executed. It cannot
+// modify what was there before it, which the handler reads.
+constexpr bool half(int n, int &out) { out = n / 2; return n % 2 == 0; } // expected-note {{cannot modify an object that is visible outside}}
+struct Next { int v = 1; constexpr bool next() { return ++v > 1; } constexpr bool peek() const { return v == 1; } }; // expected-note {{cannot modify an object that is visible outside}}
+constexpr int bad3() { return match constexpr (8) -> int { case int m if (int h = 0; half(m, h)) => h; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+constexpr int bad4() { return match constexpr (3) -> int { case int m if (++m == 4) => m; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note {{cannot modify an object that is visible outside}}
+constexpr int bad5() { return match constexpr (3) -> int { case int m if ([&] { m = 9; return true; }()) => m; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+constexpr int bad6() { return match constexpr (3) -> int { case int m if (Next a; a.next()) => a.v; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+constexpr int bad7() { return match constexpr (3) -> int { case auto&& m if (++m == 4) => m; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+constexpr int bad8() { return match constexpr (3) -> int { case int m if (int q; (q = m) > 2) => q; case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+constexpr int bad9() { return match constexpr (3) -> int { case int m if (int *p = new int(m); ++*p == 4) => (delete p, 1); case _ => 0; }; } // expected-error {{not a constant expression}} expected-note 0+{{}}
+
+// It can modify what it makes itself, and read the rest.
+constexpr bool count(int n) { int r = 0; for (int i = 0; i < n; ++i) ++r; return r == n; }
+constexpr int s() { return match constexpr (3) -> int { case int m if (Next a; a.peek() && count(m) && [&] { int c = m; ++c; return c == 4; }()) => m + a.v; case _ => 0; }; }
+static_assert(s() == 4);
+
+// A variable of the guard has the value that it has when the match is executed.
+constexpr bool ce() { if consteval { return true; } return false; }
+int t() { return match constexpr (3) -> int { case int m if (int q = ce() ? 7 : 8; q == 7) => 1; case int m if (int q = ce() ? 7 : 8) => __builtin_is_constant_evaluated(); case _ => 0; }; }
+
+// The guard of a match that is no constexpr match, or of a test, is executed.
+constexpr int u() { return match (3) -> int { case int m if (++m == 4) => m; case _ => 0; }; }
+constexpr int v() { int n = 0; return match (3, case int m if (int h = 0; half(++m, h) && h == ++n + 1)) ? n : -1; }
+static_assert(u() == 4 && v() == 1);

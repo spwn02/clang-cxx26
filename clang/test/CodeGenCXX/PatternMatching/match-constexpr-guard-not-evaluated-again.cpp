@@ -37,3 +37,10 @@ template <class T> int g(T v) {
   return match constexpr (v) -> int { case auto m if (sizeof(m) == 4) => m; case auto m => m + 1; };
 }
 template int g(int);
+
+// The variable of a guard has its value of the execution in the test, too.
+// CHECK-LABEL: define {{.*}}i32 @_Z1dv(
+// CHECK-NOT: store i32 1,
+// CHECK: store i32 8,
+// CHECK: ret i32
+int d() { return match constexpr (3) -> int { case int m if (int q = ce() ? 7 : 8; q == 7) => 1; case _ if (int q = ce() ? 7 : 8; q == 8) => 8; case _ => 2; }; }
