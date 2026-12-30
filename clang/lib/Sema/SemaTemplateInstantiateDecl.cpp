@@ -8277,6 +8277,16 @@ NamedDecl *Sema::FindInstantiatedDecl(SourceLocation Loc, NamedDecl *D,
       !isa<ParmVarDecl>(D))
     return D;
   DeclContext *ParentDC = D->getDeclContext();
+  // A nested requirement that does not depend on a template parameter is
+  // checked where it is parsed, without template arguments. A variable of the
+  // template around it that it names (`requires sizeof(local) == 4;`) has no
+  // instantiation there: it is the variable itself.
+  if (!TemplateArgs.getNumLevels() && !TemplateArgs.isRewrite() &&
+      isa<VarDecl, BindingDecl>(D) && !isa<ParmVarDecl>(D) &&
+      ParentDC->isFunctionOrMethod() &&
+      !(CurrentInstantiationScope &&
+        CurrentInstantiationScope->getInstantiationOfIfExists(D)))
+    return D;
   // Determine whether our parent context depends on any of the template
   // arguments we're currently substituting.
   bool ParentDependsOnArgs = isDependentContextAtLevel(
