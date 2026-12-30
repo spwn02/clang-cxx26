@@ -2633,8 +2633,20 @@ namespace {
       }
       if (auto *CD = dyn_cast_if_present<ImplicitConceptSpecializationDecl>(
               LSI->Lambda->getLambdaContextDecl())) {
-        if (llvm::any_of(CD->getTemplateArguments(),
-                         [](const auto &TA) { return TA.isDependent(); }))
+        // (The type parameter that a return-type-requirement invents for the
+        // type of its expression is replaced when the requirement is checked,
+        // and no lambda in the arguments of the concept can name it.)
+        auto IsInvented = [](const TemplateArgument &TA) {
+          if (TA.getKind() != TemplateArgument::Type)
+            return false;
+          const auto *Parm = TA.getAsType()->getAs<TemplateTypeParmType>();
+          const TemplateTypeParmDecl *D = Parm ? Parm->getDecl() : nullptr;
+          return D && D->getLocation().isInvalid() && D->getIdentifier() &&
+                 D->getIdentifier()->isStr("expr-type");
+        };
+        if (llvm::any_of(CD->getTemplateArguments(), [&](const auto &TA) {
+              return TA.isDependent() && !IsInvented(TA);
+            }))
           return CXXRecordDecl::LambdaDependencyKind::LDK_AlwaysDependent;
       }
       return inherited::ComputeLambdaDependency(LSI);
