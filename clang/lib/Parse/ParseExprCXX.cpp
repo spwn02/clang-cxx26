@@ -6020,7 +6020,9 @@ Parser::ParseDeclarationPattern(bool AllowPackExpansion) {
 
     TypeSourceInfo *TInfo = nullptr;
     Actions.GetTypeFromParser(Type.get(), &TInfo);
-    if (!TInfo)
+    if (!TInfo || Actions.DiagnoseUnexpandedParameterPack(
+                      TInfo->getTypeLoc().getBeginLoc(), TInfo,
+                      Sema::UPPC_DeclarationType))
       return true;
     return Actions.ActOnTypePattern(TInfo);
   }

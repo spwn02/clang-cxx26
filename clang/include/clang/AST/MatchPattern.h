@@ -314,8 +314,9 @@ class TypePattern final : public MatchPattern {
 public:
   explicit TypePattern(TypeSourceInfo *TInfo)
       : MatchPattern(TypePatternClass), TInfo(TInfo) {
-    setDependence(
-        toExprDependenceForImpliedType(TInfo->getType()->getDependence()));
+    // The type is written here: a pack in it is expanded by what holds the
+    // match.
+    setDependence(toExprDependenceAsWritten(TInfo->getType()->getDependence()));
   }
 
   static bool classof(const MatchPattern *P) {
