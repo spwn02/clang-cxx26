@@ -1557,8 +1557,13 @@ Decl *TemplateDeclInstantiator::VisitTemplateParamObjectDecl(
 
 Decl *
 TemplateDeclInstantiator::VisitLabelDecl(LabelDecl *D) {
-  LabelDecl *Inst = LabelDecl::Create(SemaRef.Context, Owner, D->getLocation(),
-                                      D->getIdentifier());
+  // (A local label stays one, which a later substitution has to know.)
+  LabelDecl *Inst =
+      D->isGnuLocal()
+          ? LabelDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                              D->getIdentifier(), D->getBeginLoc())
+          : LabelDecl::Create(SemaRef.Context, Owner, D->getLocation(),
+                              D->getIdentifier());
   SemaRef.InstantiateAttrs(TemplateArgs, D, Inst, LateAttrs, StartingScope);
   Owner->addDecl(Inst);
   return Inst;
