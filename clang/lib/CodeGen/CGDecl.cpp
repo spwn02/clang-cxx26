@@ -30,6 +30,8 @@
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclOpenACC.h"
 #include "clang/AST/DeclOpenMP.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/Basic/CodeGenOptions.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/CodeGen/CGFunctionInfo.h"
@@ -2021,6 +2023,247 @@ void CodeGenFunction::emitZeroOrPatternForAutoVarInit(QualType type,
   }
 }
 
+namespace {
+/// Looks at the initializer of a variable with constant initialization: does
+/// it use an immediate function, whose calls cannot be emitted, and which
+/// temporaries does the variable extend?
+struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
+  const VarDecl &D;
+  bool UsesImmediateFunction = false;
+  llvm::SmallVector<const MaterializeTemporaryExpr *, 4> Temporaries;
+
+  ConstantInitVisitor(const VarDecl &D) : D(D) {
+    ShouldVisitLambdaBody = false;
+  }
+
+  bool TraverseConstantExpr(const ConstantExpr *E) override {
+    // (The value is emitted.)
+    return E->hasAPValueResult() ||
+           ConstDynamicRecursiveASTVisitor::TraverseConstantExpr(E);
+  }
+  bool TraverseCXXDefaultInitExpr(const CXXDefaultInitExpr *E) override {
+    return TraverseStmt(E->getExpr());
+  }
+  bool TraverseCXXDefaultArgExpr(const CXXDefaultArgExpr *E) override {
+    return TraverseStmt(E->getExpr());
+  }
+  bool VisitDeclRefExpr(const DeclRefExpr *E) override {
+    note(E->getDecl());
+    return true;
+  }
+  bool VisitMemberExpr(const MemberExpr *E) override {
+    note(E->getMemberDecl());
+    return true;
+  }
+  bool VisitCXXConstructExpr(const CXXConstructExpr *E) override {
+    note(E->getConstructor());
+    return true;
+  }
+  bool
+  VisitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *E) override {
+    if (E->getStorageDuration() == SD_Automatic && E->getExtendingDecl() == &D)
+      Temporaries.push_back(E);
+    return true;
+  }
+
+private:
+  void note(const Decl *Used) {
+    if (const auto *FD = dyn_cast<FunctionDecl>(Used))
+      UsesImmediateFunction |= FD->isImmediateFunction();
+  }
+};
+
+/// The address of a local object within a constant value.
+struct LocalAddress {
+  CharUnits Offset;
+  APValue Value;
+  QualType Type;
+};
+} // namespace
+
+/// Replaces the addresses of local objects in Value, which is at Offset, by
+/// null, and adds them to Addresses. Returns false for a value that it does
+/// not handle.
+static bool splitLocalAddresses(const ASTContext &Ctx, APValue &Value,
+                                QualType T, CharUnits Offset,
+                                SmallVectorImpl<LocalAddress> &Addresses) {
+  if (!Value.containsAutomaticObject())
+    return true;
+  if (Value.isLValue()) {
+    if (T.getPointerAuth() || !(T->isPointerType() || T->isReferenceType()))
+      return false;
+    Addresses.push_back({Offset, Value, T});
+    Value = APValue(static_cast<const ValueDecl *>(nullptr), CharUnits::Zero(),
+                    APValue::NoLValuePath(), /*IsNullPtr=*/true);
+    return true;
+  }
+  if (Value.isArray()) {
+    const ConstantArrayType *AT = Ctx.getAsConstantArrayType(T);
+    if (!AT)
+      return false;
+    QualType Elt = AT->getElementType();
+    CharUnits Size = Ctx.getTypeSizeInChars(Elt);
+    unsigned NumInit = Value.getArrayInitializedElts();
+    for (unsigned I = 0; I != NumInit; ++I)
+      if (!splitLocalAddresses(Ctx, Value.getArrayInitializedElt(I), Elt,
+                               Offset + Size * I, Addresses))
+        return false;
+    if (Value.hasArrayFiller() &&
+        Value.getArrayFiller().containsAutomaticObject()) {
+      APValue Filler = Value.getArrayFiller();
+      for (unsigned I = NumInit, N = Value.getArraySize(); I != N; ++I) {
+        Value.getArrayFiller() = Filler;
+        if (!splitLocalAddresses(Ctx, Value.getArrayFiller(), Elt,
+                                 Offset + Size * I, Addresses))
+          return false;
+      }
+    }
+    return true;
+  }
+  const auto *RD = T->getAsRecordDecl();
+  if (!RD)
+    return false;
+  const ASTRecordLayout &Layout = Ctx.getASTRecordLayout(RD);
+  auto FieldOffset = [&](const FieldDecl *FD) {
+    return Offset +
+           Ctx.toCharUnitsFromBits(Layout.getFieldOffset(FD->getFieldIndex()));
+  };
+  if (Value.isUnion()) {
+    const FieldDecl *FD = Value.getUnionField();
+    return splitLocalAddresses(Ctx, Value.getUnionValue(), FD->getType(),
+                               FieldOffset(FD), Addresses);
+  }
+  if (!Value.isStruct())
+    return false;
+  if (const auto *CRD = dyn_cast<CXXRecordDecl>(RD)) {
+    if (CRD->getNumVBases())
+      return false;
+    unsigned I = 0;
+    for (const CXXBaseSpecifier &Base : CRD->bases())
+      if (!splitLocalAddresses(Ctx, Value.getStructBase(I++), Base.getType(),
+                               Offset +
+                                   Layout.getBaseClassOffset(
+                                       Base.getType()->getAsCXXRecordDecl()),
+                               Addresses))
+        return false;
+  }
+  for (const FieldDecl *FD : RD->fields())
+    if (!splitLocalAddresses(Ctx, Value.getStructField(FD->getFieldIndex()),
+                             FD->getType(), FieldOffset(FD), Addresses))
+      return false;
+  return true;
+}
+
+/// Since C++26 a constant can refer to local objects, so that the variable is
+/// initialized at run time. An initializer that uses an immediate function
+/// cannot be emitted as an expression: its calls have no value of their own,
+/// and the value of the variable may depend on them in any way. Emit the value
+/// of the variable, and those of the temporaries that it extends, instead.
+bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
+                                                        Address Loc) {
+  if (!getLangOpts().CPlusPlus26 || getLangOpts().ObjCAutoRefCount ||
+      !D.hasConstantInitialization())
+    return false;
+  const APValue *Value = D.evaluateValue();
+  if (!Value || !Value->containsAutomaticObject())
+    return false;
+  ConstantInitVisitor Init(D);
+  Init.TraverseStmt(D.getInit());
+  if (!Init.UsesImmediateFunction)
+    return false;
+
+  struct Object {
+    QualType Type;
+    APValue Value;
+    llvm::Constant *Constant = nullptr;
+    SmallVector<LocalAddress, 2> Addresses;
+    const MaterializeTemporaryExpr *Temporary;
+  };
+  SmallVector<Object, 4> Objects;
+  for (const MaterializeTemporaryExpr *M : Init.Temporaries) {
+    // (A temporary that the evaluation did not create has no value.)
+    const APValue *V = M->getOrCreateValue(/*MayCreate=*/false);
+    if (!V || V->isAbsent())
+      continue;
+    const Expr *E = M->getSubExpr()->skipRValueSubobjectAdjustments();
+    Objects.push_back({E->getType(), *V, nullptr, {}, M});
+  }
+  Objects.push_back({D.getType(), *Value, nullptr, {}, nullptr});
+
+  auto IsKnown = [&](APValue::LValueBase Base) {
+    if (const auto *VD = Base.dyn_cast<const ValueDecl *>())
+      return !VD->hasAttr<BlocksAttr>() && !VD->getType()->isReferenceType() &&
+             (VD == &D || LocalDeclMap.count(VD));
+    const auto *M = dyn_cast_or_null<MaterializeTemporaryExpr>(
+        Base.dyn_cast<const Expr *>());
+    return M && (LocalExtendedTemporaries.count(M) ||
+                 llvm::any_of(Objects, [&](const Object &O) {
+                   return O.Temporary == M;
+                 }));
+  };
+  // Nothing is emitted before it is clear that everything can be.
+  for (Object &O : Objects) {
+    if (!splitLocalAddresses(getContext(), O.Value, O.Type, CharUnits::Zero(),
+                             O.Addresses) ||
+        !llvm::all_of(O.Addresses, [&](const LocalAddress &A) {
+          return IsKnown(A.Value.getLValueBase());
+        }))
+      return false;
+    if (O.Type->isReferenceType() || O.Type->isPointerType())
+      if (!O.Addresses.empty())
+        continue;
+    O.Constant =
+        ConstantEmitter(*this).tryEmitAbstractForMemory(O.Value, O.Type);
+    if (!O.Constant)
+      return false;
+  }
+
+  PGO->markStmtMaybeUsed(D.getInit());
+  for (const Object &O : Objects)
+    if (O.Temporary) {
+      RawAddress Alloca = Address::invalid();
+      RawAddress Temp = CreateMemTemp(O.Type, "ref.tmp", &Alloca);
+      if (EmitLifetimeStart(Alloca.getPointer()))
+        pushFullExprCleanup<CallLifetimeEnd>(NormalEHLifetimeMarker, Alloca);
+      LocalExtendedTemporaries.insert_or_assign(O.Temporary, Temp);
+    }
+  for (const Object &O : Objects) {
+    Address Dst =
+        O.Temporary ? Address(LocalExtendedTemporaries.at(O.Temporary)) : Loc;
+    bool IsVolatile = O.Type.isVolatileQualified();
+    if (O.Constant)
+      emitStoresForConstant(D, Dst, IsVolatile, O.Constant,
+                            /*IsAutoInit=*/false);
+    for (const LocalAddress &A : O.Addresses) {
+      APValue::LValueBase Base = A.Value.getLValueBase();
+      Address Target = Address::invalid();
+      if (const auto *VD = Base.dyn_cast<const ValueDecl *>())
+        Target = VD == &D ? Loc : GetAddrOfLocalVar(cast<VarDecl>(VD));
+      else
+        Target = LocalExtendedTemporaries.at(
+            cast<MaterializeTemporaryExpr>(Base.get<const Expr *>()));
+      auto AtOffset = [&](Address Base, CharUnits Offset) {
+        Base = Base.withElementType(Int8Ty);
+        return Offset.isZero()
+                   ? Base
+                   : Builder.CreateConstInBoundsByteGEP(Base, Offset);
+      };
+      Target = AtOffset(Target, A.Value.getLValueOffset());
+      Address Slot = AtOffset(Dst, A.Offset);
+      llvm::Value *Pointer = Target.emitRawPointer(*this);
+      llvm::Type *SlotTy = ConvertTypeForMem(A.Type);
+      if (Pointer->getType() != SlotTy)
+        Pointer = Builder.CreateAddrSpaceCast(Pointer, SlotTy);
+      Builder.CreateStore(Pointer, Slot.withElementType(SlotTy),
+                          IsVolatile || A.Type.isVolatileQualified());
+    }
+    if (O.Temporary)
+      if (QualType::DestructionKind DK = O.Type.isDestructedType())
+        pushDestroy(DK, Dst, O.Type);
+  }
+  return true;
+}
+
 void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
   assert(emission.Variable && "emission was not valid!");
 
@@ -2139,6 +2382,10 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
           constant, LoadType, llvm::APInt::getZero(32), CGM.getDataLayout());
     }
   }
+
+  if (!constant && !emission.IsEscapingByRef &&
+      tryEmitConstantWithLocalAddresses(D, Loc))
+    return;
 
   if (!constant) {
     if (trivialAutoVarInit !=

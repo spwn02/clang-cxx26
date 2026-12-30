@@ -602,6 +602,8 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
   // Create and initialize the reference temporary.
   RawAddress Alloca = Address::invalid();
   RawAddress Object = createReferenceTemporary(*this, M, E, &Alloca);
+  if (getLangOpts().CPlusPlus26 && M->getStorageDuration() == SD_Automatic)
+    LocalExtendedTemporaries.insert_or_assign(M, Object);
   if (auto *Var = dyn_cast<llvm::GlobalVariable>(
           Object.getPointer()->stripPointerCasts())) {
     llvm::Type *TemporaryType = ConvertTypeForMem(E->getType());

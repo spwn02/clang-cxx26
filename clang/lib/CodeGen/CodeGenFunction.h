@@ -1632,6 +1632,11 @@ private:
   /// decls.
   DeclMapTy LocalDeclMap;
 
+  /// The objects of the lifetime-extended temporaries of this function (C++26:
+  /// the constant value of a later variable can refer to one).
+  llvm::DenseMap<const MaterializeTemporaryExpr *, RawAddress>
+      LocalExtendedTemporaries;
+
   /// If set, where to keep LocalDeclMap as it is before the first test of the
   /// match pattern that is emitted.
   std::optional<DeclMapTy> *LocalsBeforeMatchTest = nullptr;
@@ -3053,6 +3058,8 @@ private:
   /// CGDecl helper.
   void emitStoresForConstant(const VarDecl &D, Address Loc, bool isVolatile,
                              llvm::Constant *constant, bool IsAutoInit);
+  /// CGDecl helper.
+  bool tryEmitConstantWithLocalAddresses(const VarDecl &D, Address Loc);
   /// CGDecl helper.
   void emitStoresForZeroInit(const VarDecl &D, Address Loc, bool isVolatile);
   /// CGDecl helper.
