@@ -1591,6 +1591,18 @@ ExprResult Sema::ActOnCXXBuiltinInject(SourceLocation KwLoc,
                                        KwLoc, LParenLoc, RParenLoc, TargetNS);
 }
 
+/// The text of a pointer or array argument is read as narrow characters; one
+/// of a wide, char16_t or char32_t literal cannot be.
+static bool diagnoseNonNarrowString(Sema &S, const Expr *Arg, QualType T) {
+  QualType Elem = T->isPointerType() ? T->getPointeeType()
+                                     : S.Context.getBaseElementType(T);
+  if (Elem->isCharType() || Elem->isChar8Type())
+    return false;
+  S.Diag(Arg->getExprLoc(), diag::err_user_defined_msg_invalid)
+      << /*StringEvaluationContext::StaticAssert=*/0;
+  return true;
+}
+
 ExprResult Sema::ActOnCXXBuiltinReportTokens(SourceLocation KwLoc,
                                              SourceLocation LParenLoc,
                                              ArrayRef<Expr *> Args,
@@ -1610,7 +1622,10 @@ ExprResult Sema::ActOnCXXBuiltinReportTokens(SourceLocation KwLoc,
     QualType T = Msg->getType().getNonReferenceType();
 
     // String-literal / pointer / array args evaluate directly.
-    if (!T->isPointerType() && !T->isArrayType()) {
+    if (T->isPointerType() || T->isArrayType()) {
+      if (diagnoseNonNarrowString(*this, Msg, T))
+        return ExprError();
+    } else {
       // Class type: must have data() returning const char* and size() returning
       // size_t (matching static_assert user-defined message rules).
       auto *RD = T->getAsCXXRecordDecl();
@@ -1621,6 +1636,8 @@ ExprResult Sema::ActOnCXXBuiltinReportTokens(SourceLocation KwLoc,
       }
 
       SourceLocation Loc = Msg->getBeginLoc();
+      if (RequireCompleteType(Loc, T, diag::err_incomplete_type))
+        return ExprError();
       auto FindMember = [&](StringRef Name) -> std::optional<LookupResult> {
         DeclarationName DN = PP.getIdentifierInfo(Name);
         LookupResult R(*this, DN, Loc, Sema::LookupMemberName);
@@ -1706,9 +1723,13 @@ ExprResult Sema::ActOnCXXBuiltinId(SourceLocation KwLoc,
     QualType T = Arg->getType().getNonReferenceType();
 
     // Integer and string-literal / pointer / array args evaluate directly.
-    if (T->isIntegralOrEnumerationType() || T->isPointerType() ||
-        T->isArrayType())
+    if (T->isIntegralOrEnumerationType())
       continue;
+    if (T->isPointerType() || T->isArrayType()) {
+      if (diagnoseNonNarrowString(*this, Arg, T))
+        return ExprError();
+      continue;
+    }
 
     // Class type: must have data() returning const char* and size() returning
     // size_t (matching static_assert user-defined message rules).
@@ -1720,6 +1741,8 @@ ExprResult Sema::ActOnCXXBuiltinId(SourceLocation KwLoc,
     }
 
     SourceLocation Loc = Arg->getBeginLoc();
+    if (RequireCompleteType(Loc, T, diag::err_incomplete_type))
+      return ExprError();
     auto FindMember = [&](StringRef Name) -> std::optional<LookupResult> {
       DeclarationName DN = PP.getIdentifierInfo(Name);
       LookupResult R(*this, DN, Loc, Sema::LookupMemberName);
@@ -1798,9 +1821,13 @@ ExprResult Sema::ActOnCXXBuiltinStrLiteral(SourceLocation KwLoc,
     QualType T = Arg->getType().getNonReferenceType();
 
     // Integer and string-literal / pointer / array args evaluate directly.
-    if (T->isIntegralOrEnumerationType() || T->isPointerType() ||
-        T->isArrayType())
+    if (T->isIntegralOrEnumerationType())
       continue;
+    if (T->isPointerType() || T->isArrayType()) {
+      if (diagnoseNonNarrowString(*this, Arg, T))
+        return ExprError();
+      continue;
+    }
 
     // Class type: must have data() returning const char* and size() returning
     // size_t (matching static_assert user-defined message rules).
@@ -1812,6 +1839,8 @@ ExprResult Sema::ActOnCXXBuiltinStrLiteral(SourceLocation KwLoc,
     }
 
     SourceLocation Loc = Arg->getBeginLoc();
+    if (RequireCompleteType(Loc, T, diag::err_incomplete_type))
+      return ExprError();
     auto FindMember = [&](StringRef Name) -> std::optional<LookupResult> {
       DeclarationName DN = PP.getIdentifierInfo(Name);
       LookupResult R(*this, DN, Loc, Sema::LookupMemberName);
@@ -1899,9 +1928,13 @@ ExprResult Sema::ActOnCXXBuiltinTokenize(SourceLocation KwLoc,
     QualType T = Arg->getType().getNonReferenceType();
 
     // Integer and string-literal / pointer / array args evaluate directly.
-    if (T->isIntegralOrEnumerationType() || T->isPointerType() ||
-        T->isArrayType())
+    if (T->isIntegralOrEnumerationType())
       continue;
+    if (T->isPointerType() || T->isArrayType()) {
+      if (diagnoseNonNarrowString(*this, Arg, T))
+        return ExprError();
+      continue;
+    }
 
     // Class type: must have data() returning const char* and size() returning
     // size_t (matching static_assert user-defined message rules).
@@ -1913,6 +1946,8 @@ ExprResult Sema::ActOnCXXBuiltinTokenize(SourceLocation KwLoc,
     }
 
     SourceLocation Loc = Arg->getBeginLoc();
+    if (RequireCompleteType(Loc, T, diag::err_incomplete_type))
+      return ExprError();
     auto FindMember = [&](StringRef Name) -> std::optional<LookupResult> {
       DeclarationName DN = PP.getIdentifierInfo(Name);
       LookupResult R(*this, DN, Loc, Sema::LookupMemberName);
