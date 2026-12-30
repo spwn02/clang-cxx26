@@ -326,6 +326,10 @@ bool Parser::isNotExpressionStart() {
       K == tok::kw_if   || K == tok::kw_else  ||
       K == tok::kw_goto || K == tok::kw_try)
     return true;
+  // A match is an expression, although the identifier can name no declaration.
+  if (isPrefixMatchTestExpression() ||
+      isPrefixMatchSelection(/*StatementContext=*/false))
+    return false;
   // If this is a decl-specifier, we can't be at the start of an expression.
   return isKnownToBeDeclarationSpecifier();
 }
