@@ -702,6 +702,14 @@ __macro cls(token_sequence m) { return @@{ struct \(m) { int v; }; }; }
 __macro var(token_sequence m) { return @@{ int \(m) = 5; }; }
 __macro enu(token_sequence m) { return @@{ enum \(m) { aa }; }; }
 __macro fld(token_sequence m) { return @@{ struct Q { int \(m); }; }; }
+__macro init(token_sequence m, token_sequence e) { return @@{ int \(m) = \(e); }; }
+__macro typed(token_sequence m, int x) { return @@{ int \(m) = \(x); }; }
+__macro type(token_sequence m, token_sequence t) { return @@{ \(t) \(m) = 5; }; }
+__macro one(token_sequence m) { return @@{ enum { \(m) }; }; }
+__macro bind(token_sequence m) { return @@{ int a[2]{}; auto [\(m), y] = a; }; }
+__macro ifs(token_sequence m) { return @@{ if (true) { int \(m) = 1; } }; }
+__macro par(token_sequence m) { return @@{ int g(int \(m)); }; }
+__macro body(token_sequence b) { return b; }
 __macro wrap(token_sequence m) { return @@{ fin!(\(m)); }; }
 __macro wrap2(token_sequence m) { return @@{ wrap!(\(m)); }; }
 )cpp";
@@ -716,6 +724,19 @@ __macro wrap2(token_sequence m) { return @@{ wrap!(\(m)); }; }
            Case{"void f() { enu!(^Name); Name n; }", "EnumDecl"},
            Case{"void f() { fld!(^Name); Q q; }", "FieldDecl"},
            Case{"void f() { f^in!(Name); Name n; }", "CXXMacroInvocationExpr"},
+           Case{"int f() { init!(^Name, 3); return Name; }", "VarDecl"},
+           Case{"int f() { init!(Name, ^3); return Name; }", "IntegerLiteral"},
+           Case{"int f(int p) { init!(n, ^p); return n; }", "DeclRefExpr"},
+           Case{"int f() { typed!(^Name, 3); return Name; }", "VarDecl"},
+           Case{"int f() { type!(^Name, long); return Name; }", "VarDecl"},
+           Case{"int f() { one!(^Name); return Name; }", "EnumConstantDecl"},
+           Case{"int f() { bind!(^Name); return Name; }", "BindingDecl"},
+           Case{"void f() { ifs!(^Name); }", "VarDecl"},
+           Case{"void f() { par!(^Name); }", "ParmVarDecl"},
+           Case{"int f() { body!(int ^Name = 1;); return Name; }", "VarDecl"},
+           Case{"void f(int p) { body!({ ^p += 1; }); }", "DeclRefExpr"},
+           Case{"void f(int p) { body!({ p += 1; }^); }",
+                "CXXMacroInvocationExpr"},
            Case{"wrap!(^Name); Name n;", "CXXRecordDecl"},
            Case{"wrap2!(^Name); Name n;", "CXXRecordDecl"},
            Case{"namespace n { wrap!(^Name); }", "CXXRecordDecl"},

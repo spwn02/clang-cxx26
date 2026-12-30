@@ -612,7 +612,8 @@ bool isImplicit(const Stmt *S) {
 
 // The invocation that the marker of a declaration macro invocation records,
 // if N is that marker (a ConstevalBlockDecl: an expanded invocation, or one
-// deferred to instantiation) or its invocation (whose parent is the marker).
+// deferred to instantiation) or its invocation (whose parent is the marker),
+// or the marker statement of an invocation in a function body.
 const CXXMacroInvocationExpr *declMacroInvocation(const DynTypedNode &N,
                                                   const DynTypedNode *Parent) {
   auto InvocationOf = [](const ConstevalBlockDecl *D) {
@@ -621,9 +622,18 @@ const CXXMacroInvocationExpr *declMacroInvocation(const DynTypedNode &N,
   };
   if (const auto *D = N.get<ConstevalBlockDecl>())
     return InvocationOf(D);
-  if (const auto *E = N.get<CXXMacroInvocationExpr>())
-    if (Parent && InvocationOf(Parent->get<ConstevalBlockDecl>()) == E)
+  if (const auto *E = N.get<CXXMacroInvocationExpr>(); E && Parent) {
+    if (InvocationOf(Parent->get<ConstevalBlockDecl>()) == E)
       return E;
+    // In a function body the invocation is a statement before the statements
+    // that the macro makes. It stands for nothing: `(void)0` at the `(`.
+    if (Parent->get<CompoundStmt>() && E->isResolved())
+      if (const auto *Void = dyn_cast<ImplicitCastExpr>(E->getExpansion());
+          Void && Void->getCastKind() == CK_ToVoid)
+        if (const auto *Zero = dyn_cast<IntegerLiteral>(Void->getSubExpr());
+            Zero && Zero->getLocation() == E->getLParenLoc())
+          return E;
+  }
   return nullptr;
 }
 
@@ -836,6 +846,15 @@ private:
     if (llvm::any_of(getAttributes(N),
                      [](const Attr *A) { return !A->isImplicit(); }))
       return false;
+    // A declaration in a function body can have a name that lies apart from
+    // the statement, as the declaration itself.
+    if (const auto *DS = N.get<DeclStmt>())
+      if (llvm::any_of(DS->decls(), [&](const Decl *D) {
+            DynTypedNode DN = DynTypedNode::create(*D);
+            SourceRange Name = earlySourceRange(DN);
+            return isRawArgumentName(DN, Name) && SelChecker.mayHit(Name);
+          }))
+        return false;
     SourceRange Early = earlySourceRange(N);
     if (!SelChecker.mayHit(S) &&
         !(isRawArgumentName(N, Early) && SelChecker.mayHit(Early))) {
@@ -897,15 +916,13 @@ private:
                    N.Selected);
     // The declarations the macro makes follow the marker, so its argument
     // tokens are released only when its parent pops.
-    const CXXMacroInvocationExpr *Marker = nullptr;
-    if (N.ASTNode.get<ConstevalBlockDecl>())
-      Marker = declMacroInvocation(N.ASTNode, /*Parent=*/nullptr);
-    else if (N.Parent && N.Parent->ASTNode.get<CompoundStmt>())
-      Marker = N.ASTNode.get<CXXMacroInvocationExpr>();
-    if (const CXXMacroInvocationExpr *Invocation = Marker)
-      InvocationArguments.emplace_back(
-          N.Parent,
-          SourceRange(Invocation->getLParenLoc(), Invocation->getRParenLoc()));
+    if (N.Parent && (N.ASTNode.get<ConstevalBlockDecl>() ||
+                     N.Parent->ASTNode.get<CompoundStmt>()))
+      if (const CXXMacroInvocationExpr *Invocation =
+              declMacroInvocation(N.ASTNode, &N.Parent->ASTNode))
+        InvocationArguments.emplace_back(
+            N.Parent, SourceRange(Invocation->getLParenLoc(),
+                                  Invocation->getRParenLoc()));
     if (N.Selected == NoTokens)
       N.Selected = SelectionTree::Unselected;
     if (N.Selected || !N.Children.empty()) {
@@ -993,23 +1010,6 @@ private:
             SM.isBeforeInTranslationUnit(End, Name));
   }
 
-  // Adds the names that D and its members have from argument tokens of the
-  // macro invocation with the range Invocation.
-  void collectArgumentNames(const Decl *D, SourceRange Invocation,
-                            llvm::DenseSet<SourceLocation> &Names) {
-    if (D->isImplicit())
-      return;
-    DynTypedNode N = DynTypedNode::create(*D);
-    SourceRange Early = earlySourceRange(N);
-    if (isRawArgumentName(N, Early) &&
-        SM.isPointWithin(Early.getBegin(), Invocation.getBegin(),
-                         Invocation.getEnd()))
-      Names.insert(Early.getBegin());
-    if (const auto *TD = dyn_cast<TagDecl>(D))
-      for (const Decl *Member : TD->decls())
-        collectArgumentNames(Member, Invocation, Names);
-  }
-
   // Claim tokens for N, after processing its children.
   // By default this claims all unclaimed tokens in getSourceRange().
   // We override this if we want to claim fewer tokens (e.g. there are gaps).
@@ -1027,30 +1027,6 @@ private:
           Result);
       claimRange(Invocation->getRParenLoc(), Result);
       return;
-    }
-    // In a function body the marker is a statement. It claims its arguments,
-    // except the names of declarations that the macro makes.
-    if (const auto *Invocation = N.get<CXXMacroInvocationExpr>()) {
-      llvm::DenseSet<SourceLocation> Names;
-      if (const auto *Body = Parent ? Parent->get<CompoundStmt>() : nullptr;
-          Body && SelChecker.mayHit(Invocation->getSourceRange()))
-        for (const Stmt *S : Body->body())
-          if (const auto *DS = dyn_cast<DeclStmt>(S))
-            for (const Decl *D : DS->decls())
-              collectArgumentNames(D, Invocation->getSourceRange(), Names);
-      if (!Names.empty()) {
-        for (llvm::ArrayRef<syntax::Token> Rest =
-                 TokenBuf.expandedTokens(Invocation->getSourceRange());
-             !Rest.empty();) {
-          auto Piece = Rest.take_until([&](const syntax::Token &T) {
-            return Names.contains(T.location());
-          });
-          if (!Piece.empty())
-            claimTokens(Piece, Result);
-          Rest = Rest.drop_front(std::min(Rest.size(), Piece.size() + 1));
-        }
-        return;
-      }
     }
     // CXXConstructExpr often shows implicit construction, like `string s;`.
     // Don't associate any tokens with it unless there's some syntax like {}.
