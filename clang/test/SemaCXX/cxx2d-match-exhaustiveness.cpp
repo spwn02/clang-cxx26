@@ -812,14 +812,14 @@ int missing_empty_alternative(Choice choice) {
 }
 
 int missing_projected_alternative(Choice choice) {
-  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { bool }}}
+  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { .flag: _ }}}
     case { .number: _ } => 1;
     case {} => 2;
   };
 }
 
 int missing_projected_integer_alternative(Choice choice) {
-  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { int }}}
+  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { .number: _ }}}
     case { .flag: _ } => 0;
     case {} => 2;
   };
@@ -831,14 +831,14 @@ struct ChoiceProduct {
 };
 
 int missing_projected_alternative_in_product(ChoiceProduct value) {
-  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: [{ int }, false]}}
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: [{ .number: _ }, false]}}
     case [{ .flag: _ }, _] => 0;
     case [{}, _] => 1;
   };
 }
 
 int missing_projected_alternative_value(Choice choice) {
-  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { false }}}
+  return match (choice) { // expected-error {{match expression is not exhaustive; example of a missing case: { .flag: false }}}
     case { .flag: true } => 0;
     case { .number: _ } => 1;
     case {} => 2;

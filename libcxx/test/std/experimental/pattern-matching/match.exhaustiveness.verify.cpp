@@ -31,6 +31,7 @@ int dependent_maybe_useful_alternative(V value) {
   return match (value) {
     case { int } => 0;
     case { std::string } => 1;
+    // expected-warning@+1 {{match case is never selected: its pattern does not apply to the subject in any instantiation}}
     case { char character } => static_cast<int>(character);
   };
 }

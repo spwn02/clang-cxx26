@@ -579,6 +579,8 @@ struct MatchPatternInfo {
   MatchProjection *Projection = nullptr;
   QualType CheckedSubjectType;
   QualType AlternativeTraitsType;
+  // The type of the discriminator, whose members are the names of the states.
+  QualType AlternativeIndexType;
   ArrayRef<QualType> AlternativeTypes;
   ArrayRef<unsigned char> ProjectableAlternatives;
   ArrayRef<unsigned char> EmptyAlternatives;

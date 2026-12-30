@@ -682,6 +682,64 @@ lookupAlternativeName(Sema &S, SourceLocation Loc, QualType SubjectType,
   return static_cast<unsigned>(Index);
 }
 
+static void collectAlternativeNames(DeclContext *DC,
+                                    SmallVectorImpl<IdentifierInfo *> &Names) {
+  for (Decl *D : DC->decls()) {
+    // The enumerators of an unscoped enumeration are members of the class.
+    if (auto *Enum = dyn_cast<EnumDecl>(D); Enum && DC->isRecord()) {
+      if (!Enum->isScoped())
+        collectAlternativeNames(Enum, Names);
+      continue;
+    }
+    auto *Value = dyn_cast<ValueDecl>(D);
+    if (!Value || !Value->getIdentifier())
+      continue;
+    if (auto *Var = dyn_cast<VarDecl>(Value);
+        Var ? Var->isStaticDataMember() : isa<EnumConstantDecl>(Value))
+      Names.push_back(Value->getIdentifier());
+  }
+  if (auto *Record = dyn_cast<CXXRecordDecl>(DC))
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (auto *BaseRecord = Base.getType()->getAsCXXRecordDecl();
+          BaseRecord && BaseRecord->hasDefinition())
+        collectAlternativeNames(BaseRecord->getDefinition(), Names);
+}
+
+IdentifierInfo *Sema::getAlternativeStateName(SourceLocation Loc,
+                                              QualType TraitsType,
+                                              QualType IndexType, unsigned Size,
+                                              unsigned Index) {
+  if (TraitsType.isNull() || IndexType.isNull())
+    return nullptr;
+  if (TraitsType->isPointerType())
+    return PP.getIdentifierInfo(Index ? "value" : "null");
+
+  SmallVector<IdentifierInfo *, 8> Names;
+  if (EnumDecl *Enum = IndexType->getAsEnumDecl())
+    collectAlternativeNames(Enum->getDefinitionOrSelf(), Names);
+  else if (CXXRecordDecl *Record = IndexType->getAsCXXRecordDecl();
+           Record && Record->hasDefinition())
+    collectAlternativeNames(Record->getDefinition(), Names);
+
+  // The lookup of a pattern decides which of them select the state.
+  AlternativeTraitsInfo Info;
+  Info.Type = TraitsType;
+  Info.IndexType = IndexType;
+  Info.Size = Size;
+  for (IdentifierInfo *Name : Names) {
+    if (isReservedInAllContexts(Name->isReserved(getLangOpts())))
+      continue;
+    EnterExpressionEvaluationContext Unevaluated(
+        *this, ExpressionEvaluationContext::Unevaluated);
+    SFINAETrap Trap(*this, /*ForValidityCheck=*/true);
+    std::optional<unsigned> Named =
+        lookupAlternativeName(*this, Loc, TraitsType, Info, Name);
+    if (Named == Index && !Trap.hasErrorOccurred())
+      return Name;
+  }
+  return nullptr;
+}
+
 static std::optional<unsigned>
 lookupParameterizedAlternativeName(Sema &S, QualType SubjectType,
                                    const AlternativeTraitsInfo &Info,
@@ -986,6 +1044,7 @@ static void storeAlternativeTraitsInfo(Sema &S, MatchPatternInfo &PatternInfo,
                           SelectedAlternatives);
 
   PatternInfo.AlternativeTraitsType = Traits.Type;
+  PatternInfo.AlternativeIndexType = Traits.IndexType;
   PatternInfo.AlternativeTypes =
       ArrayRef(AlternativeTypes, Traits.ProjectionTypes.size());
   PatternInfo.ProjectableAlternatives = CopyFlags(Traits.Projectable);

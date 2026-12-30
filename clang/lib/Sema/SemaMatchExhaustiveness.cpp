@@ -47,6 +47,7 @@ struct CtorKey {
   unsigned Arity = 0;
   SmallVector<QualType, 4> FieldTypes;
   QualType AlternativeOwnerType;
+  QualType AlternativeIndexType;
   unsigned AlternativeIndex = 0;
   SmallVector<QualType, 4> AlternativeTypes;
   SmallVector<unsigned char, 4> ProjectableAlternatives;
@@ -108,7 +109,8 @@ struct CtorKey {
     return C;
   }
 
-  static CtorKey alternativeCtor(QualType OwnerType, unsigned Index,
+  static CtorKey alternativeCtor(QualType OwnerType, QualType IndexType,
+                                 unsigned Index,
                                  ArrayRef<QualType> Types,
                                  ArrayRef<unsigned char> Projectable,
                                  ArrayRef<unsigned char> Empty,
@@ -117,6 +119,7 @@ struct CtorKey {
     CtorKey C;
     C.K = Alternative;
     C.AlternativeOwnerType = OwnerType;
+    C.AlternativeIndexType = IndexType;
     C.AlternativeIndex = Index;
     C.AlternativeTypes.append(Types.begin(), Types.end());
     C.ProjectableAlternatives.append(Projectable.begin(), Projectable.end());
@@ -420,7 +423,8 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
       for (unsigned Index : Info->SelectedAlternatives)
         Results.push_back(CoveragePattern::ctor(
             CtorKey::alternativeCtor(
-                Info->AlternativeTraitsType, Index, Info->AlternativeTypes,
+                Info->AlternativeTraitsType, Info->AlternativeIndexType, Index,
+                Info->AlternativeTypes,
                 Info->ProjectableAlternatives, Info->EmptyAlternatives,
                 Info->AlternativeValues, Info->IsExhaustive,
                 Info->HasParameterizedIndexName),
@@ -528,7 +532,8 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
     CoveragePatterns Results;
     for (unsigned Index : Info->SelectedAlternatives) {
       CtorKey C = CtorKey::alternativeCtor(
-          Info->AlternativeTraitsType, Index, Info->AlternativeTypes,
+          Info->AlternativeTraitsType, Info->AlternativeIndexType, Index,
+                Info->AlternativeTypes,
           Info->ProjectableAlternatives, Info->EmptyAlternatives,
           Info->AlternativeValues, Info->IsExhaustive,
           Info->HasParameterizedIndexName);
@@ -574,7 +579,8 @@ CoveragePattern makeAlternativeDomainPattern(
     const MatchPatternInfo &Info, unsigned Index,
     std::optional<CoveragePattern> Field, SourceLocation Loc) {
   CtorKey C = CtorKey::alternativeCtor(
-      Info.AlternativeTraitsType, Index, Info.AlternativeTypes,
+      Info.AlternativeTraitsType, Info.AlternativeIndexType, Index,
+      Info.AlternativeTypes,
       Info.ProjectableAlternatives, Info.EmptyAlternatives,
       Info.AlternativeValues, Info.IsExhaustive,
       Info.HasParameterizedIndexName);
@@ -923,7 +929,8 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
       return false;
     for (unsigned I = 0; I < P.C.AlternativeTypes.size(); ++I)
       Ctors.push_back(CtorKey::alternativeCtor(
-          P.C.AlternativeOwnerType, I, P.C.AlternativeTypes,
+          P.C.AlternativeOwnerType, P.C.AlternativeIndexType, I,
+          P.C.AlternativeTypes,
           P.C.ProjectableAlternatives, P.C.EmptyAlternatives,
           P.C.AlternativeValues, P.C.IsExhaustive,
           P.C.HasParameterizedIndexName));
@@ -1104,8 +1111,29 @@ std::string printCtor(const CtorKey &C) {
     return std::string(Str);
   }
   case CtorKey::Enum: {
-    if (C.Enumerator)
-      return C.Enumerator->getNameAsString();
+    if (C.Enumerator) {
+      const auto *Enum = cast<EnumDecl>(C.Enumerator->getDeclContext());
+      std::string Name;
+      llvm::raw_string_ostream OS(Name);
+      if (Enum->getParentFunctionOrMethod()) {
+        // The scope of the function cannot be named.
+        SmallVector<const TagDecl *, 4> Scopes;
+        for (const DeclContext *DC = Enum; isa<TagDecl>(DC);
+             DC = DC->getParent()) {
+          const auto *Tag = cast<TagDecl>(DC);
+          if (Tag->getIdentifier() && (Tag != Enum || Enum->isScoped()))
+            Scopes.push_back(Tag);
+        }
+        for (const TagDecl *Tag : llvm::reverse(Scopes))
+          OS << *Tag << "::";
+        OS << *C.Enumerator;
+      } else {
+        PrintingPolicy Policy = Enum->getASTContext().getPrintingPolicy();
+        Policy.SuppressUnwrittenScope = true;
+        C.Enumerator->printQualifiedName(OS, Policy);
+      }
+      return Name;
+    }
     SmallString<32> Str;
     C.IntegralValue.toString(Str, 10);
     return std::string(Str);
@@ -1140,33 +1168,75 @@ std::string printExpressionPattern(ASTContext &Context, const Expr *E) {
   return Result;
 }
 
-std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
-                                unsigned &Offset) {
+std::string printWitnessPattern(Sema &S, SourceLocation Loc,
+                                ArrayRef<CtorKey> Witness, unsigned &Offset);
+
+/// Print the state that \p C stands for so that it can be told from the others:
+/// by its name, by its type if no other one has it, or by its index.
+std::string printAlternativeWitness(Sema &S, SourceLocation Loc,
+                                    const CtorKey &C,
+                                    ArrayRef<CtorKey> Witness,
+                                    unsigned &Offset) {
+  ASTContext &Context = S.Context;
+  unsigned Index = C.AlternativeIndex;
+  if (C.EmptyAlternatives[Index])
+    return "{}";
+  if (Index < C.AlternativeValues.size() && C.AlternativeValues[Index])
+    return printExpressionPattern(Context, C.AlternativeValues[Index]);
+
+  bool IsProjectable = C.ProjectableAlternatives[Index];
+  std::string Projected =
+      IsProjectable ? printWitnessPattern(S, Loc, Witness, Offset) : "";
+  QualType Type = C.AlternativeTypes[Index];
+  // There is nothing in `void` that a pattern could match.
+  std::string Suffix =
+      IsProjectable && !Type->isVoidType() ? ": " + Projected : "";
+
+  std::string ByIndex;
+  if (C.HasParameterizedIndexName)
+    ByIndex = "{ .index<" + llvm::utostr(Index) + ">" + Suffix + " }";
+  if (const IdentifierInfo *Name = S.getAlternativeStateName(
+          Loc, C.AlternativeOwnerType, C.AlternativeIndexType,
+          C.AlternativeTypes.size(), Index))
+    return "{ ." + Name->getName().str() + Suffix + " }";
+  if (!IsProjectable)
+    return ByIndex.empty() ? "_" : ByIndex;
+
+  bool IsOnlyProjection = true;
+  bool HasUniqueType = true;
+  for (unsigned I = 0; I < C.AlternativeTypes.size(); ++I) {
+    if (I == Index || !C.ProjectableAlternatives[I])
+      continue;
+    IsOnlyProjection = false;
+    if (Context.hasSameUnqualifiedType(
+            C.AlternativeTypes[I].getNonReferenceType(),
+            Type.getNonReferenceType()))
+      HasUniqueType = false;
+  }
+
+  std::string TypeName = printTypePattern(Context, Type);
+  if (!ByIndex.empty() && (!HasUniqueType || TypeName == "_"))
+    return ByIndex;
+  if (Projected == "_")
+    return "{ " + TypeName + " }";
+  if (IsOnlyProjection || !HasUniqueType || TypeName == "_")
+    return "{ " + Projected + " }";
+  // The type before the colon is the one that the traits advertise.
+  return "{ " +
+         printTypePattern(Context,
+                          Type.getNonReferenceType().getUnqualifiedType()) +
+         ": " + Projected + " }";
+}
+
+std::string printWitnessPattern(Sema &S, SourceLocation Loc,
+                                ArrayRef<CtorKey> Witness, unsigned &Offset) {
+  ASTContext &Context = S.Context;
   if (Offset == Witness.size())
     return "_";
 
   const CtorKey &C = Witness[Offset++];
-  if (C.K == CtorKey::Alternative) {
-    if (C.EmptyAlternatives[C.AlternativeIndex])
-      return "{}";
-    if (C.AlternativeIndex < C.AlternativeValues.size() &&
-        C.AlternativeValues[C.AlternativeIndex])
-      return printExpressionPattern(Context,
-                                    C.AlternativeValues[C.AlternativeIndex]);
-    if (C.ProjectableAlternatives[C.AlternativeIndex]) {
-      if (Offset < Witness.size() && Witness[Offset].K == CtorKey::Wildcard) {
-        ++Offset;
-        return "{ " +
-               printTypePattern(Context,
-                                C.AlternativeTypes[C.AlternativeIndex]) +
-               " }";
-      }
-      return "{ " + printWitnessPattern(Context, Witness, Offset) + " }";
-    }
-    if (C.HasParameterizedIndexName)
-      return "{ .index<" + llvm::utostr(C.AlternativeIndex) + "> }";
-    return "_";
-  }
+  if (C.K == CtorKey::Alternative)
+    return printAlternativeWitness(S, Loc, C, Witness, Offset);
   if (C.K == CtorKey::OpenAlternative) {
     if (C.IsOpenAlternativeInitialization)
       return "{ " + printTypePattern(Context, C.OpenAlternativeType) + " _ }";
@@ -1175,7 +1245,7 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
       return "{ " + printTypePattern(Context, C.OpenAlternativeType) + ": _ }";
     }
     return "{ " + printTypePattern(Context, C.OpenAlternativeType) + ": " +
-           printWitnessPattern(Context, Witness, Offset) + " }";
+           printWitnessPattern(S, Loc, Witness, Offset) + " }";
   }
   if (C.K == CtorKey::OpenAlternativeRest)
     return "_";
@@ -1188,15 +1258,16 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
   for (unsigned I = 0; I < C.Arity; ++I) {
     if (I != 0)
       Result += ", ";
-    Result += printWitnessPattern(Context, Witness, Offset);
+    Result += printWitnessPattern(S, Loc, Witness, Offset);
   }
   Result += "]";
   return Result;
 }
 
-std::string printWitness(ASTContext &Context, ArrayRef<CtorKey> Witness) {
+std::string printWitness(Sema &S, SourceLocation Loc,
+                         ArrayRef<CtorKey> Witness) {
   unsigned Offset = 0;
-  return printWitnessPattern(Context, Witness, Offset);
+  return printWitnessPattern(S, Loc, Witness, Offset);
 }
 
 bool hasGuard(const MatchCaseInstantiation &Case) {
@@ -1492,7 +1563,9 @@ Sema::FinalizeMatchUsefulness(MatchUsefulnessContext &UsefulnessContext,
                ConstructorDomain::Required, &Witness);
   if (Exhaustive == Usefulness::Useful) {
     std::string Missing =
-        State.HasOpaquePattern ? "_" : printWitness(Context, Witness);
+        State.HasOpaquePattern
+            ? "_"
+            : printWitness(*this, Subject->getBeginLoc(), Witness);
     Diag(Subject->getBeginLoc(), diag::err_match_not_exhaustive)
         << true << Missing;
   }

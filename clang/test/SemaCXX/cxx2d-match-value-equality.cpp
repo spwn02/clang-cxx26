@@ -106,7 +106,7 @@ struct std::alternative_traits<IntOrInt> {
 };
 
 int braced_bool_on_integers(IntOrInt value) {
-  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: { 0 }}}
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: { .index<0>: 0 }}}
     case { true } => 1;
   };
 }

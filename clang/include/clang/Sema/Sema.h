@@ -12319,6 +12319,14 @@ public:
   ActOnDecompositionPattern(ArrayRef<MatchPattern *> Patterns,
                             SourceRange Squares);
 
+  /// The name that `{ .name }` selects state \p Index of a subject by, whose
+  /// alternative_traits is \p TraitsType and has \p Size states. Null if the
+  /// discriminator has none.
+  IdentifierInfo *getAlternativeStateName(SourceLocation Loc,
+                                          QualType TraitsType,
+                                          QualType IndexType, unsigned Size,
+                                          unsigned Index);
+
   struct MatchProjectionCache {
     struct AlternativeProjectionInfo {
       QualType TraitsType;
