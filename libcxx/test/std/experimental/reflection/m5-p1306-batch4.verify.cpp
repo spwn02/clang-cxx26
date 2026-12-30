@@ -35,7 +35,7 @@ void nonconstant_range() {
 void invalid_range() {
   // The non-iterable, non-destructurable fallback is ill-formed.
   template for (auto value : no_range{}) {}
-  // expected-error@-1 {{indirection requires pointer operand ('__size_t' (aka 'unsigned long') invalid)}}
+  // expected-error@-1 {{indirection requires pointer operand ('int' invalid)}}
 }
 
 void invalid_for_range_declaration() {

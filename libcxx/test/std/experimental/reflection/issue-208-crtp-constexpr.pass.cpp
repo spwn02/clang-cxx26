@@ -23,7 +23,7 @@ consteval std::size_t member_count() {
   constexpr auto members =
       std::define_static_array(std::meta::nonstatic_data_members_of(^^T, context));
   std::size_t count = 0;
-  template for (constexpr std::meta::info member : members)
+  template for ([[maybe_unused]] constexpr std::meta::info member : members)
     ++count;
   return count;
 }

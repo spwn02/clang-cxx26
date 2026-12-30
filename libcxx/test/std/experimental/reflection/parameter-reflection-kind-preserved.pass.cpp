@@ -48,7 +48,7 @@ template <std::meta::info Parameter>
 consteval auto stillAParameterInside() -> bool {
   bool result = true;
 
-  template for (constexpr int n : unrelated) {
+  template for ([[maybe_unused]] constexpr int n : unrelated) {
     result = result && std::meta::is_function_parameter(Parameter);
   }
 
@@ -62,7 +62,7 @@ consteval auto comparesEqualBothSides() -> bool {
   const bool outside = (Parameter == params[0]);
   bool inside = false;
 
-  template for (constexpr int n : unrelated) {
+  template for ([[maybe_unused]] constexpr int n : unrelated) {
     inside = (Parameter == params[0]);
   }
 
