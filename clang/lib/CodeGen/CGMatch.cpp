@@ -11,8 +11,11 @@
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Allocator.h"
 
+#include <memory>
 #include <optional>
+#include <vector>
 
 using namespace clang;
 using namespace CodeGen;
@@ -411,57 +414,209 @@ static MatchRow specializeResidualTest(const MatchRow &Source,
   return Row;
 }
 
-static ArrayRef<MatchRow> dropCaseInstantiationRows(ArrayRef<MatchRow> Rows) {
-  const MatchCaseInstantiation *Case = Rows.front().Case;
-  auto FirstDifferent = llvm::find_if_not(
-      Rows, [&](const MatchRow &Row) { return Row.Case == Case; });
-  return Rows.drop_front(FirstDifferent - Rows.begin());
+using MatchRows = ArrayRef<const MatchRow *>;
+
+static unsigned countCaseInstantiationRows(MatchRows Rows) {
+  return llvm::find_if_not(Rows,
+                           [&](const MatchRow *Row) {
+                             return Row->Case == Rows.front()->Case;
+                           }) -
+         Rows.begin();
 }
 
-static ArrayRef<MatchRow> dropSourceCaseRows(ArrayRef<MatchRow> Rows) {
-  unsigned CaseIndex = Rows.front().Case->CaseIndex;
-  auto FirstDifferent = llvm::find_if_not(Rows, [&](const MatchRow &Row) {
-    return Row.Case->CaseIndex == CaseIndex;
-  });
-  return Rows.drop_front(FirstDifferent - Rows.begin());
+static unsigned countSourceCaseRows(MatchRows Rows) {
+  return llvm::find_if_not(Rows,
+                           [&](const MatchRow *Row) {
+                             return Row->Case->CaseIndex ==
+                                    Rows.front()->Case->CaseIndex;
+                           }) -
+         Rows.begin();
 }
 
-static std::unique_ptr<MatchDecisionTree::Node>
-buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
+/// Builds the decision tree with a list of the subtrees that are still to be
+/// built: the depth of the tree grows with the number of cases, which must not
+/// be limited by the stack.
+class DecisionTreeBuilder {
   using Node = MatchDecisionTree::Node;
-  if (Rows.empty())
-    return std::make_unique<Node>(Node::NK_Failure);
+  using NodePtr = std::unique_ptr<Node>;
+  using JoinLevel = MatchDecisionTree::JoinLevel;
 
-  const MatchRow &First = Rows.front();
-  auto BuildCandidate = [&] {
-    auto Result = std::make_unique<Node>(Node::NK_Candidate);
-    Result->MatchCandidate.Case = First.Case;
-    Result->MatchCandidate.KnownTestPatterns = First.KnownTests;
-    Result->MatchCandidate.CompletedPatterns = First.CompletedPatterns;
-    bool Exhausted = First.Columns.empty();
-    if (Exhausted)
-      for (const MatchPattern *Pattern : First.CompletedWhenExhausted)
-        if (!llvm::is_contained(Result->MatchCandidate.CompletedPatterns,
-                                Pattern))
-          Result->MatchCandidate.CompletedPatterns.push_back(Pattern);
-    if (Exhausted && First.NeedsSharedAction &&
-        !llvm::is_contained(Result->MatchCandidate.CompletedPatterns,
-                            First.Case->Pattern))
-      Result->MatchCandidate.CompletedPatterns.push_back(First.Case->Pattern);
-    Result->MatchCandidate.ShareAction =
-        First.NeedsSharedAction &&
-        llvm::is_contained(Result->MatchCandidate.CompletedPatterns,
-                           First.Case->Pattern);
-    Result->Failure =
-        buildDecisionTree(dropCaseInstantiationRows(Rows), Context);
-    if (Rows.size() > 1 && Rows[1].Case->CaseIndex == First.Case->CaseIndex &&
-        First.Case->Guard.hasGuard()) {
-      Result->GuardFailure =
-          buildDecisionTree(dropSourceCaseRows(Rows), Context);
+  /// Rows that several subtrees can share.
+  struct RowRange {
+    std::shared_ptr<const std::vector<const MatchRow *>> Rows;
+    size_t Begin, End;
+
+    operator MatchRows() const {
+      return MatchRows(*Rows).slice(Begin, End - Begin);
     }
-    return Result;
+    RowRange take(size_t N) const { return {Rows, Begin, Begin + N}; }
+    RowRange drop(size_t N) const { return {Rows, Begin + N, End}; }
   };
 
+  struct Subtree {
+    NodePtr *Result;
+    RowRange Rows;
+    /// The other rows of the source case, or of its instantiation, can be behind
+    /// a join.
+    JoinLevel Level;
+  };
+
+  const ASTContext &Context;
+  llvm::SpecificBumpPtrAllocator<MatchRow> RowAllocator;
+  SmallVector<Subtree, 16> Pending;
+  size_t NumNodes = 0;
+  /// A row that a test says nothing about applies whether or not the test
+  /// succeeds, and is copied into both subtrees. That gives the fewest tests,
+  /// but a tree with up to 2^N nodes for N rows. A compact tree has a join in
+  /// front of such rows instead, and its size is linear.
+  bool IsCompact = false;
+
+  const MatchRow *createRow(MatchRow Row) {
+    return new (RowAllocator.Allocate()) MatchRow(std::move(Row));
+  }
+
+  static RowRange makeRange(std::vector<const MatchRow *> Rows) {
+    size_t Size = Rows.size();
+    return {std::make_shared<const std::vector<const MatchRow *>>(
+                std::move(Rows)),
+            0, Size};
+  }
+
+  NodePtr createNode(Node::NodeKind Kind) {
+    ++NumNodes;
+    return std::make_unique<Node>(Kind);
+  }
+
+  /// Build the subtrees of a node, the first one first.
+  void buildChildren(Node &Parent, RowRange Success, RowRange Failure,
+                     JoinLevel Level) {
+    Pending.push_back({&Parent.Failure, std::move(Failure), Level});
+    Pending.push_back({&Parent.Success, std::move(Success), Level});
+  }
+
+  /// Decide by the first \p Split rows, and then by the others.
+  void createJoin(const Subtree &Tree, JoinLevel Level, size_t Split,
+                  JoinLevel SuccessLevel) {
+    NodePtr &Result = *Tree.Result = createNode(Node::NK_Join);
+    Result->Level = Level;
+    Pending.push_back({&Result->Failure, Tree.Rows.drop(Split), Level});
+    Pending.push_back({&Result->Success, Tree.Rows.take(Split), SuccessLevel});
+  }
+
+  bool splitRows(const Subtree &Tree, const MatchColumn *Selected,
+                 JoinLevel &Level);
+  void buildCandidate(const Subtree &Tree, JoinLevel Level);
+  void buildNode(const Subtree &Tree);
+
+public:
+  explicit DecisionTreeBuilder(const ASTContext &Context) : Context(Context) {}
+
+  NodePtr build(SmallVectorImpl<MatchRow> &Source);
+};
+
+/// Put a join behind the first rows if a test of them would copy the rows that
+/// follow. Returns whether there is one.
+bool DecisionTreeBuilder::splitRows(const Subtree &Tree,
+                                    const MatchColumn *Selected,
+                                    JoinLevel &Level) {
+  MatchRows Rows = Tree.Rows;
+  // Each of the rows that have the tested column belongs to one subtree only.
+  size_t NumTested = 1;
+  if (Selected)
+    while (NumTested != Rows.size() &&
+           findTestColumn(*Rows[NumTested], *Selected, Context))
+      ++NumTested;
+  if (NumTested == Rows.size())
+    return false;
+
+  auto CountFirst = [&](MatchRows Rest) -> size_t {
+    switch (Level) {
+    case MatchDecisionTree::SourceCaseLevel:
+      return countSourceCaseRows(Rest);
+    case MatchDecisionTree::InstantiationLevel:
+      return countCaseInstantiationRows(Rest);
+    case MatchDecisionTree::RowLevel:
+      return 1;
+    }
+    llvm_unreachable("unknown join level");
+  };
+  auto CreateJoin = [&](size_t Split, JoinLevel SuccessLevel) {
+    createJoin(Tree, Level, Split, SuccessLevel);
+    return true;
+  };
+
+  // A guard that fails skips all the rows of its source case, and a pattern that
+  // fails as a whole all of its own. Keep them together, unless the first ones
+  // already have to be split.
+  while (true) {
+    size_t Split = 0;
+    for (size_t Next = CountFirst(Rows); Next <= NumTested;
+         Next += CountFirst(Rows.drop_front(Next)))
+      Split = Next;
+    if (Split)
+      return CreateJoin(Split, Level);
+    JoinLevel NextLevel = Level == MatchDecisionTree::SourceCaseLevel
+                              ? MatchDecisionTree::InstantiationLevel
+                              : MatchDecisionTree::RowLevel;
+    size_t NumFirst = CountFirst(Rows);
+    if (NumFirst != Rows.size())
+      return CreateJoin(NumFirst, NextLevel);
+    Level = NextLevel;
+  }
+}
+
+void DecisionTreeBuilder::buildCandidate(const Subtree &Tree,
+                                         JoinLevel Level) {
+  MatchRows Rows = Tree.Rows;
+  const MatchRow &First = *Rows.front();
+  NodePtr &Result = *Tree.Result = createNode(Node::NK_Candidate);
+  Result->MatchCandidate.Case = First.Case;
+  Result->MatchCandidate.KnownTestPatterns = First.KnownTests;
+  auto &Completed = Result->MatchCandidate.CompletedPatterns;
+  Completed = First.CompletedPatterns;
+  bool Exhausted = First.Columns.empty();
+  if (Exhausted)
+    for (const MatchPattern *Pattern : First.CompletedWhenExhausted)
+      if (!llvm::is_contained(Completed, Pattern))
+        Completed.push_back(Pattern);
+  if (Exhausted && First.NeedsSharedAction &&
+      !llvm::is_contained(Completed, First.Case->Pattern))
+    Completed.push_back(First.Case->Pattern);
+  bool IsCompleted = llvm::is_contained(Completed, First.Case->Pattern);
+  Result->MatchCandidate.ShareAction = First.NeedsSharedAction && IsCompleted;
+
+  bool HasGuard = First.Case->Guard.hasGuard();
+  if (IsCompleted && !HasGuard &&
+      !hasPatternDeclarationsImpl(First.Case->Pattern,
+                                  First.Case->PatternInstantiation)) {
+    // The case is selected here, and no row after it is reached.
+    Result->Failure = createNode(Node::NK_Failure);
+    return;
+  }
+
+  if (HasGuard && Level != MatchDecisionTree::SourceCaseLevel)
+    Result->GuardFailure = createNode(Node::NK_SourceCaseFailure);
+  else if (HasGuard && Rows.size() > 1 &&
+           Rows[1]->Case->CaseIndex == First.Case->CaseIndex)
+    Pending.push_back({&Result->GuardFailure,
+                       Tree.Rows.drop(countSourceCaseRows(Rows)),
+                       Level});
+  if (Level == MatchDecisionTree::RowLevel)
+    Result->Failure = createNode(Node::NK_InstantiationFailure);
+  else
+    Pending.push_back({&Result->Failure,
+                       Tree.Rows.drop(countCaseInstantiationRows(Rows)), Level});
+}
+
+void DecisionTreeBuilder::buildNode(const Subtree &Tree) {
+  MatchRows Rows = Tree.Rows;
+  JoinLevel Level = Tree.Level;
+  if (Rows.empty()) {
+    *Tree.Result = createNode(Node::NK_Failure);
+    return;
+  }
+
+  const MatchRow &First = *Rows.front();
   const MatchColumn *Selected = nullptr;
   unsigned SelectedFrequency = 0;
   // Among columns in the first row, choose the one tested by the greatest
@@ -469,8 +624,8 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
   for (const MatchColumn &Column : First.Columns) {
     if (Column.Kind == MatchColumn::Residual)
       continue;
-    unsigned Frequency = llvm::count_if(Rows, [&](const MatchRow &Row) {
-      return findTestColumn(Row, Column, Context) != nullptr;
+    unsigned Frequency = llvm::count_if(Rows, [&](const MatchRow *Row) {
+      return findTestColumn(*Row, Column, Context) != nullptr;
     });
     if (Frequency > SelectedFrequency) {
       Selected = &Column;
@@ -479,55 +634,74 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
   }
 
   if (!Selected) {
-    if (!First.Columns.empty() &&
-        canEmitResidualTest(First.Columns.front(), First)) {
-      const MatchColumn *Column = &First.Columns.front();
-      SmallVector<MatchRow, 8> SuccessRows;
-      SuccessRows.push_back(specializeResidualTest(First, Column));
-      SuccessRows.append(Rows.drop_front().begin(), Rows.drop_front().end());
-
-      auto Result = std::make_unique<Node>(Node::NK_PatternTest);
-      Result->PatternMatch.Case = First.Case;
-      Result->PatternMatch.Pattern = Column->Pattern;
-      Result->PatternMatch.ProjectionPath =
-          getProjectionPath(Column->SubjectPath);
-      Result->Success = buildDecisionTree(SuccessRows, Context);
-      Result->Failure = buildDecisionTree(Rows.drop_front(), Context);
-      return Result;
+    bool HasResidualTest = !First.Columns.empty() &&
+                           canEmitResidualTest(First.Columns.front(), First);
+    if (IsCompact && HasResidualTest && splitRows(Tree, nullptr, Level))
+      return;
+    // The rows after a candidate are copied only if its guard and its pattern
+    // continue with different ones.
+    if (IsCompact && !HasResidualTest && First.Case->Guard.hasGuard() &&
+        Level == MatchDecisionTree::SourceCaseLevel) {
+      size_t NumFirst = countSourceCaseRows(Rows);
+      if (NumFirst > 1 && NumFirst != Rows.size())
+        return createJoin(Tree, Level, NumFirst,
+                          MatchDecisionTree::InstantiationLevel);
+      if (NumFirst > 1)
+        Level = MatchDecisionTree::InstantiationLevel;
     }
-    return BuildCandidate();
+    if (!HasResidualTest)
+      return buildCandidate(Tree, Level);
+
+    const MatchColumn *Column = &First.Columns.front();
+    std::vector<const MatchRow *> SuccessRows;
+    SuccessRows.reserve(Rows.size());
+    SuccessRows.push_back(createRow(specializeResidualTest(First, Column)));
+    llvm::append_range(SuccessRows, Rows.drop_front());
+
+    NodePtr &Result = *Tree.Result = createNode(Node::NK_PatternTest);
+    Result->PatternMatch.Case = First.Case;
+    Result->PatternMatch.Pattern = Column->Pattern;
+    Result->PatternMatch.ProjectionPath =
+        getProjectionPath(Column->SubjectPath);
+    return buildChildren(*Result, makeRange(std::move(SuccessRows)),
+                         Tree.Rows.drop(1), Level);
   }
 
-  SmallVector<MatchRow, 8> SuccessRows;
-  SmallVector<MatchRow, 8> FailureRows;
+  if (IsCompact && splitRows(Tree, Selected, Level))
+    return;
+
+  std::vector<const MatchRow *> SuccessRows;
+  std::vector<const MatchRow *> FailureRows;
   bool MaterializeProjection = false;
-  for (const MatchRow &Row : Rows) {
-    const MatchColumn *Column = findTestColumn(Row, *Selected, Context);
+  for (const MatchRow *Row : Rows) {
+    const MatchColumn *Column = findTestColumn(*Row, *Selected, Context);
     // Rows without this column apply on both edges. A successful test consumes
     // the column; a different mutually exclusive constructor remains only on
     // the failure edge.
     if (!Column) {
-      MatchRow Copied = Row;
-      Copied.NeedsSharedAction = true;
-      SuccessRows.push_back(Copied);
-      FailureRows.push_back(std::move(Copied));
+      if (!Row->NeedsSharedAction) {
+        MatchRow Copied = *Row;
+        Copied.NeedsSharedAction = true;
+        Row = createRow(std::move(Copied));
+      }
+      SuccessRows.push_back(Row);
+      FailureRows.push_back(Row);
     } else if (hasSameConstructor(*Column, *Selected)) {
       MaterializeProjection |= Column->MaterializeProjection;
-      SmallVector<MatchRow, 4> Specialized;
       if (Column->Kind == MatchColumn::IntegralValue)
-        Specialized.push_back(specializeResidualTest(Row, Column));
+        SuccessRows.push_back(createRow(specializeResidualTest(*Row, Column)));
       else
-        Specialized = specializeColumn(Row, Column, Context);
-      SuccessRows.append(std::make_move_iterator(Specialized.begin()),
-                         std::make_move_iterator(Specialized.end()));
+        for (MatchRow &Specialized : specializeColumn(*Row, Column, Context))
+          SuccessRows.push_back(createRow(std::move(Specialized)));
     } else {
       FailureRows.push_back(Row);
     }
   }
 
-  auto Result = std::make_unique<Node>(
-      Selected->Kind == MatchColumn::IntegralValue ? Node::NK_PatternTest
-                                                   : Node::NK_Test);
+  NodePtr &Result = *Tree.Result =
+      createNode(Selected->Kind == MatchColumn::IntegralValue
+                     ? Node::NK_PatternTest
+                     : Node::NK_Test);
   if (Selected->Kind == MatchColumn::IntegralValue) {
     Result->PatternMatch.Kind = MatchDecisionTree::PatternTest::IntegralValue;
     Result->PatternMatch.Case = First.Case;
@@ -546,12 +720,52 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
     Result->MatchTest.MaterializeProjection = MaterializeProjection;
     Result->MatchTest.ProjectionPath = getProjectionPath(Selected->SubjectPath);
   }
-  Result->Success = buildDecisionTree(SuccessRows, Context);
-  Result->Failure = buildDecisionTree(FailureRows, Context);
-  return Result;
+  buildChildren(*Result, makeRange(std::move(SuccessRows)),
+                makeRange(std::move(FailureRows)), Level);
+}
+
+DecisionTreeBuilder::NodePtr
+DecisionTreeBuilder::build(SmallVectorImpl<MatchRow> &Source) {
+  std::vector<const MatchRow *> Rows;
+  Rows.reserve(Source.size());
+  for (MatchRow &Row : Source)
+    Rows.push_back(createRow(std::move(Row)));
+  RowRange All = makeRange(std::move(Rows));
+
+  // Start again with a compact tree when this one gets much larger than the
+  // match itself.
+  const size_t MaxNodes = 1024 + 16 * Source.size();
+  while (true) {
+    NodePtr Root;
+    NumNodes = 0;
+    Pending.push_back({&Root, All, MatchDecisionTree::SourceCaseLevel});
+    while (!Pending.empty() && (IsCompact || NumNodes <= MaxNodes)) {
+      Subtree Next = Pending.pop_back_val();
+      buildNode(Next);
+    }
+    if (Pending.empty())
+      return Root;
+    Pending.clear();
+    IsCompact = true;
+  }
 }
 
 } // namespace
+
+MatchDecisionTree::Node::~Node() {
+  SmallVector<std::unique_ptr<Node>, 8> Pending;
+  auto TakeChildren = [&](Node &Parent) {
+    for (std::unique_ptr<Node> *Child :
+         {&Parent.Success, &Parent.Failure, &Parent.GuardFailure})
+      if (*Child)
+        Pending.push_back(std::move(*Child));
+  };
+  TakeChildren(*this);
+  while (!Pending.empty()) {
+    std::unique_ptr<Node> Next = Pending.pop_back_val();
+    TakeChildren(*Next);
+  }
+}
 
 bool CodeGen::hasMatchPatternDeclarations(
     const MatchPattern *Pattern,
@@ -573,5 +787,5 @@ MatchDecisionTree::build(ArrayRef<MatchCaseInstantiation> Cases,
     Rows.append(std::make_move_iterator(Expanded.begin()),
                 std::make_move_iterator(Expanded.end()));
   }
-  return MatchDecisionTree(buildDecisionTree(Rows, Context));
+  return MatchDecisionTree(DecisionTreeBuilder(Context).build(Rows));
 }

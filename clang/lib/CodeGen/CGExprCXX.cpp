@@ -3635,10 +3635,48 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
     }
   };
 
-  auto EmitDecision = [&](auto &Self,
-                          const MatchDecisionTree::Node &Node) -> void {
-    // Bindings materialized in one subtree do not dominate its siblings.
-    llvm::SaveAndRestore SavedLocalDeclMap(LocalDeclMap);
+  // The depth of the decision tree grows with the number of cases, so it is not
+  // emitted recursively. These are the subtrees that are still to be emitted, the
+  // next one last.
+  struct PendingDecision {
+    const MatchDecisionTree::Node *Node;
+    /// The bindings that are visible in the subtree. Those that are materialized
+    /// in one subtree do not dominate its siblings.
+    std::shared_ptr<DeclMapTy> Locals;
+    /// The block that the subtree starts, if it is not the current one.
+    llvm::BasicBlock *Block;
+    /// Whether the subtree is left out if nothing branches to its block.
+    bool IsOptional;
+    /// Where to continue when no row is left, and when a guard failed and the
+    /// other rows of its source case are skipped.
+    llvm::BasicBlock *NoRowBB;
+    llvm::BasicBlock *NoSourceCaseBB;
+    /// The same for a pattern that did not match as a whole.
+    llvm::BasicBlock *NoInstantiationBB;
+  };
+  SmallVector<PendingDecision, 16> PendingDecisions;
+
+  auto EmitDecision = [&](const PendingDecision &Current) {
+    const MatchDecisionTree::Node &Node = *Current.Node;
+    auto MakeSubtree = [&](const MatchDecisionTree::Node *Child,
+                           llvm::BasicBlock *Block, bool IsOptional = false) {
+      return PendingDecision{Child,
+                             nullptr,
+                             Block,
+                             IsOptional,
+                             Current.NoRowBB,
+                             Current.NoSourceCaseBB,
+                             Current.NoInstantiationBB};
+    };
+    // Emit subtrees after this node, in this order, with its bindings.
+    auto EmitSubtrees = [&](MutableArrayRef<PendingDecision> Subtrees) {
+      auto Locals = std::make_shared<DeclMapTy>(std::move(LocalDeclMap));
+      for (PendingDecision &Subtree : llvm::reverse(Subtrees)) {
+        if (!Subtree.Locals)
+          Subtree.Locals = Locals;
+        PendingDecisions.push_back(std::move(Subtree));
+      }
+    };
     auto EmitSwitchDecision =
         [&](llvm::Value *Discriminator,
             ArrayRef<const MatchDecisionTree::Node *> Tests,
@@ -3650,26 +3688,46 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
               createBasicBlock("match.decision.failure");
           auto *Switch = Builder.CreateSwitch(Discriminator, DefaultBlock,
                                               Tests.size());
+          SmallVector<PendingDecision, 8> Subtrees;
           for (auto [Test, Value] : llvm::zip_equal(Tests, Values)) {
             llvm::BasicBlock *Success =
                 createBasicBlock("match.decision.success");
             Switch->addCase(Value, Success);
-            EmitBlock(Success);
             if (EmitSuccess) {
+              EmitBlock(Success);
               llvm::SaveAndRestore SavedLocalDeclMap(LocalDeclMap);
               EmitSuccess(*Test);
             } else {
-              Self(Self, *Test->Success);
+              Subtrees.push_back(MakeSubtree(Test->Success.get(), Success));
             }
           }
-          EmitBlock(DefaultBlock);
-          Self(Self, *Default);
+          Subtrees.push_back(MakeSubtree(Default, DefaultBlock));
+          EmitSubtrees(Subtrees);
         };
 
     switch (Node.Kind) {
     case MatchDecisionTree::Node::NK_Failure:
-      EmitBranch(NoMatchBB);
+      EmitBranch(Current.NoRowBB);
       return;
+    case MatchDecisionTree::Node::NK_SourceCaseFailure:
+      EmitBranch(Current.NoSourceCaseBB);
+      return;
+    case MatchDecisionTree::Node::NK_InstantiationFailure:
+      EmitBranch(Current.NoInstantiationBB);
+      return;
+    case MatchDecisionTree::Node::NK_Join: {
+      llvm::BasicBlock *JoinBB = createBasicBlock("match.decision.join");
+      PendingDecision Subtrees[] = {
+          MakeSubtree(Node.Success.get(), nullptr),
+          MakeSubtree(Node.Failure.get(), JoinBB, /*IsOptional=*/true)};
+      Subtrees[0].NoRowBB = JoinBB;
+      if (Node.Level != MatchDecisionTree::RowLevel)
+        Subtrees[0].NoInstantiationBB = JoinBB;
+      if (Node.Level == MatchDecisionTree::SourceCaseLevel)
+        Subtrees[0].NoSourceCaseBB = JoinBB;
+      EmitSubtrees(Subtrees);
+      return;
+    }
     case MatchDecisionTree::Node::NK_Candidate: {
       llvm::BasicBlock *PatternFailure =
           createBasicBlock("match.decision.next_pattern");
@@ -3680,14 +3738,13 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
           *Node.MatchCandidate.Case, Node.MatchCandidate.KnownTestPatterns,
           Node.MatchCandidate.CompletedPatterns,
           Node.MatchCandidate.ShareAction, PatternFailure, GuardFailure);
-      EmitBlock(PatternFailure, /*IsFinished=*/true);
-      if (HaveInsertPoint())
-        Self(Self, *Node.Failure);
-      if (Node.GuardFailure) {
-        EmitBlock(GuardFailure, /*IsFinished=*/true);
-        if (HaveInsertPoint())
-          Self(Self, *Node.GuardFailure);
-      }
+      SmallVector<PendingDecision, 2> Subtrees;
+      Subtrees.push_back(MakeSubtree(Node.Failure.get(), PatternFailure,
+                                     /*IsOptional=*/true));
+      if (Node.GuardFailure)
+        Subtrees.push_back(MakeSubtree(Node.GuardFailure.get(), GuardFailure,
+                                       /*IsOptional=*/true));
+      EmitSubtrees(Subtrees);
       return;
     }
     case MatchDecisionTree::Node::NK_PatternTest: {
@@ -3696,6 +3753,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
         const auto *First = &Node.PatternMatch;
         SmallVector<const MatchDecisionTree::Node *, 4> Tests;
         SmallVector<llvm::ConstantInt *, 4> Values;
+        llvm::SmallPtrSet<llvm::ConstantInt *, 8> UniqueValues;
         const MatchDecisionTree::Node *Default = &Node;
         do {
           const auto *Test = &Default->PatternMatch;
@@ -3711,7 +3769,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
           auto *Value = dyn_cast<llvm::ConstantInt>(
               EmitScalarExpr(Test->IntegralComparison->getRHS()));
           assert(Value && "expected integral constant pattern value");
-          if (llvm::is_contained(Values, Value))
+          if (!UniqueValues.insert(Value).second)
             break;
           Tests.push_back(Default);
           Values.push_back(Value);
@@ -3743,10 +3801,9 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
         EmitBranch(Constant->isOne() ? Success : Failure);
       else
         Builder.CreateCondBr(Condition, Success, Failure);
-      EmitBlock(Success);
-      Self(Self, *Node.Success);
-      EmitBlock(Failure);
-      Self(Self, *Node.Failure);
+      PendingDecision Subtrees[] = {MakeSubtree(Node.Success.get(), Success),
+                                    MakeSubtree(Node.Failure.get(), Failure)};
+      EmitSubtrees(Subtrees);
       return;
     }
     case MatchDecisionTree::Node::NK_Test:
@@ -3833,11 +3890,12 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
       // choose a different column after any failed test.
       SmallVector<const MatchDecisionTree::Node *, 4> Tests;
       SmallVector<llvm::ConstantInt *, 4> Values;
+      llvm::SmallPtrSet<llvm::ConstantInt *, 8> UniqueValues;
       const MatchDecisionTree::Node *Default = &Node;
       do {
         auto *Value = llvm::ConstantInt::get(
             IndexType, Default->MatchTest.AlternativeIndex);
-        if (llvm::is_contained(Values, Value))
+        if (!UniqueValues.insert(Value).second)
           break;
         Tests.push_back(Default);
         Values.push_back(Value);
@@ -3871,15 +3929,40 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
     llvm::BasicBlock *Failure = createBasicBlock("match.decision.failure");
     Builder.CreateCondBr(Condition, Success, Failure);
 
-    EmitBlock(Success);
-    if (Node.MatchTest.MaterializeProjection)
+    PendingDecision Subtrees[] = {MakeSubtree(Node.Success.get(), Success),
+                                  MakeSubtree(Node.Failure.get(), Failure)};
+    if (Node.MatchTest.MaterializeProjection) {
+      // The projection is available in the first subtree only.
+      DeclMapTy Locals = LocalDeclMap;
+      EmitSubtrees(Subtrees[1]);
+      LocalDeclMap = std::move(Locals);
+      EmitBlock(Success);
       EmitMatchProjectionValue(*Projection);
-    Self(Self, *Node.Success);
-    EmitBlock(Failure);
-    Self(Self, *Node.Failure);
+      Subtrees[0].Block = nullptr;
+      EmitSubtrees(Subtrees[0]);
+      return;
+    }
+    EmitSubtrees(Subtrees);
   };
 
-  EmitDecision(EmitDecision, Decision.getRoot());
+  {
+    llvm::SaveAndRestore SavedLocalDeclMap(LocalDeclMap);
+    PendingDecisions.push_back({&Decision.getRoot(),
+                                std::make_shared<DeclMapTy>(LocalDeclMap),
+                                /*Block=*/nullptr, /*IsOptional=*/false,
+                                NoMatchBB, NoMatchBB, NoMatchBB});
+    while (!PendingDecisions.empty()) {
+      PendingDecision Current = PendingDecisions.pop_back_val();
+      if (Current.Locals.use_count() == 1)
+        LocalDeclMap = std::move(*Current.Locals);
+      else
+        LocalDeclMap = *Current.Locals;
+      if (Current.Block)
+        EmitBlock(Current.Block, Current.IsOptional);
+      if (!Current.IsOptional || HaveInsertPoint())
+        EmitDecision(Current);
+    }
+  }
   for (const CompletedCaseAction &Action : CompletedCaseActions) {
     if (!Action.Block)
       continue;

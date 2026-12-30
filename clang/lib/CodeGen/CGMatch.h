@@ -59,8 +59,27 @@ public:
     SmallVector<const MatchProjection *, 2> ProjectionPath;
   };
 
+  /// What the rows on both sides of a join have in common: nothing, their source
+  /// case, or also its instantiation.
+  enum JoinLevel { SourceCaseLevel, InstantiationLevel, RowLevel };
+
   struct Node {
-    enum NodeKind { NK_Failure, NK_Candidate, NK_Test, NK_PatternTest } Kind;
+    enum NodeKind {
+      /// No row is left: continue behind the innermost join, or behind the match
+      /// if there is none.
+      NK_Failure,
+      /// The guard of a source case failed: continue behind all of its rows.
+      NK_SourceCaseFailure,
+      /// A pattern failed as a whole: continue behind all the rows of it.
+      NK_InstantiationFailure,
+      NK_Candidate,
+      NK_Test,
+      NK_PatternTest,
+      /// Decide by Success, and where that has no row left, by Failure.
+      NK_Join
+    } Kind;
+
+    JoinLevel Level = SourceCaseLevel;
 
     Candidate MatchCandidate = {};
     Test MatchTest = {};
@@ -70,6 +89,9 @@ public:
     std::unique_ptr<Node> GuardFailure;
 
     explicit Node(NodeKind Kind) : Kind(Kind) {}
+    /// The depth of a tree grows with the number of cases. It is not destroyed
+    /// recursively.
+    ~Node();
   };
 
 private:
