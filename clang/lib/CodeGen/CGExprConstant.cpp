@@ -597,7 +597,8 @@ private:
 
   bool Build(const InitListExpr *ILE, bool AllowOverwrite);
   bool Build(const APValue &Val, const RecordDecl *RD, bool IsPrimaryBase,
-             const CXXRecordDecl *VTableClass, CharUnits BaseOffset);
+             const CXXRecordDecl *VTableClass, CharUnits BaseOffset,
+             bool AllowOverwrite = false);
   bool DoZeroInitPadding(const ASTRecordLayout &Layout, unsigned FieldNo,
                          const FieldDecl &Field, bool AllowOverwrite,
                          CharUnits &SizeSoFar, bool &ZeroFieldSize);
@@ -838,7 +839,7 @@ struct BaseInfo {
 bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
                                bool IsPrimaryBase,
                                const CXXRecordDecl *VTableClass,
-                               CharUnits Offset) {
+                               CharUnits Offset, bool AllowOverwrite) {
   const ASTRecordLayout &Layout = CGM.getContext().getASTRecordLayout(RD);
 
   if (const CXXRecordDecl *CD = dyn_cast<CXXRecordDecl>(RD)) {
@@ -853,7 +854,7 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
         if (!VTableAddressPoint)
           return false;
       }
-      if (!AppendBytes(Offset, VTableAddressPoint))
+      if (!AppendBytes(Offset, VTableAddressPoint, AllowOverwrite))
         return false;
     }
 
@@ -872,21 +873,12 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
       CharUnits BaseOffset = Layout.getBaseClassOffset(BD);
       Bases.push_back(BaseInfo(BD, BaseOffset, BaseNo));
     }
-    // The complete object also holds its virtual bases, in the APValue slots
-    // after the direct bases.
-    if (declaresSameEntity(CD, VTableClass)) {
-      unsigned Slot = CD->getNumBases();
-      for (const CXXBaseSpecifier &VBase : CD->vbases()) {
-        const CXXRecordDecl *BD = VBase.getType()->getAsCXXRecordDecl();
-        Bases.push_back(BaseInfo(BD, Layout.getVBaseClassOffset(BD), Slot++));
-      }
-    }
     llvm::stable_sort(Bases);
 
     for (const BaseInfo &Base : Bases) {
       bool IsPrimaryBase = Layout.getPrimaryBase() == Base.Decl;
       if (!Build(Val.getStructBase(Base.Index), Base.Decl, IsPrimaryBase,
-                 VTableClass, Offset + Base.Offset))
+                 VTableClass, Offset + Base.Offset, AllowOverwrite))
         return false;
     }
   }
@@ -897,7 +889,6 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
   bool ZeroFieldSize = false;
   CharUnits SizeSoFar = CharUnits::Zero();
 
-  bool AllowOverwrite = false;
   for (RecordDecl::field_iterator Field = RD->field_begin(),
        FieldEnd = RD->field_end(); Field != FieldEnd; ++Field, ++FieldNo) {
     // If this is a union, skip all the fields that aren't being initialized.
@@ -944,6 +935,26 @@ bool ConstStructBuilder::Build(const APValue &Val, const RecordDecl *RD,
   }
   if (ZeroInitPadding && !DoZeroInitPadding(Layout, AllowOverwrite, SizeSoFar))
     return false;
+
+  // The complete object also holds its virtual bases (C++26, P3533R2), in the
+  // APValue slots after the direct bases. They come last, as in the layout; a
+  // virtual base that is the primary base of a class shares its address, and
+  // its vtable pointer goes where that class left padding.
+  if (const auto *CD = dyn_cast<CXXRecordDecl>(RD);
+      CD && declaresSameEntity(CD, VTableClass)) {
+    SmallVector<BaseInfo, 8> VBases;
+    unsigned Slot = CD->getNumBases();
+    for (const CXXBaseSpecifier &VBase : CD->vbases()) {
+      const CXXRecordDecl *BD = VBase.getType()->getAsCXXRecordDecl();
+      VBases.push_back(BaseInfo(BD, Layout.getVBaseClassOffset(BD), Slot++));
+    }
+    llvm::stable_sort(VBases);
+    for (const BaseInfo &Base : VBases)
+      if (!Build(Val.getStructBase(Base.Index), Base.Decl,
+                 Layout.getPrimaryBase() == Base.Decl, VTableClass,
+                 Offset + Base.Offset, /*AllowOverwrite=*/true))
+        return false;
+  }
 
   return true;
 }
