@@ -23451,6 +23451,14 @@ static bool EvaluateSharedDeclarationProjections(
 }
 
 bool IntExprEvaluator::VisitMatchTestExpr(const MatchTestExpr *E) {
+  // The variables of a guard are created by this evaluation, as those of the
+  // pattern are.
+  auto RegisterGuardLocals = [&](const MatchGuard &Guard) {
+    if (Guard.Init)
+      registerMatchLocals(Guard.Init);
+    if (Guard.ConditionVariable)
+      registerMatchLocal(Guard.ConditionVariable);
+  };
   // A test whose pattern still has to be specialized per candidate (an
   // or-pattern that declares variables, a braced alternative, a pack of
   // inferred arity) has no semantic state yet: the projections the evaluation
@@ -23507,6 +23515,8 @@ bool IntExprEvaluator::VisitMatchTestExpr(const MatchTestExpr *E) {
                       Instantiation.Pattern, Instantiation.PatternInstantiation,
                       Info, ProjectionCache))
       return false;
+    if (Result)
+      RegisterGuardLocals(Instantiation.Guard);
     if (Result && Instantiation.Guard.Init) {
       APValue InitValue;
       StmtResult InitResult = {InitValue, nullptr};

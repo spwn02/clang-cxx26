@@ -21632,10 +21632,12 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     }
     if (Case.Guard.hasGuard())
       getSema().CheckGuardedMatchPattern(TransformedPattern);
+    // (The guard of a constexpr match can read the variables of its pattern,
+    // which only have a value in the test of the arm: it is evaluated there,
+    // below, and not alone.)
     Sema::ConditionResult Guard = getDerived().TransformCondition(
         Case.IfLoc, Case.Guard.ConditionVariable, Case.Guard.Condition,
-        SelectsConstexprArm ? Sema::ConditionKind::ConstexprIf
-                            : Sema::ConditionKind::Boolean);
+        Sema::ConditionKind::Boolean);
     CopyOfGuard.reset();
     if (Guard.isInvalid())
       return TransformCaseResult::Error;
@@ -21643,11 +21645,10 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (SelectsConstexprArm) {
       if (ProbedSelection) {
         ConstexprConditionValue = ProbedSelection;
-      } else if (Semantic.Domain.empty() &&
+      } else if (!Case.Guard.hasGuard() && Semantic.Domain.empty() &&
                  Semantic.Refutability ==
                      Sema::MatchPatternRefutability::Irrefutable) {
-        ConstexprConditionValue =
-            Case.Guard.hasGuard() ? Guard.getKnownValue() : true;
+        ConstexprConditionValue = true;
       } else {
         // The test of the arm is built for each candidate of the arm (each
         // alternative of an or-pattern) from the same code, and a candidate
@@ -21656,15 +21657,27 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         // expression) is the same for all of them, and is told once.
         Sema::CaseCodeDiagnosticsScope CopyOfTest(
             getSema(), Sema::CaseCodeDiagnosticsScope::Copy);
+        // An error about a test that is not constant is told at the guard if
+        // the pattern has nothing to test, or tests a constant.
+        SourceLocation TestLoc = E->getMatchLoc();
+        if (Expr *Condition = Guard.get().second) {
+          const Expr *Tested = HoldingVar ? HoldingVar->getInit() : LHS.get();
+          if (Semantic.Refutability ==
+                  Sema::MatchPatternRefutability::Irrefutable ||
+              (Tested && !Tested->isInstantiationDependent() &&
+               !Tested->getType()->isVoidType() &&
+               Tested->isCXX11ConstantExpr(getSema().Context)))
+            TestLoc = Condition->getBeginLoc();
+        }
         ExprResult Test = getSema().ActOnMatchTestExpr(
-            HoldingVar, LHS.get(), E->getMatchLoc(), TransformedPattern,
+            HoldingVar, LHS.get(), TestLoc, TransformedPattern,
             PatternInstantiation, Case.IfLoc,
             {GuardInit.get(), Guard.get().first, Guard.get().second},
             /*PatternIsIrrefutable=*/false,
             /*NeedsCaseInstantiation=*/false);
         if (Test.isInvalid())
           return TransformCaseResult::Error;
-        Test = getSema().CheckBooleanCondition(E->getMatchLoc(), Test.get(),
+        Test = getSema().CheckBooleanCondition(TestLoc, Test.get(),
                                                /*IsConstexpr=*/true);
         if (Test.isInvalid())
           return TransformCaseResult::Error;
