@@ -1372,6 +1372,29 @@ public:
   }
 };
 
+/// Whether the evaluation of the subject of a match makes a temporary that
+/// lives until the end of the full-expression.
+class MatchSubjectTemporaryFinder
+    : public MatchSubjectVisitor<MatchSubjectTemporaryFinder> {
+  using Inherited = MatchSubjectVisitor<MatchSubjectTemporaryFinder>;
+  bool Found = false;
+
+public:
+  explicit MatchSubjectTemporaryFinder(ASTContext &Context)
+      : Inherited(Context) {}
+
+  static bool isIn(ASTContext &Context, Expr *Subject) {
+    MatchSubjectTemporaryFinder Finder(Context);
+    Finder.Visit(Subject);
+    return Finder.Found;
+  }
+
+  void VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *E) {
+    Found |= !E->getExtendingDecl();
+    Inherited::VisitStmt(E);
+  }
+};
+
 /// Whether the value of the subject of a match in a default argument is the
 /// place where that one is used.
 class PlaceInSubjectFinder : public DynamicRecursiveASTVisitor {
@@ -1738,9 +1761,16 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
                                     Subject->getType()->isRecordType() &&
                                     !TellsPlaceOfUse;
   // (A subject without a variable is evaluated by each arm that names it: the
-  // variables that it declares itself would be declared by each of them.)
+  // variables that it declares itself would be declared by each of them, and a
+  // temporary that it refers to would be gone when the arm uses what it bound.
+  // The one of a match constexpr has a value that is kept.)
+  bool RefersToTemporary =
+      IsConstant && !isa<ConstantExpr>(Subject) &&
+      (Subject->isGLValue() || Subject->getType()->isPointerType()) &&
+      MatchSubjectTemporaryFinder::isIn(Context, Subject);
   if (IsConstant && !MaterializeConstantPrValue && !ContainsDefaultArg &&
-      !TellsPlaceOfUse && !VariableOfMatchFinder::isIn(Subject))
+      !TellsPlaceOfUse && !RefersToTemporary &&
+      !VariableOfMatchFinder::isIn(Subject))
     return Subject;
 
   QualType Deduced = Subject->refersToBitField() ? Context.getAutoDeductType()
@@ -1757,6 +1787,13 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   SmallVector<MaterializeTemporaryExpr *, 8> Temporaries =
       std::move(RebuiltTemporaries);
   extendMatchSubjectTemporaries(*this, HoldingVar, Temporaries);
+  // (The reference to a temporary was no constant: that one was not extended.)
+  if (RefersToTemporary && !HoldingVar->hasConstantInitialization() &&
+      !HoldingVar->getInit()->isValueDependent()) {
+    HoldingVar->ensureEvaluatedStmt()->WasEvaluated = false;
+    SmallVector<PartialDiagnosticAt, 8> Notes;
+    HoldingVar->checkForConstantInitialization(Notes);
+  }
 
   // (The value is the one for the place where the initializer was written.)
   if (TellsPlaceOfUse && !HoldingVar->isConstexpr()) {
