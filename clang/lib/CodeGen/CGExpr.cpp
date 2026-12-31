@@ -1785,6 +1785,8 @@ LValue CodeGenFunction::EmitLValueHelper(const Expr *E,
     const ConstantExpr *CE = cast<ConstantExpr>(E);
     if (llvm::Value *Result = ConstantEmitter(*this).tryEmitConstantExpr(CE))
       return MakeNaturalAlignPointeeAddrLValue(Result, CE->getType());
+    if (llvm::Value *Result = tryEmitConstantLocalAddress(CE))
+      return MakeNaturalAlignRawAddrLValue(Result, CE->getType());
     return EmitLValue(cast<ConstantExpr>(E)->getSubExpr(), IsKnownNonNull);
   }
   case Expr::ParenExprClass:

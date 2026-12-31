@@ -24060,6 +24060,8 @@ static ExprResult rebuildPotentialResultsAsNonOdrUsed(Sema &S, Expr *E,
     ExprResult Sub = Rebuild(CE->getSubExpr());
     if (!Sub.isUsable())
       return Sub;
+    if (CE->hasAPValueResult())
+      return ConstantExpr::Create(S.Context, Sub.get(), CE->getAPValueResult());
     return ConstantExpr::Create(S.Context, Sub.get());
   }
 

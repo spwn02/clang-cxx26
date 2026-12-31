@@ -2279,6 +2279,49 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
   return true;
 }
 
+llvm::Value *
+CodeGenFunction::tryEmitConstantLocalAddress(const ConstantExpr *E) {
+  if (!getLangOpts().CPlusPlus26 || !E->hasAPValueResult() ||
+      !(E->isGLValue() || E->getType()->isPointerType()))
+    return nullptr;
+  APValue Value = E->getAPValueResult();
+  if (!Value.isLValue())
+    return nullptr;
+  const auto *VD = dyn_cast_or_null<VarDecl>(
+      Value.getLValueBase().dyn_cast<const ValueDecl *>());
+  if (!VD || !VD->hasLocalStorage() || VD->hasAttr<BlocksAttr>() ||
+      VD->getType()->isReferenceType())
+    return nullptr;
+  // The object is one of this function, one that the lambda captures, or a
+  // constant that the lambda does not odr-use.
+  bool IsLocal = LocalDeclMap.count(VD);
+  bool IsCaptured = !IsLocal && LambdaCaptureFields.lookup(VD);
+  if (!IsLocal && !IsCaptured) {
+    if (!VD->isUsableInConstantExpressions(getContext()))
+      return nullptr;
+    const APValue *Constant = VD->evaluateValue();
+    if (!Constant || Constant->containsAutomaticObject())
+      return nullptr;
+  }
+  // (It has no location: the variable need not be marked as used.)
+  auto *Ref = DeclRefExpr::Create(
+      getContext(), NestedNameSpecifierLoc(), SourceLocation(),
+      const_cast<VarDecl *>(VD), /*RefersToEnclosingVariableOrCapture=*/
+      IsCaptured, SourceLocation(), VD->getType(), VK_LValue, nullptr, nullptr,
+      IsLocal || IsCaptured ? NOUR_None : NOUR_Constant);
+  Address Object = EmitLValue(Ref).getAddress().withElementType(Int8Ty);
+  if (!Value.getLValueOffset().isZero())
+    Object =
+        Builder.CreateConstInBoundsByteGEP(Object, Value.getLValueOffset());
+  llvm::Value *Pointer = Object.emitRawPointer(*this);
+  QualType Type =
+      E->isGLValue() ? getContext().getPointerType(E->getType()) : E->getType();
+  llvm::Type *PointerTy = ConvertType(Type);
+  return Pointer->getType() == PointerTy
+             ? Pointer
+             : Builder.CreateAddrSpaceCast(Pointer, PointerTy);
+}
+
 void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
   assert(emission.Variable && "emission was not valid!");
 

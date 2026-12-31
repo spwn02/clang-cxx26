@@ -2218,7 +2218,14 @@ bool Compiler<Emitter>::VisitConstantExpr(const ConstantExpr *E) {
     if (DiscardResult)
       return true;
 
-    if (this->visitAPValue(E->getAPValueResult(), *T, E))
+    // FIXME: visitAPValue makes a pointer to the complete object of one to a
+    // subobject.
+    const APValue &Val = E->getAPValueResult();
+    bool IsSubobject = Val.isLValue() && !Val.isNullPointer() &&
+                       (!Val.getLValueOffset().isZero() ||
+                        (Val.hasLValuePath() && (!Val.getLValuePath().empty() ||
+                                                 Val.isLValueOnePastTheEnd())));
+    if (!IsSubobject && this->visitAPValue(Val, *T, E))
       return true;
   }
   return this->delegate(E->getSubExpr());

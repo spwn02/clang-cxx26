@@ -10792,8 +10792,15 @@ public:
     return StmtVisitorTy::Visit(E->getFunctionName());
   }
   bool VisitConstantExpr(const ConstantExpr *E) {
-    if (E->hasAPValueResult())
-      return DerivedSuccess(E->getAPValueResult(), E);
+    if (E->hasAPValueResult()) {
+      APValue Value = E->getAPValueResult();
+      if (!Info.CurrentCall->Callee || !Value.containsAutomaticObject())
+        return DerivedSuccess(Value, E);
+      // The value refers to the local objects of the function, and this is a
+      // call of it, which has objects of its own.
+      llvm::SaveAndRestore<bool> ConstantContext(Info.InConstantContext, true);
+      return StmtVisitorTy::Visit(E->getSubExpr());
+    }
 
     ReflectionEvaluationScope ReflectionScope(Info.Ctx);
     return StmtVisitorTy::Visit(E->getSubExpr());

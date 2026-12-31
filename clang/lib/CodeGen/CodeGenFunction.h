@@ -3025,6 +3025,10 @@ public:
 
   LValue MakeNaturalAlignRawAddrLValue(llvm::Value *V, QualType T);
 
+  /// The address that is the value of E, a constant that points or refers to a
+  /// local object of this function (C++26), or null for any other one.
+  llvm::Value *tryEmitConstantLocalAddress(const ConstantExpr *E);
+
   Address EmitLoadOfReference(LValue RefLVal,
                               LValueBaseInfo *PointeeBaseInfo = nullptr,
                               TBAAAccessInfo *PointeeTBAAInfo = nullptr);

@@ -1597,7 +1597,7 @@ Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
   // type is held by a constexpr variable.)
   if (isa<ConstantExpr>(Subject) || Subject->isInstantiationDependent() ||
       Subject->containsUnexpandedParameterPack() || isUnevaluatedContext() ||
-      Subject->getType()->isVoidType() || Subject->refersToBitField() ||
+      Subject->getType()->isVoidType() ||
       (Subject->isPRValue() && Subject->getType()->isRecordType()) ||
       !CallInSubjectFinder::isIn(Subject) ||
       PlaceInSubjectFinder::isIn(Subject))
@@ -1607,10 +1607,80 @@ Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
   SmallVector<PartialDiagnosticAt, 4> Notes;
   Expr::EvalResult Result;
   Result.Diag = &Notes;
-  if (!Subject->EvaluateAsConstantExpr(Result, Context) || !Notes.empty() ||
-      (Subject->isGLValue() && !Result.Val.isLValue()))
+  if (!Subject->refersToBitField() &&
+      Subject->EvaluateAsConstantExpr(Result, Context) && Notes.empty() &&
+      (Subject->isPRValue() || Result.Val.isLValue()))
+    return ConstantExpr::Create(Context, Subject, Result.Val);
+
+  // The value can also refer to a local object, as that of a constexpr variable
+  // can that is declared in the function of the object: this one, or one that
+  // encloses the lambda whose body this is.
+  if (!Subject->refersToBitField() && getLangOpts().CPlusPlus26) {
+    QualType Type = Subject->getType();
+    if (Subject->isGLValue())
+      Type = Subject->isLValue() ? Context.getLValueReferenceType(Type)
+                                 : Context.getRValueReferenceType(Type);
+    SourceLocation Loc = Subject->getExprLoc();
+    for (DeclContext *DC = CurContext; DC; DC = DC->getParent()) {
+      if (!DC->isFunctionOrMethod())
+        continue;
+      auto *Holder =
+          VarDecl::Create(Context, DC, Loc, Loc, /*Id=*/nullptr, Type,
+                          Context.getTrivialTypeSourceInfo(Type, Loc), SC_None);
+      Holder->setImplicit();
+      Holder->setConstexpr(true);
+      Notes.clear();
+      APValue Value;
+      if (Subject->EvaluateAsInitializer(Value, Context, Holder, Notes,
+                                         /*IsConstantInitializer=*/true) &&
+          Notes.empty() && (Subject->isPRValue() || Value.isLValue()))
+        return ConstantExpr::Create(Context, Subject, Value);
+    }
+  }
+
+  // A glvalue that is not a constant although its value is one refers to a
+  // temporary of the subject (`q().y`). Nothing else names that object, so a
+  // temporary with the same value takes its place. So does one for a bit-field,
+  // which no reference binds to.
+  QualType Type = Subject->getType();
+  if (Subject->isPRValue() || Type.isVolatileQualified())
     return Subject;
-  return ConstantExpr::Create(Context, Subject, Result.Val);
+  Expr *Value;
+  if (const auto *Record = Type->getAsCXXRecordDecl()) {
+    // (The copy is not observable.)
+    if (!Type.isTriviallyCopyableType(Context) || Type.isDestructedType() ||
+        !Record->hasSimpleCopyConstructor())
+      return Subject;
+    ExprResult Copy =
+        PerformCopyInitialization(InitializedEntity::InitializeTemporary(Type),
+                                  Subject->getExprLoc(), Subject);
+    if (Copy.isInvalid())
+      return Subject;
+    Value = Copy.get();
+  } else if (Type->isScalarType() && !Type->isNullPtrType()) {
+    Value = ImplicitCastExpr::Create(Context, Type.getUnqualifiedType(),
+                                     CK_LValueToRValue, Subject, nullptr,
+                                     VK_PRValue, FPOptionsOverride());
+  } else {
+    return Subject;
+  }
+  Notes.clear();
+  Expr::EvalResult ResultOfValue;
+  ResultOfValue.Diag = &Notes;
+  if (!Value->EvaluateAsConstantExpr(ResultOfValue, Context) ||
+      !Notes.empty() || ResultOfValue.Val.isAbsent())
+    return Subject;
+  if (!Type->isRecordType()) {
+    // (The conversion that was evaluated does not tell that the variables that
+    // it reads are not odr-used.)
+    ExprResult Converted = DefaultLvalueConversion(Subject);
+    if (Converted.isInvalid())
+      return Subject;
+    Value = Converted.get();
+  }
+  return CreateMaterializeTemporaryExpr(
+      Type, ConstantExpr::Create(Context, Value, ResultOfValue.Val),
+      Subject->isLValue());
 }
 
 ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,

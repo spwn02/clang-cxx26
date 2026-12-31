@@ -508,6 +508,12 @@ public:
       }
       return Result;
     }
+    if (Value *Result = CGF.tryEmitConstantLocalAddress(E))
+      return E->isGLValue()
+                 ? CGF.EmitLoadOfScalar(
+                       CGF.MakeNaturalAlignRawAddrLValue(Result, E->getType()),
+                       E->getExprLoc())
+                 : Result;
     return Visit(E->getSubExpr());
   }
   Value *VisitParenExpr(ParenExpr *PE) {
