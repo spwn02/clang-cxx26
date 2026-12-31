@@ -74,6 +74,10 @@ bool DiagnoseUninitialized(InterpState &S, CodePtr OpPC, bool Extern,
 bool CheckGlobalLoad(InterpState &S, CodePtr OpPC, const Block *B);
 bool CheckLocalLoad(InterpState &S, CodePtr OpPC, const Block *B);
 
+/// Notes that the evaluated expression names \p B, if it is a variable of an
+/// enclosing function.
+void noteEnclosingFunctionVar(InterpState &S, CodePtr OpPC, const Block *B);
+
 /// Read a cached reference, preserving constexpr-unknown reference semantics.
 Pointer ReadGlobalReference(InterpState &S, CodePtr OpPC, const Block *B);
 
@@ -1787,7 +1791,11 @@ inline bool GetPtrParam(InterpState &S, CodePtr OpPC, uint32_t I) {
 }
 
 inline bool GetPtrGlobal(InterpState &S, CodePtr OpPC, uint32_t I) {
-  S.Stk.push<Pointer>(S.P.getPtrGlobal(I));
+  Pointer Ptr = S.P.getPtrGlobal(I);
+  if (S.getLangOpts().CPlusPlus26 && !S.Current->getCallee() &&
+      Ptr.isBlockPointer())
+    noteEnclosingFunctionVar(S, OpPC, Ptr.block());
+  S.Stk.push<Pointer>(Ptr);
   return true;
 }
 

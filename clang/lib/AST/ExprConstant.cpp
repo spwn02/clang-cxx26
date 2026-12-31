@@ -1141,6 +1141,10 @@ namespace {
     /// starts without a function call frame.
     llvm::SmallPtrSet<const VarDecl *, 16> MatchExprLocalVarDecls;
 
+    /// Variables of an enclosing function that the evaluated expression names
+    /// itself (not in the body of a function that it calls).
+    llvm::SmallPtrSet<const VarDecl *, 4> EnclosingFunctionVarDecls;
+
     struct EvaluatingConstructorRAII {
       EvalInfo &EI;
       ObjectUnderConstruction Object;
@@ -4304,11 +4308,14 @@ static bool refersToEnclosingVariable(const Expr *E) {
   return false;
 }
 
+// Whether the evaluated expression is in another function than VD, which it
+// reads. The point that [expr.const.init] asks about is that of the evaluated
+// expression, not that of the read in a function that it calls: a function can
+// read a variable that is declared after it, by its parameter.
 static bool isReadInOtherFunction(EvalInfo &Info, const Expr *E,
                                   const VarDecl *VD) {
   if (Info.CurrentCall->Callee)
-    return getEnclosingFunctionScope(VD->getDeclContext()) !=
-           static_cast<const DeclContext *>(Info.CurrentCall->Callee);
+    return Info.EnclosingFunctionVarDecls.contains(VD);
   return refersToEnclosingVariable(E);
 }
 
@@ -12947,6 +12954,9 @@ bool LValueExprEvaluator::VisitDeclRefExpr(const DeclRefExpr *E) {
 }
 
 bool LValueExprEvaluator::VisitVarDecl(const Expr *E, const VarDecl *VD) {
+  if (Info.getLangOpts().CPlusPlus26 && VD->hasLocalStorage() &&
+      !Info.CurrentCall->Callee && refersToEnclosingVariable(E))
+    Info.EnclosingFunctionVarDecls.insert(VD);
   CallStackFrame *Frame = nullptr;
   unsigned Version = 0;
   // A variable the evaluation itself has registered as a local of the body it

@@ -121,7 +121,7 @@ void different_functions() {
 }
 
 void reads_at_point_of_use(int x) {
-  constexpr int a = 3; // expected-note 2 {{address of non-static constexpr variable 'a' may differ on each invocation}}
+  constexpr int a = 3; // expected-note {{address of non-static constexpr variable 'a' may differ on each invocation}}
   constexpr const int *p = &a;
   constexpr const int &r = a; // expected-note {{declared here}}
   auto lambda = [&] {
@@ -130,7 +130,9 @@ void reads_at_point_of_use(int x) {
   };
   constexpr int copy = [p] { return *p; }();
   static_assert(copy == 3);
-  constexpr int by_reference = [&p] { return *p; }(); // expected-error {{must be initialized by a constant expression}} expected-note {{pointer to 'a' is not a constant expression}} expected-note {{in call to}}
+  // The evaluated expression is in this function, although the read is not.
+  constexpr int by_reference = [&p] { return *p; }();
+  static_assert(by_reference == 3);
 
   // [expr.const.init]'s example, with a numeric sibling that remains usable.
   struct B { int *const &r; int n; };
@@ -163,6 +165,34 @@ void nested_subobjects() {
     static_assert(__is_same(decltype(r), const int &));
     constexpr auto size = [](const int &ref) { return sizeof(ref); };
     static_assert(size(r) == sizeof(int));
+  };
+}
+
+// A function that the evaluated expression calls can read the value: the point
+// of use is that of the expression.
+struct Holder {
+  int i;
+  const int *p;
+  constexpr int at(int k) const { return p[k]; } // expected-note {{pointer to subobject of 'arr' is not a constant expression}}
+  constexpr const int *begin() const { return p; }
+};
+constexpr int by_value(Holder h) { return *h.p; }
+constexpr int by_ref(const Holder &h) { return h.p[1]; } // expected-note {{pointer to subobject of 'arr' is not a constant expression}}
+void called_functions() {
+  constexpr int arr[]{1, 2}; // expected-note 3 {{address of non-static constexpr variable 'arr' may differ on each invocation}}
+  constexpr Holder h{1, arr};
+  static_assert(h.at(1) == 2 && by_value(h) == 1 && by_ref(h) == 2);
+  constexpr Holder copy = h;
+  constexpr const int *begin = h.begin();
+  static_assert(copy.p == arr && begin == arr);
+  constexpr Holder two[]{h, copy};
+  constexpr Holder element = two[1];
+  int a[by_value(element)];
+  static constexpr Holder escaping = h; // expected-error {{must be initialized by a constant expression}} expected-note {{pointer to subobject of 'arr' is not a constant expression}}
+  auto lambda = [&] {
+    static_assert(h.i == 1);
+    static_assert(h.at(1) == 2); // expected-error {{static assertion expression is not an integral constant expression}} expected-note {{in call to}}
+    static_assert(by_ref(h) == 2); // expected-error {{static assertion expression is not an integral constant expression}} expected-note {{in call to}}
   };
 }
 

@@ -794,13 +794,18 @@ static bool isReadInOtherFunction(InterpState &S, CodePtr OpPC,
   const auto *Owner = dyn_cast_or_null<VarDecl>(OwnerDecl);
   if (!Owner)
     return false;
-  if (const FunctionDecl *Callee = S.Current->getCallee()) {
-    const DeclContext *DC = Owner->getDeclContext();
-    while (DC && !DC->isFunctionOrMethod())
-      DC = DC->getParent();
-    return DC != Callee;
-  }
+  // The point that matters is that of the evaluated expression, not that of
+  // the read in a function that it calls.
+  if (S.Current->getCallee())
+    return S.EnclosingFunctionVarDecls.contains(Owner);
   return refersToEnclosingVariable(S.Current->getExpr(OpPC));
+}
+
+void noteEnclosingFunctionVar(InterpState &S, CodePtr OpPC, const Block *B) {
+  const VarDecl *VD = B->getDescriptor()->asVarDecl();
+  if (VD && VD->hasLocalStorage() &&
+      refersToEnclosingVariable(S.Current->getExpr(OpPC)))
+    S.EnclosingFunctionVarDecls.insert(VD);
 }
 
 // Check only the value being loaded. A numeric member of an aggregate can

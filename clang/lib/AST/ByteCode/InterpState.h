@@ -24,6 +24,7 @@
 #include "clang/AST/ASTDiagnostic.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/OptionalDiagnostic.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 namespace clang {
 namespace interp {
@@ -180,6 +181,9 @@ public:
   SourceLocation EvalLocation;
   /// Declaration we're initializing/evaluting, if any.
   const VarDecl *EvaluatingDecl = nullptr;
+  /// Variables of an enclosing function that the evaluated expression names
+  /// itself (not in the body of a function that it calls).
+  llvm::SmallPtrSet<const VarDecl *, 4> EnclosingFunctionVarDecls;
   /// Things needed to do speculative execution.
   SmallVectorImpl<PartialDiagnosticAt> *PrevDiags = nullptr;
   unsigned SpeculationDepth = 0;
