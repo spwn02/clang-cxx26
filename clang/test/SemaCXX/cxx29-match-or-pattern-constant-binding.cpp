@@ -2,9 +2,9 @@
 // RUN: %clang_cc1 -std=c++29 -verify -DBODY -emit-pch -o %t %s
 // RUN: %clang_cc1 -std=c++29 -fsyntax-only -verify -DBODY -DUSE -include-pch %t %s
 
-// A name that the alternatives of an or-pattern declare with one type is one
-// variable in the code that follows the pattern, with the value of the
-// alternative that matches: it is not a constant there, in a template as well.
+// The code that follows an or-pattern is instantiated for the alternative that is
+// selected: a name that each of them declares as a constant is a constant there,
+// with the value of that alternative, in a template and outside of one.
 
 #if !defined(BODY) || !defined(USE)
 template <int N> struct S { int v = N; };
@@ -66,10 +66,10 @@ template <class T> constexpr int matchConstexpr() {
     case _ => 0;
   };
 }
-// The copies of the handler have one closure type.
+// The copies of the handler have one closure type if the name is no constant.
 template <class T> constexpr int oneClosureType() {
   return match (3, 2) {
-    case [1, const int m] || [const int m, 2] => [=] { return m; };
+    case [1, int m] || [int m, 2] => [=] { return m; };
     case _ => throw 1;
   }();
 }
@@ -131,33 +131,83 @@ static_assert(dependentInGeneric<int>() == 3);
 #endif
 
 #ifndef BODY
-int notConstant() {
+constexpr int argument() {
   return match (3, 2) {
-    case [1, const int m] || [const int m, 2] =>
-      S<m>().v; // expected-error {{non-type template argument is not a constant expression}} expected-note {{initializer of 'm' is unknown}}
+    case [1, const int m] || [const int m, 2] => S<m>().v;
     case _ => 0;
-  }; // expected-note@-3 {{declared here}}
+  };
 }
-template <class T> int localClass() {
+template <class T> constexpr int argumentInTemplate() {
   return match (3, 2) {
-    case [1, const int m] || [const int m, 2] => do -> int { // expected-note {{'m' declared here}}
-      struct L { int f() { return m; } }; // expected-error {{reference to local variable 'm' declared in enclosing function 'localClass<int>'}} expected-note {{in instantiation of member function 'localClass()::L::f' requested here}}
+    case [1, constexpr int m] || [constexpr int m, 2] => S<m>().v;
+    case _ => 0;
+  };
+}
+constexpr int localClass() {
+  return match (3, 2) {
+    case [1, const int m] || [const int m, 2] => do -> int {
+      struct L { constexpr int f() { return m; } };
       do_return L().f();
     };
     case _ => 0;
   };
 }
-template <class T> int enumerator() {
+template <class T> constexpr int localClassInTemplate() {
   return match (3, 2) {
-    case [1, const int m] || [const int m, 2] => do -> int { // expected-note {{declared here}}
-      enum E { e = m }; // expected-error {{constant expression}} expected-note {{initializer of 'm' is unknown}}
-      do_return e;
+    case [1, const int m] || [const int m, 2] => do -> int {
+      struct L { constexpr int f() { return m; } };
+      do_return L().f();
     };
     case _ => 0;
   };
 }
-int b = enumerator<int>(); // expected-note {{in instantiation of function template specialization 'enumerator<int>' requested here}}
-int a = localClass<int>(); // expected-note {{in instantiation of function template specialization 'localClass<int>' requested here}}
+constexpr int enumerator() {
+  return match (3, 2) {
+    case [1, const int m] || [const int m, 2] => do -> int {
+      enum E { e = m };
+      int a[m] = {1, 1};
+      do_return e + sizeof(a) / sizeof(int) - 3;
+    };
+    case _ => 0;
+  };
+}
+template <class T> constexpr int enumeratorInTemplate() {
+  return match (3, 2) {
+    case [1, const int m] || [const int m, 2] => do -> int {
+      enum E { e = m };
+      int a[m] = {1, 1};
+      do_return e + sizeof(a) / sizeof(int) - 3;
+    };
+    case _ => 0;
+  };
+}
+constexpr int label() {
+  return match (3, 2) {
+    case [1, const int m] || [const int m, 2] => do -> int {
+      switch (3) {
+      case m: do_return m;
+      default: do_return -1;
+      }
+    };
+    case _ => 0;
+  };
+}
+static_assert(label() == 3);
+static_assert(argument() == 3);
+static_assert(argumentInTemplate<int>() == 3);
+static_assert(localClass() == 3);
+static_assert(localClassInTemplate<int>() == 3);
+static_assert(enumerator() == 3);
+static_assert(enumeratorInTemplate<int>() == 3);
+
+// A value that is not known is no constant.
+int notConstant(int x) {
+  return match (x, 2) {
+    case [1, const int m] || [const int m, 2] => // expected-note {{declared here}}
+      S<m>().v; // expected-error {{non-type template argument is not a constant expression}} expected-note {{initializer of 'm' is not a constant expression}}
+    case _ => 0;
+  };
+}
 #else
 // expected-no-diagnostics
 #endif

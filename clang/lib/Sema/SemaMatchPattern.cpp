@@ -2436,11 +2436,25 @@ Sema::ActOnOrPattern(ArrayRef<MatchPattern *> Alternatives,
     const DeducedType *DT = Type->getContainedDeducedType();
     return DT && !DT->isDeduced();
   };
+  // So is the code that follows the pattern if the binding can be a constant (a
+  // const variable of an integral or enumeration type, a constexpr variable):
+  // it is instantiated for the alternative that is selected (P2688R6 6.5), and
+  // the constant has the value of that alternative. (Nothing tells that a
+  // reference that is not constexpr is bound to what is known: the type of the
+  // binding is worth more to the check of the code.)
+  auto CanBeConstant = [&](const ValueDecl *Binding) {
+    const auto *Variable = dyn_cast<VarDecl>(Binding);
+    return Variable && !Binding->getType().isNull() &&
+           (Variable->isConstexpr() ||
+            (!Binding->getType()->isReferenceType() &&
+             Variable->mightBeUsableInConstantExpressions(Context)));
+  };
   for (ValueDecl *Binding : ExpectedBindings)
-    InterfaceTypes.push_back(
-        Binding->isParameterPack() || HasUndeducedType(Binding)
-            ? QualType()
-            : Binding->getType());
+    InterfaceTypes.push_back(Binding->isParameterPack() ||
+                                     HasUndeducedType(Binding) ||
+                                     CanBeConstant(Binding)
+                                 ? QualType()
+                                 : Binding->getType());
   for (MatchPattern *Alternative : Alternatives.drop_front()) {
     SmallVector<ValueDecl *, 4> ActualBindings;
     collectPatternBindingInterface(Alternative, ActualBindings);
@@ -2463,7 +2477,8 @@ Sema::ActOnOrPattern(ArrayRef<MatchPattern *> Alternatives,
       if (InterfaceTypes[I].isNull() || Actual->getType().isNull() ||
           InterfaceTypes[I]->isDependentType() ||
           Actual->getType()->isDependentType() ||
-          !Context.hasSameType(InterfaceTypes[I], Actual->getType()))
+          !Context.hasSameType(InterfaceTypes[I], Actual->getType()) ||
+          CanBeConstant(Actual))
         InterfaceTypes[I] = QualType();
   }
 
