@@ -5668,7 +5668,12 @@ static bool shouldAddCase(bool &switchExclusivelyCovered,
   bool addCase = false;
 
   if (!switchExclusivelyCovered) {
-    if (switchCond->Val.isInt()) {
+    // (The body of a do-expression is analyzed in a template, too: a label that
+    // depends on a parameter can be the one that is selected.)
+    if (CS->getLHS()->isValueDependent() ||
+        (CS->getRHS() && CS->getRHS()->isValueDependent())) {
+      addCase = true;
+    } else if (switchCond->Val.isInt()) {
       // Evaluate the LHS of the case value.
       const llvm::APSInt &lhsInt = CS->getLHS()->EvaluateKnownConstInt(Ctx);
       const llvm::APSInt &condInt = switchCond->Val.getInt();
@@ -5687,8 +5692,7 @@ static bool shouldAddCase(bool &switchExclusivelyCovered,
           }
         }
       }
-    }
-    else
+    } else
       addCase = true;
   }
   return addCase;
