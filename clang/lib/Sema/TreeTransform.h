@@ -4957,12 +4957,36 @@ public:
       // retains its initializer because its binding-pack transformation needs
       // the initialized decomposition type.
       Expr *PatternInit = P->getDeclaration()->getInit();
+      // (Setting the initializer drops the value that was computed for it. The
+      // lambdas of the guard and the handler that are not made again name the
+      // declaration that is transformed, and read that value.)
+      // (EvaluatedStmt is freed with the initializer: this is a copy.)
+      std::optional<APValue> PatternValue;
+      bool IsConstantInit = false, HasConstantDestruction = false;
+      if (EvaluatedStmt *Value = P->getDeclaration()->getEvaluatedStmt();
+          Value && Value->WasEvaluated) {
+        PatternValue = Value->Evaluated;
+        IsConstantInit = Value->HasConstantInitialization;
+        HasConstantDestruction = Value->HasConstantDestruction;
+      }
       bool ClearPatternInit = !isa<DecompositionDecl>(P->getDeclaration());
       if (ClearPatternInit)
         P->getDeclaration()->setInit(nullptr);
       auto RestorePatternInit = llvm::scope_exit([&] {
-        if (ClearPatternInit)
-          P->getDeclaration()->setInit(PatternInit);
+        if (!ClearPatternInit)
+          return;
+        P->getDeclaration()->setInit(PatternInit);
+        if (!PatternInit || !PatternValue)
+          return;
+        EvaluatedStmt *Value = P->getDeclaration()->ensureEvaluatedStmt();
+        Value->WasEvaluated = true;
+        Value->HasConstantInitialization = IsConstantInit;
+        Value->HasConstantDestruction = HasConstantDestruction;
+        Value->Evaluated = std::move(*PatternValue);
+        if (Value->Evaluated.needsCleanup()) {
+          Value->RegisteredForDestruction = true;
+          getSema().Context.addDestruction(&Value->Evaluated);
+        }
       });
       auto *VD = dyn_cast_or_null<VarDecl>(getDerived().TransformDefinition(
           P->getBeginLoc(), P->getDeclaration()));

@@ -1593,8 +1593,9 @@ static void extendMatchSubjectTemporaries(
 }
 
 Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
-  // (A prvalue of a class type is held by a constexpr variable.)
-  if (Subject->isInstantiationDependent() ||
+  // (An immediate invocation has one value anyway, and a prvalue of a class
+  // type is held by a constexpr variable.)
+  if (isa<ConstantExpr>(Subject) || Subject->isInstantiationDependent() ||
       Subject->containsUnexpandedParameterPack() || isUnevaluatedContext() ||
       Subject->getType()->isVoidType() || Subject->refersToBitField() ||
       (Subject->isPRValue() && Subject->getType()->isRecordType()) ||
@@ -2096,6 +2097,14 @@ ExprResult Sema::ActOnMatchSelectExpr(
       Patterns.push_back(Case.Pattern);
     if (isMatchLeftForInstantiation(Subject, Patterns))
       return E;
+    // The immediate invocations in the match are made again by the expansion:
+    // those of the arm that is selected, with the variables that it declares.
+    if (!isUnevaluatedContext()) {
+      ExpressionEvaluationContextRecord &OfMatch = currentEvaluationContext();
+      OfMatch.ImmediateInvocationCandidates.clear();
+      OfMatch.ReferenceToConsteval.clear();
+      OfMatch.ConstevalOnly.clear();
+    }
     return ExpandDeferredMatchSelectExpr(E);
   }
 
