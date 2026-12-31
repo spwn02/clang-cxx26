@@ -148,6 +148,8 @@ public:
           E->getType().isVolatileQualified());
       return;
     }
+    if (CGF.tryEmitConstantWithLocalAddresses(E, Dest.getAddress()))
+      return;
     return Visit(E->getSubExpr());
   }
 

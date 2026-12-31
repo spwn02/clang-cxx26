@@ -10794,7 +10794,15 @@ public:
   bool VisitConstantExpr(const ConstantExpr *E) {
     if (E->hasAPValueResult()) {
       APValue Value = E->getAPValueResult();
-      if (!Info.CurrentCall->Callee || !Value.containsAutomaticObject())
+      // (See Expr::EvaluateAsAddress. The temporary is created by the
+      // evaluation of the expression.)
+      const auto *Temporary =
+          Value.isLValue() ? dyn_cast_or_null<MaterializeTemporaryExpr>(
+                                 Value.getLValueBase().dyn_cast<const Expr *>())
+                           : nullptr;
+      if (!(Temporary &&
+            Temporary->getStorageDuration() == SD_FullExpression) &&
+          (!Info.CurrentCall->Callee || !Value.containsAutomaticObject()))
         return DerivedSuccess(Value, E);
       // The value refers to the local objects of the function, and this is a
       // call of it, which has objects of its own.
@@ -27337,7 +27345,9 @@ static bool FastEvaluateAsRValue(const Expr *Exp, APValue &Result,
   if (const auto *CE = dyn_cast<ConstantExpr>(Exp)) {
     if (CE->hasAPValueResult()) {
       APValue APV = CE->getAPValueResult();
-      if (!APV.isLValue()) {
+      // (Whether the address of a local object is a constant depends on what is
+      // evaluated.)
+      if (!APV.isLValue() && !APV.containsAutomaticObject()) {
         Result = std::move(APV);
         IsConst = true;
         return true;
@@ -27630,6 +27640,57 @@ bool Expr::EvaluateAsConstantExpr(EvalResult &Result, const ASTContext &Ctx,
   }
 
   return true;
+}
+
+bool Expr::EvaluateAsAddress(APValue &Result, const ASTContext &Ctx,
+                             const MaterializeTemporaryExpr *&Temporary,
+                             APValue &ValueOfTemporary) const {
+  assert(!isValueDependent() &&
+         "Expression evaluator can't be called on a dependent expression.");
+  assert(isGLValue() || getType()->isPointerType());
+  Temporary = nullptr;
+
+  SmallVector<PartialDiagnosticAt, 4> Notes;
+  Expr::EvalStatus Status;
+  Status.Diag = &Notes;
+  EvalInfo Info(Ctx, Status, EvaluationMode::ConstantExpression);
+  Info.InConstantContext = true;
+  if (Info.EnableNewConstInterp)
+    return false;
+
+  LValue LVal;
+  FullExpressionRAII Scope(Info);
+  if (!(isGLValue() ? EvaluateLValue(this, LVal, Info)
+                    : EvaluatePointer(this, LVal, Info)) ||
+      !Notes.empty() || LVal.Designator.Invalid)
+    return false;
+  LVal.moveInto(Result);
+
+  APValue::LValueBase Base = LVal.getLValueBase();
+  if (const auto *VD =
+          dyn_cast_or_null<VarDecl>(Base.dyn_cast<const ValueDecl *>())) {
+    if (VD->getTLSKind() == VarDecl::TLS_None || VD->isWeak())
+      return false;
+  } else {
+    Temporary = dyn_cast_or_null<MaterializeTemporaryExpr>(
+        Base.dyn_cast<const Expr *>());
+    if (!Temporary || Temporary->getStorageDuration() != SD_FullExpression ||
+        Base.getCallIndex() != Info.CurrentCall->Index)
+      return false;
+    const APValue *Value =
+        Info.CurrentCall->getTemporary(Temporary, Base.getVersion());
+    if (!Value || Value->isAbsent())
+      return false;
+    ValueOfTemporary = *Value;
+    if (!CheckConstantExpression(Info, getExprLoc(),
+                                 Temporary->getSubExpr()
+                                     ->skipRValueSubobjectAdjustments()
+                                     ->getType(),
+                                 ValueOfTemporary, ConstantExprKind::Normal))
+      return false;
+  }
+  return Scope.destroy() && Info.discardCleanups() && CheckMemoryLeaks(Info) &&
+         Notes.empty() && !Status.HasSideEffects;
 }
 
 bool Expr::EvaluateAsInitializer(APValue &Value, const ASTContext &Ctx,

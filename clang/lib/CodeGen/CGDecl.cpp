@@ -2030,6 +2030,7 @@ namespace {
 struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
   const VarDecl &D;
   bool IsConstevalOnly = false;
+  bool HasCall = false;
   llvm::SmallVector<const MaterializeTemporaryExpr *, 4> Temporaries;
 
   ConstantInitVisitor(const VarDecl &D) : D(D) {
@@ -2070,7 +2071,12 @@ struct ConstantInitVisitor : ConstDynamicRecursiveASTVisitor {
     note(E->getMemberDecl());
     return true;
   }
+  bool VisitCallExpr(const CallExpr *) override {
+    HasCall = true;
+    return true;
+  }
   bool VisitCXXConstructExpr(const CXXConstructExpr *E) override {
+    HasCall = true;
     note(E->getConstructor());
     return true;
   }
@@ -2087,6 +2093,15 @@ private:
       IsConstevalOnly |= FD->isImmediateFunction();
   }
 };
+
+/// Whether both are the same extended temporary. (The base of a constant that
+/// is read from an AST file is another node than the one in the initializer.)
+bool isSameTemporary(const MaterializeTemporaryExpr *A,
+                     const MaterializeTemporaryExpr *B) {
+  return A == B || (A->getLifetimeExtendedTemporaryDecl() &&
+                    A->getLifetimeExtendedTemporaryDecl() ==
+                        B->getLifetimeExtendedTemporaryDecl());
+}
 
 /// The address of a local object within a constant value.
 struct LocalAddress {
@@ -2169,11 +2184,24 @@ static bool splitLocalAddresses(const ASTContext &Ctx, APValue &Value,
   return true;
 }
 
+const RawAddress *CodeGenFunction::findLocalExtendedTemporary(
+    const MaterializeTemporaryExpr *M) const {
+  if (auto It = LocalExtendedTemporaries.find(M);
+      It != LocalExtendedTemporaries.end())
+    return &It->second;
+  for (const auto &[Temporary, Object] : LocalExtendedTemporaries)
+    if (isSameTemporary(Temporary, M))
+      return &Object;
+  return nullptr;
+}
+
 /// Since C++26 a constant can refer to local objects, so that the variable is
 /// initialized at run time. An initializer that uses an immediate function (or
 /// a reflection) cannot be emitted as an expression: its calls have no value,
 /// and the value of the variable may depend on them in any way. Emit the value
-/// of the variable, and those of the temporaries that it extends, instead.
+/// of the variable, and those of the temporaries that it extends, instead. So
+/// for a constexpr variable whose initializer calls a function, which can give
+/// another value at run time (`if consteval`).
 bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
                                                         Address Loc) {
   if (!getLangOpts().CPlusPlus26 || getLangOpts().ObjCAutoRefCount ||
@@ -2184,7 +2212,7 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
     return false;
   ConstantInitVisitor Init(D);
   Init.TraverseStmt(D.getInit());
-  if (!Init.IsConstevalOnly)
+  if (!Init.IsConstevalOnly && !(D.isConstexpr() && Init.HasCall))
     return false;
 
   struct Object {
@@ -2211,9 +2239,9 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
              (VD == &D || LocalDeclMap.count(VD));
     const auto *M = dyn_cast_or_null<MaterializeTemporaryExpr>(
         Base.dyn_cast<const Expr *>());
-    return M && (LocalExtendedTemporaries.count(M) ||
+    return M && (findLocalExtendedTemporary(M) ||
                  llvm::any_of(Objects, [&](const Object &O) {
-                   return O.Temporary == M;
+                   return O.Temporary && isSameTemporary(O.Temporary, M);
                  }));
   };
   // Nothing is emitted before it is clear that everything can be.
@@ -2255,7 +2283,7 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
       if (const auto *VD = Base.dyn_cast<const ValueDecl *>())
         Target = VD == &D ? Loc : GetAddrOfLocalVar(cast<VarDecl>(VD));
       else
-        Target = LocalExtendedTemporaries.at(
+        Target = *findLocalExtendedTemporary(
             cast<MaterializeTemporaryExpr>(Base.get<const Expr *>()));
       auto AtOffset = [&](Address Base, CharUnits Offset) {
         Base = Base.withElementType(Int8Ty);
@@ -2279,6 +2307,69 @@ bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const VarDecl &D,
   return true;
 }
 
+Address CodeGenFunction::tryEmitConstantLocalObject(APValue::LValueBase Base) {
+  Address Object = Address::invalid();
+  if (const auto *M = dyn_cast_or_null<MaterializeTemporaryExpr>(
+          Base.dyn_cast<const Expr *>())) {
+    if (M->getStorageDuration() == SD_FullExpression) {
+      // A temporary of E, whose value was kept (Expr::EvaluateAsAddress). Its
+      // constructor is not called, and so its destructor is not either.
+      const auto *Constant = dyn_cast<ConstantExpr>(M->getSubExpr());
+      if (!Constant)
+        return Address::invalid();
+      Object = CreateMemTemp(M->getType(), "ref.tmp");
+      EmitAnyExprToMem(Constant, Object, Qualifiers(), /*IsInitializer=*/true);
+    } else {
+      // One that a local reference extends.
+      const RawAddress *Extended = findLocalExtendedTemporary(M);
+      if (!Extended)
+        return Address::invalid();
+      Object = *Extended;
+    }
+  } else {
+    const auto *VD =
+        dyn_cast_or_null<VarDecl>(Base.dyn_cast<const ValueDecl *>());
+    if (!VD || VD->hasAttr<BlocksAttr>() || VD->getType()->isReferenceType())
+      return Address::invalid();
+    // The object is one of this function, one that the lambda captures, a
+    // constant that the lambda does not odr-use, or one of this thread.
+    bool IsNamed =
+        VD->getTLSKind() != VarDecl::TLS_None || LocalDeclMap.count(VD);
+    if (!IsNamed && !VD->hasLocalStorage())
+      return Address::invalid();
+    bool IsCaptured = !IsNamed && LambdaCaptureFields.lookup(VD);
+    if (!IsNamed && !IsCaptured) {
+      if (!VD->isUsableInConstantExpressions(getContext()))
+        return Address::invalid();
+      const APValue *Constant = VD->evaluateValue();
+      if (!Constant || Constant->containsAutomaticObject())
+        return Address::invalid();
+    }
+    // (It has no location: the variable need not be marked as used.)
+    auto *Ref = DeclRefExpr::Create(
+        getContext(), NestedNameSpecifierLoc(), SourceLocation(),
+        const_cast<VarDecl *>(VD), /*RefersToEnclosingVariableOrCapture=*/
+        IsCaptured, SourceLocation(), VD->getType(), VK_LValue, nullptr,
+        nullptr, IsNamed || IsCaptured ? NOUR_None : NOUR_Constant);
+    Object = EmitLValue(Ref).getAddress();
+  }
+  return Object;
+}
+
+/// Emits a pointer to the address that a constant has, given the address of the
+/// complete object.
+static llvm::Value *emitPointerInto(CodeGenFunction &CGF, Address Object,
+                                    CharUnits Offset, QualType PointerType) {
+  Object = Object.withElementType(CGF.Int8Ty);
+  if (!Offset.isZero())
+    Object = CGF.Builder.CreateConstInBoundsByteGEP(Object, Offset);
+  llvm::Value *Pointer = Object.emitRawPointer(CGF);
+  llvm::Type *PointerTy = CGF.ConvertTypeForMem(PointerType);
+  return Pointer->getType() == PointerTy
+             ? Pointer
+             : CGF.Builder.CreateAddrSpaceCast(Pointer, PointerTy);
+}
+
 llvm::Value *
 CodeGenFunction::tryEmitConstantLocalAddress(const ConstantExpr *E) {
   if (!getLangOpts().CPlusPlus26 || !E->hasAPValueResult() ||
@@ -2287,39 +2378,47 @@ CodeGenFunction::tryEmitConstantLocalAddress(const ConstantExpr *E) {
   APValue Value = E->getAPValueResult();
   if (!Value.isLValue())
     return nullptr;
-  const auto *VD = dyn_cast_or_null<VarDecl>(
-      Value.getLValueBase().dyn_cast<const ValueDecl *>());
-  if (!VD || !VD->hasLocalStorage() || VD->hasAttr<BlocksAttr>() ||
-      VD->getType()->isReferenceType())
+  Address Object = tryEmitConstantLocalObject(Value.getLValueBase());
+  if (!Object.isValid())
     return nullptr;
-  // The object is one of this function, one that the lambda captures, or a
-  // constant that the lambda does not odr-use.
-  bool IsLocal = LocalDeclMap.count(VD);
-  bool IsCaptured = !IsLocal && LambdaCaptureFields.lookup(VD);
-  if (!IsLocal && !IsCaptured) {
-    if (!VD->isUsableInConstantExpressions(getContext()))
-      return nullptr;
-    const APValue *Constant = VD->evaluateValue();
-    if (!Constant || Constant->containsAutomaticObject())
-      return nullptr;
+  return emitPointerInto(*this, Object, Value.getLValueOffset(),
+                         E->isGLValue()
+                             ? getContext().getPointerType(E->getType())
+                             : E->getType());
+}
+
+bool CodeGenFunction::tryEmitConstantWithLocalAddresses(const ConstantExpr *E,
+                                                        Address Dest) {
+  if (!getLangOpts().CPlusPlus26 || !E->hasAPValueResult())
+    return false;
+  APValue Value = E->getAPValueResult();
+  SmallVector<LocalAddress, 2> Addresses;
+  if (!Value.containsAutomaticObject() ||
+      !splitLocalAddresses(getContext(), Value, E->getType(), CharUnits::Zero(),
+                           Addresses))
+    return false;
+  llvm::Constant *Constant =
+      ConstantEmitter(*this).tryEmitAbstractForMemory(Value, E->getType());
+  if (!Constant)
+    return false;
+  SmallVector<llvm::Value *, 2> Pointers;
+  for (const LocalAddress &A : Addresses) {
+    Address Object = tryEmitConstantLocalObject(A.Value.getLValueBase());
+    if (!Object.isValid())
+      return false;
+    QualType Type = A.Type->isReferenceType()
+                        ? getContext().getPointerType(A.Type->getPointeeType())
+                        : A.Type;
+    Pointers.push_back(
+        emitPointerInto(*this, Object, A.Value.getLValueOffset(), Type));
   }
-  // (It has no location: the variable need not be marked as used.)
-  auto *Ref = DeclRefExpr::Create(
-      getContext(), NestedNameSpecifierLoc(), SourceLocation(),
-      const_cast<VarDecl *>(VD), /*RefersToEnclosingVariableOrCapture=*/
-      IsCaptured, SourceLocation(), VD->getType(), VK_LValue, nullptr, nullptr,
-      IsLocal || IsCaptured ? NOUR_None : NOUR_Constant);
-  Address Object = EmitLValue(Ref).getAddress().withElementType(Int8Ty);
-  if (!Value.getLValueOffset().isZero())
-    Object =
-        Builder.CreateConstInBoundsByteGEP(Object, Value.getLValueOffset());
-  llvm::Value *Pointer = Object.emitRawPointer(*this);
-  QualType Type =
-      E->isGLValue() ? getContext().getPointerType(E->getType()) : E->getType();
-  llvm::Type *PointerTy = ConvertType(Type);
-  return Pointer->getType() == PointerTy
-             ? Pointer
-             : Builder.CreateAddrSpaceCast(Pointer, PointerTy);
+  Builder.CreateStore(Constant, Dest.withElementType(Constant->getType()));
+  for (auto [A, Pointer] : llvm::zip_equal(Addresses, Pointers))
+    Builder.CreateStore(Pointer, Builder
+                                     .CreateConstInBoundsByteGEP(
+                                         Dest.withElementType(Int8Ty), A.Offset)
+                                     .withElementType(Pointer->getType()));
+  return true;
 }
 
 void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {

@@ -1454,6 +1454,14 @@ public:
   ExprResult TransformLambdaExpr(LambdaExpr *E) { return E; }
   ExprResult TransformBlockExpr(BlockExpr *E) { return E; }
   ExprResult TransformOpaqueValueExpr(OpaqueValueExpr *E) { return E; }
+  // (The value that was kept for the subject is that of the new expression.)
+  ExprResult TransformConstantExpr(ConstantExpr *E) {
+    ExprResult Sub = TransformExpr(E->getSubExpr());
+    if (Sub.isInvalid() || !E->hasAPValueResult())
+      return Sub;
+    return ConstantExpr::Create(SemaRef.Context, Sub.get(),
+                                E->getAPValueResult());
+  }
   // (See MatchSubjectVisitor.)
   ExprResult TransformExprWithCleanups(ExprWithCleanups *E) { return E; }
   ExprResult TransformDoExpr(DoExpr *E) { return E; }
@@ -1593,12 +1601,10 @@ static void extendMatchSubjectTemporaries(
 }
 
 Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
-  // (An immediate invocation has one value anyway, and a prvalue of a class
-  // type is held by a constexpr variable.)
+  // (An immediate invocation has one value anyway.)
   if (isa<ConstantExpr>(Subject) || Subject->isInstantiationDependent() ||
       Subject->containsUnexpandedParameterPack() || isUnevaluatedContext() ||
       Subject->getType()->isVoidType() ||
-      (Subject->isPRValue() && Subject->getType()->isRecordType()) ||
       !CallInSubjectFinder::isIn(Subject) ||
       PlaceInSubjectFinder::isIn(Subject))
     return Subject;
@@ -1638,48 +1644,54 @@ Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
     }
   }
 
-  // A glvalue that is not a constant although its value is one refers to a
-  // temporary of the subject (`q().y`). Nothing else names that object, so a
-  // temporary with the same value takes its place. So does one for a bit-field,
-  // which no reference binds to.
-  QualType Type = Subject->getType();
-  if (Subject->isPRValue() || Type.isVolatileQualified())
-    return Subject;
-  Expr *Value;
-  if (const auto *Record = Type->getAsCXXRecordDecl()) {
-    // (The copy is not observable.)
-    if (!Type.isTriviallyCopyableType(Context) || Type.isDestructedType() ||
-        !Record->hasSimpleCopyConstructor())
+  // It can refer to a temporary of the subject as well (`q().y`). Then the
+  // value of the complete object is kept, of which the subject may be a part.
+  if (!Subject->refersToBitField() &&
+      (Subject->isGLValue() || Subject->getType()->isPointerType())) {
+    const MaterializeTemporaryExpr *Temporary;
+    APValue Address, ValueOfTemporary;
+    if (!Subject->EvaluateAsAddress(Address, Context, Temporary,
+                                    ValueOfTemporary))
       return Subject;
-    ExprResult Copy =
-        PerformCopyInitialization(InitializedEntity::InitializeTemporary(Type),
-                                  Subject->getExprLoc(), Subject);
-    if (Copy.isInvalid())
-      return Subject;
-    Value = Copy.get();
-  } else if (Type->isScalarType() && !Type->isNullPtrType()) {
-    Value = ImplicitCastExpr::Create(Context, Type.getUnqualifiedType(),
-                                     CK_LValueToRValue, Subject, nullptr,
-                                     VK_PRValue, FPOptionsOverride());
-  } else {
-    return Subject;
+    if (Temporary) {
+      auto *Object = const_cast<Expr *>(
+          Temporary->getSubExpr()->skipRValueSubobjectAdjustments());
+      APValue::LValueBase Base(CreateMaterializeTemporaryExpr(
+          Object->getType(),
+          ConstantExpr::Create(Context, Object, ValueOfTemporary),
+          /*BoundToLvalueReference=*/false));
+      if (Address.hasLValuePath())
+        Address =
+            APValue(Base, Address.getLValueOffset(), Address.getLValuePath(),
+                    Address.isLValueOnePastTheEnd());
+      else
+        Address =
+            APValue(Base, Address.getLValueOffset(), APValue::NoLValuePath());
+    }
+    return ConstantExpr::Create(Context, Subject, Address);
   }
+
+  // No reference binds to a bit-field: a temporary with its value takes its
+  // place.
+  QualType Type = Subject->getType();
+  if (!Subject->refersToBitField() || Type.isVolatileQualified())
+    return Subject;
+  Expr *Value = ImplicitCastExpr::Create(Context, Type.getUnqualifiedType(),
+                                         CK_LValueToRValue, Subject, nullptr,
+                                         VK_PRValue, FPOptionsOverride());
   Notes.clear();
   Expr::EvalResult ResultOfValue;
   ResultOfValue.Diag = &Notes;
   if (!Value->EvaluateAsConstantExpr(ResultOfValue, Context) ||
       !Notes.empty() || ResultOfValue.Val.isAbsent())
     return Subject;
-  if (!Type->isRecordType()) {
-    // (The conversion that was evaluated does not tell that the variables that
-    // it reads are not odr-used.)
-    ExprResult Converted = DefaultLvalueConversion(Subject);
-    if (Converted.isInvalid())
-      return Subject;
-    Value = Converted.get();
-  }
+  // (The conversion that was evaluated does not tell that the variables that it
+  // reads are not odr-used.)
+  ExprResult Converted = DefaultLvalueConversion(Subject);
+  if (Converted.isInvalid())
+    return Subject;
   return CreateMaterializeTemporaryExpr(
-      Type, ConstantExpr::Create(Context, Value, ResultOfValue.Val),
+      Type, ConstantExpr::Create(Context, Converted.get(), ResultOfValue.Val),
       Subject->isLValue());
 }
 

@@ -1665,6 +1665,19 @@ llvm::Constant *ConstantEmitter::tryEmitConstantExpr(const ConstantExpr *CE) {
   if (!CE->hasAPValueResult())
     return nullptr;
 
+  // (See CodeGenFunction::tryEmitConstantLocalAddress.)
+  if (APValue Value = CE->getAPValueResult(); Value.isLValue()) {
+    APValue::LValueBase Base = Value.getLValueBase();
+    if (const auto *M = dyn_cast_or_null<MaterializeTemporaryExpr>(
+            Base.dyn_cast<const Expr *>());
+        M && M->getStorageDuration() != SD_Static)
+      return nullptr;
+    if (const auto *VD =
+            dyn_cast_or_null<VarDecl>(Base.dyn_cast<const ValueDecl *>());
+        VD && VD->getTLSKind() != VarDecl::TLS_None)
+      return nullptr;
+  }
+
   QualType RetType = CE->getType();
   if (CE->isGLValue())
     RetType = CGM.getContext().getLValueReferenceType(RetType);

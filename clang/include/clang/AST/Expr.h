@@ -838,6 +838,15 @@ public:
       ConstantExprKind Kind = ConstantExprKind::Normal,
       Decl *ContainingDecl = nullptr) const;
 
+  /// Evaluate a glvalue or a pointer as a constant expression, but allow the
+  /// result to refer or point to an object that a constant expression cannot:
+  /// a temporary of this expression, or an object with thread storage duration.
+  /// For a temporary, Temporary is set, and ValueOfTemporary to the value of
+  /// the complete object, which does not depend on other temporaries.
+  bool EvaluateAsAddress(APValue &Result, const ASTContext &Ctx,
+                         const MaterializeTemporaryExpr *&Temporary,
+                         APValue &ValueOfTemporary) const;
+
   /// If the current Expr is a pointer, this will try to statically
   /// determine the number of bytes available where the pointer is pointing.
   /// Returns true if all of the above holds and we were able to figure out the

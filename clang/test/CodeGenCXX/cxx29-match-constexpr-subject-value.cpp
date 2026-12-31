@@ -140,6 +140,111 @@ int templated() { return templ<int>(); }
 // CHECK: store i32 7,
 // CHECK: }
 
+// The subject is a part of a temporary, and the whole object has its value.
+struct Array { int a[2]; };
+constexpr Array array() { return {{ce() ? 3 : 4, 5}}; }
+// CHECK-LABEL: define {{.*}}@_Z7elementv(
+// CHECK-NOT: @_Z5arrayv
+// CHECK: store [2 x i32] [i32 3, i32 5], ptr
+// CHECK: }
+int element() {
+  return match constexpr (array().a[0]) -> int {
+    case const int &m => (&m)[1];
+  };
+}
+// CHECK-LABEL: define {{.*}}@_Z11whole_arrayv(
+// CHECK-NOT: @_Z5arrayv
+// CHECK: store [2 x i32] [i32 3, i32 5], ptr
+// CHECK: }
+int whole_array() {
+  return match constexpr (array().a) -> int {
+    case const int (&m)[2] => m[0];
+  };
+}
+struct Base { int i; constexpr Base(int i) : i(i) {} };
+struct Derived : Base { int w; constexpr Derived(int i) : Base(i), w(7) {} };
+// CHECK-LABEL: define {{.*}}@_Z7derivedv(
+// CHECK-NOT: @_ZN7DerivedC
+// CHECK: store i32 3, ptr
+// CHECK-NEXT: getelementptr
+// CHECK-NEXT: store i32 7, ptr
+// CHECK: store ptr %ref.tmp, ptr %m,
+// CHECK: }
+int derived() {
+  return match constexpr (static_cast<const Base &>(Derived(ce() ? 3 : 4))) {
+    case const Base &m => static_cast<const Derived &>(m).w;
+  };
+}
+
+// A pointer to a temporary, and a class that is not trivially copyable.
+constexpr const int *address(const int &i) { return &i; }
+struct NonTrivial {
+  int v;
+  constexpr NonTrivial(int v) : v(v) {}
+  constexpr NonTrivial(const NonTrivial &o) : v(o.v) {}
+  constexpr ~NonTrivial() {}
+};
+constexpr const NonTrivial &same(const NonTrivial &n) { return n; }
+// CHECK-LABEL: define {{.*}}@_Z17pointer_and_classv(
+// CHECK-NOT: call {{.*}}@_Z{{[1-9N]}}
+// CHECK: store i32 3, ptr
+// CHECK-NOT: call {{.*}}@_Z{{[1-9N]}}
+// CHECK: store i32 3, ptr
+// CHECK-NOT: call {{.*}}@_Z{{[1-9N]}}
+// CHECK: }
+int pointer_and_class() {
+  return match constexpr (address(ce() ? 3 : 4)) -> int {
+    case const int *m => *m;
+  } + match constexpr (same(NonTrivial(ce() ? 3 : 4))) -> int {
+    case const NonTrivial &m => m.v;
+  };
+}
+
+// An object of the thread, and a temporary that a local reference extends.
+thread_local constexpr Q of_thread{1, 2};
+constexpr const int &member(const Q &q) { return ce() ? q.y : q.x; }
+// CHECK-LABEL: define {{.*}}@_Z6threadv(
+// CHECK: call {{.*}} @llvm.threadlocal.address.p0(ptr {{.*}}@_ZL9of_thread)
+// CHECK: }
+const int *thread() {
+  return match constexpr (member(of_thread)) -> const int * {
+    case const int &m => &m;
+  };
+}
+// CHECK-LABEL: define {{.*}}@_Z8extendedv(
+// CHECK: store i32 3, ptr %[[A:ref.tmp[0-9]*]],
+// CHECK: store ptr %[[A]], ptr %m,
+// CHECK: }
+int extended() {
+  constexpr const int &a = 3;
+  constexpr const int &b = 4;
+  return match constexpr (ce() ? a : b) -> int {
+    case const int &m => m;
+  };
+}
+
+// A class value that points to a local object, and a constexpr variable.
+struct Pointer { const int *p; int k; };
+// CHECK-LABEL: define {{.*}}@_Z18class_with_pointerv(
+// CHECK: store ptr %z, ptr %p,
+// CHECK: store %struct.Pointer { ptr null, i32 1 }, ptr %[[TEMP:ref.tmp[0-9]*]],
+// CHECK-NEXT: %[[FIELD:.*]] = getelementptr inbounds i8, ptr %[[TEMP]], i64 0
+// CHECK-NEXT: store ptr %z, ptr %[[FIELD]],
+// CHECK-NOT: call {{.*}}@_Z2cev
+// CHECK: }
+int class_with_pointer() {
+  constexpr int z = 9, w = 8;
+  constexpr const int *p = ce() ? &z : &w;
+  return *p + match constexpr (Pointer{ce() ? &z : &w, 1}, ce()) -> int {
+    case [Pointer m, true] => *m.p;
+    case _ => 0;
+  } + [&] {
+    return match constexpr (Pointer{ce() ? &z : &w, 1}) -> int {
+      case Pointer m => *m.p;
+    };
+  }();
+}
+
 // The local objects of the function that encloses a lambda: ones that it does
 // not odr-use, and ones that it captures.
 // CHECK-LABEL: define {{.*}}@"_ZZ9in_lambdavENK3$_0clEv"(

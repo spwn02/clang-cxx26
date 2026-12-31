@@ -3028,6 +3028,14 @@ public:
   /// The address that is the value of E, a constant that points or refers to a
   /// local object of this function (C++26), or null for any other one.
   llvm::Value *tryEmitConstantLocalAddress(const ConstantExpr *E);
+  /// The object of a temporary that a local reference extends, or null.
+  const RawAddress *
+  findLocalExtendedTemporary(const MaterializeTemporaryExpr *M) const;
+  /// The object that is the base of such an address, or an invalid address.
+  Address tryEmitConstantLocalObject(APValue::LValueBase Base);
+  /// Stores the value of E, a constant of class or array type that has such
+  /// addresses, into Dest. Returns false for any other one.
+  bool tryEmitConstantWithLocalAddresses(const ConstantExpr *E, Address Dest);
 
   Address EmitLoadOfReference(LValue RefLVal,
                               LValueBaseInfo *PointeeBaseInfo = nullptr,
