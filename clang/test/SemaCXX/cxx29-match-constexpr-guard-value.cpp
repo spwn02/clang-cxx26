@@ -52,6 +52,62 @@ template <class T> constexpr int in_template() {
 }
 static_assert(in_template<int>() == 4);
 
+// A guard that fails does not try the next alternative of the pattern, as in a
+// match that is not constexpr.
+constexpr int alternatives() {
+  int r = match constexpr (1, 2, 1) -> int {
+    case [constexpr int m, _, 1] or [_, constexpr int m, _] if (m == 2) => m;
+    case _ => 10;
+  };
+  return r + match constexpr (5, 2, 1) -> int {
+    case [1, constexpr int m, _] or [_, constexpr int m, _] if (m == 2) => m;
+    case _ => 100;
+  };
+}
+static_assert(alternatives() == 12);
+template <int A, int B> constexpr int alternatives_in_template() {
+  return match constexpr (A, B, 1) -> int {
+    case [constexpr int m, _, 1] or [_, constexpr int m, _]
+        if ([&] { return m == 2; }()) => m;
+    case _ => 10;
+  };
+}
+static_assert(alternatives_in_template<1, 2>() == 10);
+static_assert(alternatives_in_template<2, 1>() == 2);
+
+// The guard is evaluated only if the pattern matches.
+constexpr int failing(int i) {
+  if (i)
+    throw 1; // expected-note {{exception thrown here was not caught within the constant expression}}
+  return 1;
+}
+constexpr int unmatched() {
+  return match constexpr (3) -> int {
+    case 6 if (failing(1)) => 1;
+    case _ => 2;
+  };
+}
+static_assert(unmatched() == 2);
+int matched() {
+  return match constexpr (3) -> int {
+    case 3 if (failing(1)) => 1; // expected-error {{constexpr if condition is not a constant expression}} expected-note {{in call to 'failing(1)'}}
+    case _ => 2;
+  };
+}
+
+// A subject that points to a local object of the function, in a call of it.
+constexpr bool evaluated() { if consteval { return true; } else { return false; } }
+constexpr int local(int n) {
+  int z = n;
+  constexpr int *p = &z;
+  match constexpr (evaluated() ? p : nullptr) {
+    case int *q => *q += 7;
+  }
+  return z;
+}
+static_assert(local(1) == 8);
+static_assert(local(2) == 9);
+
 // The calls in an arm that is not selected are not evaluated.
 constexpr int discarded() {
   return match constexpr (3) -> int {

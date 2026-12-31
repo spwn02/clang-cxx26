@@ -21499,11 +21499,14 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     bool NotApplicable = false;
     std::optional<PartialDiagnosticAt> Reason;
   } CaseApplicability;
-  auto TransformCase =
-      [&](const MatchCase &Case, unsigned CaseIndex,
-          MatchCaseInstantiation &Transformed,
-          std::optional<bool> &ConstexprConditionValue,
-          bool DiscardedByConstexpr) -> TransformCaseResult {
+  // Whether the last TransformCase call found that the pattern of the arm
+  // matches, and that its guard is false.
+  bool GuardFailed = false;
+  auto TransformCase = [&](const MatchCase &Case, unsigned CaseIndex,
+                           MatchCaseInstantiation &Transformed,
+                           std::optional<bool> &ConstexprConditionValue,
+                           bool DiscardedByConstexpr) -> TransformCaseResult {
+    GuardFailed = false;
     LocalInstantiationScope Scope(getSema(),
                                   /*CombineWithOuterScope=*/true);
     MatchPattern *TransformedPattern = nullptr;
@@ -21648,6 +21651,50 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       return TransformCaseResult::Success;
     }
 
+    // Whether the test of the arm holds, for the arm that a constexpr match
+    // selects: std::nullopt if that is not known. Returns true on error.
+    auto EvaluateConstexprTest = [&](SourceLocation IfLoc, MatchGuard Guard,
+                                     std::optional<bool> &Value) {
+      // The test of the arm is built for each candidate of the arm (each
+      // alternative of an or-pattern) from the same code, and a candidate
+      // that is invalid does not stop the others from telling what they get
+      // wrong: what is wrong with the condition of the arm (not a constant
+      // expression) is the same for all of them, and is told once.
+      Sema::CaseCodeDiagnosticsScope CopyOfTest(
+          getSema(), Sema::CaseCodeDiagnosticsScope::Copy);
+      ExprResult Test = getSema().ActOnMatchTestExpr(
+          HoldingVar, LHS.get(), E->getMatchLoc(), TransformedPattern,
+          PatternInstantiation, IfLoc, Guard,
+          /*PatternIsIrrefutable=*/false,
+          /*NeedsCaseInstantiation=*/false);
+      if (Test.isInvalid())
+        return true;
+      Test = getSema().CheckBooleanCondition(E->getMatchLoc(), Test.get(),
+                                             /*IsConstexpr=*/true);
+      if (Test.isInvalid())
+        return true;
+      if (std::optional<llvm::APSInt> Constant =
+              Test.get()->getIntegerConstantExpr(getSema().Context))
+        Value = !!*Constant;
+      return false;
+    };
+    const bool PatternAlwaysMatches =
+        Semantic.Domain.empty() &&
+        Semantic.Refutability == Sema::MatchPatternRefutability::Irrefutable;
+    // The guard is evaluated if the pattern matches, and only then.
+    std::optional<bool> PatternMatches;
+    if (SelectsConstexprArm && !ProbedSelection && Case.Guard.hasGuard()) {
+      if (PatternAlwaysMatches)
+        PatternMatches = true;
+      else if (EvaluateConstexprTest(SourceLocation(), MatchGuard(),
+                                     PatternMatches))
+        return TransformCaseResult::Error;
+      if (PatternMatches && !*PatternMatches && !KeepUnattached) {
+        ConstexprConditionValue = false;
+        return TransformCaseResult::Success;
+      }
+    }
+
     // The guard is code that each candidate of the arm copies, as its handler
     // is (a lambda in it has a closure type for each copy).
     std::optional<CaseCopyScope> CopyOfGuard;
@@ -21674,37 +21721,20 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
     if (SelectsConstexprArm) {
       if (ProbedSelection) {
         ConstexprConditionValue = ProbedSelection;
-      } else if (Semantic.Domain.empty() &&
-                 Semantic.Refutability ==
-                     Sema::MatchPatternRefutability::Irrefutable) {
+      } else if (PatternAlwaysMatches) {
         ConstexprConditionValue =
             Case.Guard.hasGuard() ? Guard.getKnownValue() : true;
-      } else {
-        // The test of the arm is built for each candidate of the arm (each
-        // alternative of an or-pattern) from the same code, and a candidate
-        // that is invalid does not stop the others from telling what they get
-        // wrong: what is wrong with the condition of the arm (not a constant
-        // expression) is the same for all of them, and is told once.
-        Sema::CaseCodeDiagnosticsScope CopyOfTest(
-            getSema(), Sema::CaseCodeDiagnosticsScope::Copy);
-        ExprResult Test = getSema().ActOnMatchTestExpr(
-            HoldingVar, LHS.get(), E->getMatchLoc(), TransformedPattern,
-            PatternInstantiation, Case.IfLoc,
-            {GuardInit.get(), Guard.get().first, Guard.get().second},
-            /*PatternIsIrrefutable=*/false,
-            /*NeedsCaseInstantiation=*/false);
-        if (Test.isInvalid())
-          return TransformCaseResult::Error;
-        Test = getSema().CheckBooleanCondition(E->getMatchLoc(), Test.get(),
-                                               /*IsConstexpr=*/true);
-        if (Test.isInvalid())
-          return TransformCaseResult::Error;
-        if (std::optional<llvm::APSInt> Value =
-                Test.get()->getIntegerConstantExpr(getSema().Context))
-          ConstexprConditionValue = !!*Value;
+      } else if (EvaluateConstexprTest(
+                     Case.IfLoc,
+                     {GuardInit.get(), Guard.get().first, Guard.get().second},
+                     ConstexprConditionValue)) {
+        return TransformCaseResult::Error;
       }
 
       if (ConstexprConditionValue && !*ConstexprConditionValue) {
+        // (The next arm is considered then, not another alternative of the
+        // pattern of this one.)
+        GuardFailed = PatternMatches && *PatternMatches;
         MatchGuard SubstitutedGuard{GuardInit.get(), Guard.get().first,
                                     Guard.get().second};
         KeepSkippedArm(&SubstitutedGuard);
@@ -21837,7 +21867,7 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
               Unknown = true;
           }
           ProjectionCache.Entries.resize(SavedProjectionCount);
-          if (!SelectionPlan.advance(ProjectionCache))
+          if (GuardFailed || !SelectionPlan.advance(ProjectionCache))
             break;
         }
         if (Unknown)
@@ -21918,7 +21948,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         SawViableCandidate = true;
       }
       // The candidates are the business of the later transformation.
-      if (!SelectionPlan.advance(ProjectionCache) || KeepUnattached)
+      if (GuardFailed || !SelectionPlan.advance(ProjectionCache) ||
+          KeepUnattached)
         break;
     }
     if (ArmIsInvalid) {
