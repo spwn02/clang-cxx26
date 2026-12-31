@@ -1656,6 +1656,10 @@ Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
     if (Temporary) {
       auto *Object = const_cast<Expr *>(
           Temporary->getSubExpr()->skipRValueSubobjectAdjustments());
+      // (The value of an immediate invocation is not that of the object if the
+      // subject changes the object.)
+      if (auto *Constant = dyn_cast<ConstantExpr>(Object))
+        Object = Constant->getSubExpr();
       APValue::LValueBase Base(CreateMaterializeTemporaryExpr(
           Object->getType(),
           ConstantExpr::Create(Context, Object, ValueOfTemporary),

@@ -271,3 +271,31 @@ int in_lambda() {
   };
   return value() + *reference();
 }
+
+// A temporary that a consteval function makes, and that the subject changes.
+consteval int immediate(int x) { return x; }
+constexpr int &&increment(int &&x) {
+  x += ce() ? 1 : 2;
+  return static_cast<int &&>(x);
+}
+// CHECK-LABEL: define {{.*}}@_Z19immediate_temporaryv(
+// CHECK-NOT: call {{.*}}increment
+// CHECK: store i32 43,
+// CHECK: }
+int immediate_temporary() {
+  return match constexpr (increment(immediate(42))) -> int {
+    case int &&m => m;
+  };
+}
+
+// The elements of a temporary: the patterns read one object.
+constexpr const Q &same(const Q &q) { return q; }
+constexpr Q make_elements() { return {5, ce() ? 3 : 4}; }
+constexpr int elements(int n) {
+  return match constexpr (same(make_elements())) -> int {
+    case [4, _] => 4;
+    case [5, 3] => n ? elements(n - 1) + 1 : 20;
+    case _ => 0;
+  };
+}
+static_assert(elements(2) == 22);

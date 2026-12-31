@@ -10794,15 +10794,33 @@ public:
   bool VisitConstantExpr(const ConstantExpr *E) {
     if (E->hasAPValueResult()) {
       APValue Value = E->getAPValueResult();
-      // (See Expr::EvaluateAsAddress. The temporary is created by the
-      // evaluation of the expression.)
       const auto *Temporary =
           Value.isLValue() ? dyn_cast_or_null<MaterializeTemporaryExpr>(
                                  Value.getLValueBase().dyn_cast<const Expr *>())
                            : nullptr;
-      if (!(Temporary &&
-            Temporary->getStorageDuration() == SD_FullExpression) &&
-          (!Info.CurrentCall->Callee || !Value.containsAutomaticObject()))
+      // (See Expr::EvaluateAsAddress.) The subject of a match refers to a
+      // temporary whose value is known: what the patterns bind to it, one after
+      // the other, is one object, which lives as long as the match.
+      if (Temporary && Temporary->getStorageDuration() == SD_FullExpression) {
+        CallStackFrame &Frame = *Info.CurrentCall;
+        const APValue *Object = Frame.getCurrentTemporary(Temporary);
+        if (!Object || Object->isAbsent()) {
+          LValue Created;
+          Frame.createTemporary(Temporary, Temporary->getType(),
+                                ScopeKind::Block, Created) =
+              cast<ConstantExpr>(Temporary->getSubExpr())->getAPValueResult();
+        }
+        APValue::LValueBase Base(Temporary, Frame.Index,
+                                 Frame.getCurrentTemporaryVersion(Temporary));
+        if (Value.hasLValuePath())
+          Value = APValue(Base, Value.getLValueOffset(), Value.getLValuePath(),
+                          Value.isLValueOnePastTheEnd());
+        else
+          Value =
+              APValue(Base, Value.getLValueOffset(), APValue::NoLValuePath());
+        return DerivedSuccess(Value, E);
+      }
+      if (!Info.CurrentCall->Callee || !Value.containsAutomaticObject())
         return DerivedSuccess(Value, E);
       // The value refers to the local objects of the function, and this is a
       // call of it, which has objects of its own.
