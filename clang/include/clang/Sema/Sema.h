@@ -12208,6 +12208,9 @@ public:
                                             : SourceLocation();
   }
 
+  /// The subject of a `match constexpr` has one value, the one that selects
+  /// the arm: keep it, for the code that is emitted for the arm.
+  Expr *keepValueOfConstexprMatchSubject(Expr *Subject);
   ExprResult ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
                                bool IsFullExpression = true);
   ExprResult ActOnMatchSubjects(ArrayRef<Expr *> Subjects,

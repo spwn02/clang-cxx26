@@ -1396,6 +1396,27 @@ public:
   bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
 };
 
+/// Whether the subject of a match calls a function. Only then can its value in
+/// a constant expression differ from the one at run time (`if consteval`).
+class CallInSubjectFinder : public DynamicRecursiveASTVisitor {
+  bool Found = false;
+
+  CallInSubjectFinder() { ShouldVisitImplicitCode = true; }
+
+public:
+  static bool isIn(Expr *Subject) {
+    CallInSubjectFinder Finder;
+    Finder.TraverseStmt(Subject);
+    return Finder.Found;
+  }
+
+  bool VisitCallExpr(CallExpr *) override { return !(Found = true); }
+  bool VisitCXXConstructExpr(CXXConstructExpr *) override {
+    return !(Found = true);
+  }
+  bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
+};
+
 /// Finds the variable that holds the subject of a match in the subject of
 /// another match.
 class VariableOfMatchFinder : public DynamicRecursiveASTVisitor {
@@ -1569,6 +1590,26 @@ static void extendMatchSubjectTemporaries(
   // (Nothing can tell how long the object of a constant lives.)
   if (!HoldingVar->isConstexpr())
     sema::extendMatchSubjects(HoldingVar);
+}
+
+Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
+  // (A prvalue of a class type is held by a constexpr variable.)
+  if (Subject->isInstantiationDependent() ||
+      Subject->containsUnexpandedParameterPack() || isUnevaluatedContext() ||
+      Subject->getType()->isVoidType() || Subject->refersToBitField() ||
+      (Subject->isPRValue() && Subject->getType()->isRecordType()) ||
+      !CallInSubjectFinder::isIn(Subject) ||
+      PlaceInSubjectFinder::isIn(Subject))
+    return Subject;
+  // (Expr::isCXX11ConstantExpr does not evaluate the subject as the tests of
+  // the arms are, which are manifestly constant-evaluated.)
+  SmallVector<PartialDiagnosticAt, 4> Notes;
+  Expr::EvalResult Result;
+  Result.Diag = &Notes;
+  if (!Subject->EvaluateAsConstantExpr(Result, Context) || !Notes.empty() ||
+      (Subject->isGLValue() && !Result.Val.isLValue()))
+    return Subject;
+  return ConstantExpr::Create(Context, Subject, Result.Val);
 }
 
 ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,

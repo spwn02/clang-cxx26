@@ -21301,6 +21301,9 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
                                     ProductElements.size(),
                                     /*IsCall=*/false, TransformedElements))
       return ExprError();
+    if (E->isConstexpr())
+      for (Expr *&Element : TransformedElements)
+        Element = getSema().keepValueOfConstexprMatchSubject(Element);
     LHS = getSema().ActOnMatchSubjects(TransformedElements, E->getMatchLoc(),
                                        HoldingVar, /*ForceProduct=*/true);
   } else if (VarDecl *OldHoldingVar = E->getHoldingVar()) {
@@ -21310,6 +21313,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
         getDerived().TransformExpr(OldHoldingVar->getInit());
     if (Subject.isInvalid())
       return ExprError();
+    if (E->isConstexpr())
+      Subject = getSema().keepValueOfConstexprMatchSubject(Subject.get());
     LHS = getSema().ActOnMatchSubject(Subject.get(), HoldingVar);
     if (LHS.isInvalid())
       return ExprError();
@@ -21317,6 +21322,8 @@ TreeTransform<Derived>::TransformMatchSelectExpr(MatchSelectExpr *E) {
       getDerived().transformedLocalDecl(OldHoldingVar, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
+    if (!LHS.isInvalid() && E->isConstexpr())
+      LHS = getSema().keepValueOfConstexprMatchSubject(LHS.get());
     // A subject that named a pack was not held (Sema::ActOnMatchSubject): hold
     // the one that this expansion makes.
     if (!LHS.isInvalid() && E->getSubject()->containsUnexpandedParameterPack())

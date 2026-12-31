@@ -4888,6 +4888,9 @@ ExprResult Parser::ParseMatchSelection(bool IsStatement,
   SourceRange Braces;
   bool HasDeferredCases = false;
   VarDecl *HoldingVar = nullptr;
+  if (IsConstexpr)
+    for (Expr *&E : Subjects)
+      E = Actions.keepValueOfConstexprMatchSubject(E);
   Subject = Actions.ActOnMatchSubjects(Subjects, MatchLoc, HoldingVar);
   if (Subject.isInvalid()) {
     if (Tok.is(tok::l_brace)) {
