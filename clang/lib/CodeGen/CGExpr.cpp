@@ -3567,6 +3567,14 @@ LValue CodeGenFunction::EmitDeclRefLValue(const DeclRefExpr *E) {
         return CapLVal;
       }
 
+      // The operand of a discarded-value expression does not odr-use the
+      // variable, which is not captured then (`[&] { (void)a; }`): an address
+      // is all that is needed.
+      if (E->isNonOdrUse() == NOUR_Discarded)
+        return MakeAddrLValue(
+            CreateMemTemp(T, getContext().getDeclAlign(VD), "nonodr.use"), T,
+            AlignmentSource::Decl);
+
       assert(isa<BlockDecl>(CurCodeDecl));
       Address addr = GetAddrOfBlockDecl(VD);
       return MakeAddrLValue(addr, T, AlignmentSource::Decl);
