@@ -3126,12 +3126,11 @@ private:
     return InCopy[D] = Found;
   }
 
-  /// Adds the value of \p Mapped, which \p E names, if it is a constant that
-  /// the code can depend on the value of: one that is read without a use of the
-  /// object, or that \p E, which is not substituted yet, can read so.
+  /// Adds the value of \p Mapped, which \p E names, if it is a constant: the
+  /// code can read it without a use of the object, whatever \p E, which is not
+  /// substituted yet, tells (the name of an or-pattern that an earlier
+  /// substitution gave a type has no initializer, and does not depend on one).
   void addValue(const ValueDecl *Mapped, const DeclRefExpr *E) {
-    if (E->isNonOdrUse() != NOUR_Constant && !E->isValueDependent())
-      return;
     const APValue *Value = nullptr;
     const VarDecl *Var = Mapped->getPotentiallyDecomposedVarDecl();
     if (Var && Var->getInit() && !Var->getInit()->isValueDependent() &&
@@ -3140,7 +3139,8 @@ private:
     if (Value)
       Value->Profile(Key);
     else if (E->isNonOdrUse() == NOUR_Constant ||
-             (Var && Var->getInit() && Var->getInit()->isValueDependent()))
+             (E->isValueDependent() && Var && Var->getInit() &&
+              Var->getInit()->isValueDependent()))
       Shareable = false;
   }
 

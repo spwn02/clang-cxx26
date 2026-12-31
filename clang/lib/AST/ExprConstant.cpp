@@ -4450,6 +4450,15 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
   // FIXME: We should eventually check whether the variable has a reachable
   // initializing declaration.
   const Expr *Init = VD->getAnyInitializer(VD);
+  // (The body of a lambda-expression that the copies of a handler share names
+  // the variable of one of them, and reads what it captured.)
+  if (isSharedOrPatternBinding(Info.Ctx, VD)) {
+    if (AllowConstexprUnknown) {
+      Result = nullptr;
+      return true;
+    }
+    Init = nullptr;
+  }
   // P2280R4 struck the restriction that variable of reference type should have
   // a preceding initialization.
   // Used to be C++20 [expr.const]p5.12:

@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/AST/Decl.h"
+#include "ExprConstShared.h"
 #include "Linkage.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -2669,6 +2670,19 @@ void VarDecl::setInit(Expr *I) {
   Init = I;
 }
 
+bool isSharedOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD) {
+  if (!VD->isPatternVariable())
+    return false;
+  // (The code that names what has a dependent type, a placeholder say, is
+  // checked for each alternative, where the variable can be a constant. A match
+  // constexpr has one alternative: its names are marked constexpr, see
+  // Sema::ActOnMatchSelectExpr.)
+  const auto *Source =
+      dyn_cast_or_null<VarDecl>(Ctx.SourceOfPatternBinding.lookup(VD));
+  return Source && !Source->hasInit() && !Source->isConstexpr() &&
+         !Source->getType()->isDependentType();
+}
+
 bool VarDecl::mightBeUsableInConstantExpressions(const ASTContext &C) const {
   const LangOptions &Lang = C.getLangOpts();
 
@@ -2679,6 +2693,12 @@ bool VarDecl::mightBeUsableInConstantExpressions(const ASTContext &C) const {
 
   // Function parameters are never usable in constant expressions.
   if (isa<ParmVarDecl>(this))
+    return false;
+
+  // The copies of the code that follows an or-pattern do not differ from each
+  // other, or from the code as it was parsed, in what is a constant expression,
+  // and in what a lambda-expression captures.
+  if (isSharedOrPatternBinding(C, this))
     return false;
 
   // The values of weak variables are never usable in constant expressions.

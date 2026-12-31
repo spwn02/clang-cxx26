@@ -2152,6 +2152,22 @@ static void diagnoseArmsAfterIrrefutableArm(Sema &S, const Expr *Subject,
   }
 }
 
+/// The arm of a match constexpr is made for the one alternative of an
+/// or-pattern that is selected, and what it tests is evaluated for each
+/// alternative: a constant that the alternatives declare has a known value
+/// there. The names of the or-pattern tell so to the variables that stand for
+/// them (see isSharedOrPatternBinding).
+static void markConstantsOfConstexprMatch(const MatchPattern *Pattern) {
+  if (const auto *Or = dyn_cast<OrPattern>(Pattern))
+    for (VarDecl *Binding : Or->bindings()) {
+      QualType Type = Binding->getType();
+      if (Type.isConstQualified() || Type->isReferenceType())
+        Binding->setConstexpr(true);
+    }
+  for (const MatchPattern *Child : Pattern->children())
+    markConstantsOfConstexprMatch(Child);
+}
+
 void Sema::noteSubjectCleanups(const MatchSelectExpr *E) {
   // As for a temporary object: a trivially destructible one has its storage
   // to end there.
@@ -2166,6 +2182,9 @@ ExprResult Sema::ActOnMatchSelectExpr(
     SourceRange Braces, bool ExpandDeferredCases,
     std::optional<ArrayRef<MatchCaseInstantiation>> Instantiations,
     MatchUsefulnessContext *UsefulnessContext, bool HandlersNotChecked) {
+  if (IsConstexpr)
+    for (const MatchCase &Case : SourceCases)
+      markConstantsOfConstexprMatch(Case.Pattern);
   // (A match that a transformation rebuilds has the arms that were told.)
   if (!Instantiations && !UsefulnessContext && Subject->isTypeDependent())
     diagnoseArmsAfterIrrefutableArm(

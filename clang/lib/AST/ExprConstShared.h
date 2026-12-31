@@ -28,6 +28,7 @@ class LangOptions;
 class ASTContext;
 class CharUnits;
 class Expr;
+class VarDecl;
 } // namespace clang
 using namespace clang;
 /// Values returned by __builtin_classify_type, chosen to match the values
@@ -81,5 +82,12 @@ uint8_t GFNIMultiplicativeInverse(uint8_t Byte);
 uint8_t GFNIMul(uint8_t AByte, uint8_t BByte);
 uint8_t GFNIAffine(uint8_t XByte, const llvm::APInt &AQword,
                    const llvm::APSInt &Imm, bool Inverse = false);
+
+/// Determine whether \p VD is the variable of an alternative of an or-pattern
+/// that stands, in a copy of the code that follows the pattern, for a name that
+/// the alternatives declare with the same type. That name is one variable for
+/// the code, and its value depends on the alternative that matches: the
+/// initializer of \p VD does not tell it.
+bool isSharedOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD);
 
 #endif
