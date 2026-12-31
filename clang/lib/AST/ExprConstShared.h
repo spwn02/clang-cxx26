@@ -90,4 +90,11 @@ uint8_t GFNIAffine(uint8_t XByte, const llvm::APInt &AQword,
 /// initializer of \p VD does not tell it.
 bool isSharedOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD);
 
+/// Determine whether \p VD is the variable of an alternative of an or-pattern
+/// that is not usable in constant expressions, whatever its type is written
+/// like. The copies of the code that follows the pattern can share the body of
+/// a lambda-expression, which names the variable of one of the copies and reads
+/// what it captured: the initializer of \p VD does not tell that value.
+bool isNonConstantOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD);
+
 #endif

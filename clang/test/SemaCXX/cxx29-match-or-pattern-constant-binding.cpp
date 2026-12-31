@@ -81,6 +81,22 @@ template <class T> constexpr int placeholder() {
     case _ => 0;
   };
 }
+// So have the elements of a pack.
+struct Triple { int a, b, c; };
+template <class T> constexpr int pack() {
+  return match (Triple{3, 2, 4}) {
+    case [1, const auto ...m] || [const auto ...m, 4] =>
+      [&] { return (0 + ... + m); }();
+    case _ => 0;
+  };
+}
+constexpr int packOfFunction() {
+  return match (Triple{3, 2, 4}) {
+    case [1, constexpr auto ...m] || [constexpr auto ...m, 4] =>
+      ([&] { return S<m>().v; }() + ...);
+    case _ => 0;
+  };
+}
 template <class T> constexpr int dependent() {
   return match (3, 2) {
     case [1, const T m] || [const T m, 2] => [&] { return m; }();
@@ -108,6 +124,8 @@ static_assert(caseCondition<int>() == 3);
 static_assert(matchConstexpr<int>() == 3);
 static_assert(oneClosureType<int>() == 3);
 static_assert(placeholder<int>() == 3);
+static_assert(pack<int>() == 5);
+static_assert(packOfFunction() == 5);
 static_assert(dependent<int>() == 3);
 static_assert(dependentInGeneric<int>() == 3);
 #endif

@@ -2670,17 +2670,29 @@ void VarDecl::setInit(Expr *I) {
   Init = I;
 }
 
-bool isSharedOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD) {
+/// The name of an or-pattern that \p VD stands for in a copy of the code that
+/// follows the pattern.
+static const VarDecl *getOrPatternName(const ASTContext &Ctx,
+                                       const VarDecl *VD) {
   if (!VD->isPatternVariable())
-    return false;
+    return nullptr;
+  const auto *Source =
+      dyn_cast_or_null<VarDecl>(Ctx.SourceOfPatternBinding.lookup(VD));
+  return Source && !Source->hasInit() ? Source : nullptr;
+}
+
+bool isNonConstantOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD) {
+  return getOrPatternName(Ctx, VD) &&
+         !VD->mightBeUsableInConstantExpressions(Ctx);
+}
+
+bool isSharedOrPatternBinding(const ASTContext &Ctx, const VarDecl *VD) {
   // (The code that names what has a dependent type, a placeholder say, is
   // checked for each alternative, where the variable can be a constant. A match
   // constexpr has one alternative: its names are marked constexpr, see
   // Sema::ActOnMatchSelectExpr.)
-  const auto *Source =
-      dyn_cast_or_null<VarDecl>(Ctx.SourceOfPatternBinding.lookup(VD));
-  return Source && !Source->hasInit() && !Source->isConstexpr() &&
-         !Source->getType()->isDependentType();
+  const VarDecl *Name = getOrPatternName(Ctx, VD);
+  return Name && !Name->isConstexpr() && !Name->getType()->isDependentType();
 }
 
 bool VarDecl::mightBeUsableInConstantExpressions(const ASTContext &C) const {

@@ -4452,7 +4452,7 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
   const Expr *Init = VD->getAnyInitializer(VD);
   // (The body of a lambda-expression that the copies of a handler share names
   // the variable of one of them, and reads what it captured.)
-  if (isSharedOrPatternBinding(Info.Ctx, VD)) {
+  if (isNonConstantOrPatternBinding(Info.Ctx, VD)) {
     if (AllowConstexprUnknown) {
       Result = nullptr;
       return true;

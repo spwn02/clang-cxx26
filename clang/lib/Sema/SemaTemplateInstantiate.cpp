@@ -2933,11 +2933,8 @@ public:
       return visitTypeOfHandler(D);
     if (!isa<VarDecl, BindingDecl>(D) || isOfDefinitions(D))
       return true;
-    if (visitPack(D)) {
-      if (E->isNonOdrUse() == NOUR_Constant)
-        Shareable = false;
+    if (visitPack(D, E))
       return true;
-    }
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
     const ValueDecl *Mapped = nullptr;
@@ -3146,8 +3143,9 @@ private:
 
   /// If \p D is a pack that the copy has the elements of (a function parameter
   /// pack, a pack that a pattern declares), the types of all of them are what
-  /// the code depends on: an alternative can give the pack other elements.
-  bool visitPack(ValueDecl *D) {
+  /// the code depends on: an alternative can give the pack other elements. So
+  /// are the values of those that are constants, if \p E names the pack.
+  bool visitPack(ValueDecl *D, const DeclRefExpr *E = nullptr) {
     auto *Found =
         SemaRef.CurrentInstantiationScope->getInstantiationOfIfExists(D);
     if (!Found)
@@ -3169,6 +3167,8 @@ private:
         return true;
       }
       addType(Element->getType());
+      if (E)
+        addValue(Element, E);
     }
     // The end of the pack: the types of the next name are not elements.
     addType(QualType());
