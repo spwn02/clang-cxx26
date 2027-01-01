@@ -1419,8 +1419,8 @@ public:
   bool TraverseLambdaExpr(LambdaExpr *) override { return true; }
 };
 
-/// Whether the subject of a match calls a function. Only then can its value in
-/// a constant expression differ from the one at run time (`if consteval`).
+/// Whether the subject of a match calls a function: its value in a constant
+/// expression can differ from the one at run time then (`if consteval`).
 class CallInSubjectFinder : public DynamicRecursiveASTVisitor {
   bool Found = false;
 
@@ -1890,9 +1890,16 @@ ExprResult Sema::ActOnMatchSubjects(ArrayRef<Expr *> Subjects,
   // prvalues are stored directly so a constant product can remain a constant
   // expression. Decomposition restores each field's original value category
   // below.
+  bool AnyHasUnknownType = false;
   for (auto [Index, Subject] : llvm::enumerate(RebuiltSubjects)) {
     QualType FieldType = Subject->getType();
-    bool StorePrValue = Subject->isPRValue() && !FieldType->isRecordType();
+    // (A type that is not known yet, that of `-m` for a name `m` of an
+    // or-pattern, has no size. The match is made again when it is known.)
+    bool HasUnknownType =
+        Subject->isTypeDependent() && !CurContext->isDependentContext();
+    AnyHasUnknownType |= HasUnknownType;
+    bool StorePrValue =
+        Subject->isPRValue() && !FieldType->isRecordType() && !HasUnknownType;
     if (!Subject->refersToBitField() && !StorePrValue) {
       FieldType = BuildReferenceType(FieldType, Subject->isLValue(), MatchLoc,
                                      DeclarationName());
@@ -1946,6 +1953,14 @@ ExprResult Sema::ActOnMatchSubjects(ArrayRef<Expr *> Subjects,
   if (!HoldingVar->getInit()->isValueDependent() &&
       HoldingVar->getInit()->isCXX11ConstantExpr(Context, &ConstantValue))
     HoldingVar->setConstexpr(true);
+  // Whether it is a constant is not known if the type of a subject is not. What
+  // the patterns declare is value-dependent then, as what is initialized with a
+  // constexpr variable is (one that is const, see
+  // VarDecl::mightBeUsableInConstantExpressions).
+  if (AnyHasUnknownType) {
+    HoldingVar->setConstexpr(true);
+    HoldingVar->setType(ProductType.withConst());
+  }
 
   extendMatchSubjectTemporaries(*this, HoldingVar, RebuiltTemporaries);
 

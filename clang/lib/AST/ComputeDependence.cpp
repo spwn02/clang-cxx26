@@ -604,6 +604,17 @@ static ExprDependence computeDeclDependence(ValueDecl *D,
         ED->getIntegerType()->isDependentType())
       return Deps | ExprDependence::TypeValueInstantiation;
 
+  //   - it names a potentially-constant variable that a pattern declares, which
+  //     has no initializer: the one that it gets when the match is instantiated
+  //     is not known (`match (3, 2) { case [const int m, 2] => S<m>(); }`, the
+  //     subject is an object of a dependent type in a template). (A name of an
+  //     or-pattern that is a reference has none for good.)
+  if (const auto *VD = dyn_cast<VarDecl>(D);
+      VD && VD->isPatternVariable() && !VD->hasInit() &&
+      !VD->getType()->isReferenceType() &&
+      VD->mightBeUsableInConstantExpressions(Ctx))
+    return Deps | ExprDependence::ValueInstantiation;
+
   //   - it names a potentially-constant variable that is initialized with an
   //     expression that is value-dependent
   if (const auto *Var = dyn_cast<VarDecl>(D)) {

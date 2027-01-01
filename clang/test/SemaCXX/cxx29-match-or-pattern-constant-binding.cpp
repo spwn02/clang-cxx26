@@ -200,6 +200,52 @@ static_assert(localClassInTemplate<int>() == 3);
 static_assert(enumerator() == 3);
 static_assert(enumeratorInTemplate<int>() == 3);
 
+// A subject of the inner match has no known type before the alternative of the
+// outer one is selected.
+constexpr int typeOfInnerSubject(int a, int b) {
+  return match (a, b) {
+    case [1, const int m] || [const int m, 2] => match (-m, 7) {
+      case [-3, int k] => k;
+      case _ => 9;
+    };
+    case _ => 0;
+  };
+}
+static_assert(typeOfInnerSubject(3, 2) == 7);
+static_assert(typeOfInnerSubject(1, 5) == 9);
+constexpr int constantOfInnerMatch() {
+  return match (3, 2) {
+    case [1, const auto m] || [const auto m, 2] => match (m + 1, 7) {
+      case [4, const int k] => S<k>().v + S<m>().v;
+      case _ => 9;
+    };
+    case _ => 0;
+  };
+}
+static_assert(constantOfInnerMatch() == 10);
+
+// In a template the constant that a pattern declares is known when the match is
+// instantiated, without an or-pattern as well.
+template <class T> constexpr int severalSubjects() {
+  return match (3, 2) {
+    case [const int m, 2] => S<m>().v;
+    case _ => 0;
+  } + match (4, 2) {
+    case [constexpr int m, _] => S<m>().v;
+  };
+}
+static_assert(severalSubjects<int>() == 7);
+
+constexpr int identity(int i) { return i; }
+// A name that is a reference is no constant, in a guard as well.
+constexpr int reference(int a) {
+  return match (a, 2) {
+    case [1, const int &m] || [const int &m, 2] if (identity(m) == 3) => m;
+    case _ => 0;
+  };
+}
+static_assert(reference(3) == 3);
+
 // A value that is not known is no constant.
 int notConstant(int x) {
   return match (x, 2) {
