@@ -23205,12 +23205,6 @@ bool Sema::tryCaptureVariable(
   if (VD) {
     if (VD->isInitCapture() && !isDoExprBodyContext(VarDC))
       VarDC = VarDC->getParent();
-    // Constexpr expansion variables (including reflections) don't need to be
-    // captured during synthesis - they're compile-time constants specific to
-    // each expansion iteration. Return early to avoid capture analysis.
-    if (VD->isConstexpr() && VD->isUsableInConstantExpressions(Context) &&
-        IsSynthesizingExpansionStmt)
-      return true;
   } else {
     if (isa<BindingDecl>(Var))
       VD = Var->getPotentiallyDecomposedVarDecl();
@@ -23374,13 +23368,14 @@ bool Sema::tryCaptureVariable(
     // Exception: During expansion statement synthesis, we're creating fresh
     // lambdas and should allow new captures. (Not for a lambda whose body is
     // instantiated meanwhile, because an iteration calls it: the statement is
-    // not in it. A constant of the iteration, or a binding of one, needs no
-    // capture there either, see below.)
-    bool IsConstantOfExpansion =
-        VD && VD->isConstexpr() && VD->isUsableInConstantExpressions(Context);
+    // not in it. A binding of a constant needs no capture there either: whether
+    // it is odr-used is not known yet.)
+    bool IsBindingOfConstant = isa<BindingDecl>(Var) && VD &&
+                               VD->isConstexpr() &&
+                               VD->isUsableInConstantExpressions(Context);
     if (isGenericLambdaCallOperatorSpecialization(DC) &&
         !(IsSynthesizingExpansionStmt &&
-          (IsConstantOfExpansion ||
+          (IsBindingOfConstant ||
            (ExpansionStmtSynthesisContext &&
             DC->Encloses(ExpansionStmtSynthesisContext))))) {
       // Check if already captured in the lambda class - if so, we're good.
@@ -24556,8 +24551,7 @@ static void DoMarkVarDeclReferenced(
 
   case OdrUseContext::Used: {
     // If we might later find that this expression isn't actually an odr-use,
-    // delay the marking. But during expansion statement synthesis, we need
-    // immediate capture so lambda closures are properly constructed.
+    // delay the marking.
     LambdaScopeInfo *PotentialCaptureLSI =
         getLambdaForPotentialCapture(SemaRef, Var);
     // A local variable of an enclosing function named by a local class cannot
@@ -24567,16 +24561,14 @@ static void DoMarkVarDeclReferenced(
         E && Var->hasLocalStorage() && !PotentialCaptureLSI &&
         inLocalClassMember(SemaRef.CurContext) &&
         Var->getDeclContext() != SemaRef.CurContext;
-    if (E &&
-        (Var->isUsableInConstantExpressions(SemaRef.Context) ||
-         UsedByLocalClass || DelayInstantiation ||
-         (!Var->getType()->isReferenceType() && PotentialCaptureLSI &&
-          PotentialCaptureLSI == SemaRef.getCurLambda() &&
-          PotentialCaptureLSI->AfterParameterList &&
-          PotentialCaptureLSI->ImpCaptureStyle ==
-              CapturingScopeInfo::ImpCap_None &&
-          !PotentialCaptureLSI->isCaptured(Var))) &&
-        (UsedByLocalClass || !SemaRef.isSynthesizingExpansionStmt())) {
+    if (E && (Var->isUsableInConstantExpressions(SemaRef.Context) ||
+              UsedByLocalClass || DelayInstantiation ||
+              (!Var->getType()->isReferenceType() && PotentialCaptureLSI &&
+               PotentialCaptureLSI == SemaRef.getCurLambda() &&
+               PotentialCaptureLSI->AfterParameterList &&
+               PotentialCaptureLSI->ImpCaptureStyle ==
+                   CapturingScopeInfo::ImpCap_None &&
+               !PotentialCaptureLSI->isCaptured(Var)))) {
       SemaRef.MaybeODRUseExprs.insert(E);
       if (DelayInstantiation && NeedDefinition && isTemplateInstantiation(TSK))
         SemaRef.MaybeODRUseVarInstantiations[E] = {Var, Loc};
@@ -24593,17 +24585,10 @@ static void DoMarkVarDeclReferenced(
     // odr-used, but we may still need to track them for lambda capture.
     // FIXME: Do we also need to do this inside dependent typeid expressions
     // (which are modeled as unevaluated at this point)?
-    // During expansion statement synthesis, we need immediate capture so
-    // lambda closures are properly constructed.
     if (SemaRef.isSynthesizingExpansionStmt() &&
         isDeclaredInExpansionStmtDecl(Var))
       Var->markUsed(SemaRef.Context);
-    else if (SemaRef.isSynthesizingExpansionStmt() &&
-             (getLambdaForPotentialCapture(SemaRef, Var) ||
-              !inLocalClassMember(SemaRef.CurContext)))
-      MarkVarDeclODRUsed(Var, Loc, SemaRef);
     else
-      // (A local class cannot capture.)
       DoMarkPotentialCapture(SemaRef, Loc, Var, E);
     break;
   }
