@@ -2351,8 +2351,8 @@ Decl *TemplateDeclInstantiator::VisitFieldDecl(FieldDecl *D) {
     EnterExpressionEvaluationContext Unevaluated(
         SemaRef, Sema::ExpressionEvaluationContext::ConstantEvaluated);
 
-    ExprResult InstantiatedBitWidth
-      = SemaRef.SubstExpr(BitWidth, TemplateArgs);
+    ExprResult InstantiatedBitWidth = SemaRef.ActOnConstantExpression(
+        SemaRef.SubstExpr(BitWidth, TemplateArgs));
     if (InstantiatedBitWidth.isInvalid()) {
       Invalid = true;
       BitWidth = nullptr;
@@ -2925,7 +2925,8 @@ void TemplateDeclInstantiator::InstantiateEnumDefinition(
       EnterExpressionEvaluationContext Unevaluated(
           SemaRef, Sema::ExpressionEvaluationContext::ConstantEvaluated);
 
-      Value = SemaRef.SubstExpr(UninstValue, TemplateArgs);
+      Value = SemaRef.ActOnConstantExpression(
+          SemaRef.SubstExpr(UninstValue, TemplateArgs));
     }
 
     // Drop the initial value and continue.
