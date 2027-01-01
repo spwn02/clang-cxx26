@@ -12513,6 +12513,27 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
     }
   }
 
+  // A macro that is expanded among the members of the pattern of a class: what
+  // leads to the class, or to something else that is only the pattern, has no
+  // answer before the instantiation either.
+  const auto *ExpansionClass =
+      Info.EvaluatingMacroBody
+          ? dyn_cast_or_null<CXXRecordDecl>(Info.MacroExpansionContext)
+          : nullptr;
+  const bool ExpandsInPattern =
+      ExpansionClass && ExpansionClass->isDependentContext();
+  if (ExpandsInPattern && Metafn) {
+    for (Expr *Arg : Args) {
+      if (!Arg->getType()->isReflectionType())
+        continue;
+      APValue RV;
+      if (Evaluator(RV, Arg, true) && refersToTemplatedEntity(RV)) {
+        Info.FFDiag(E, diag::metafn_expand_at_instantiation);
+        return false;
+      }
+    }
+  }
+
   // std::meta::__x::__recover(ts): record ts as the recovery expansion of the
   // macro body being evaluated, replacing an earlier one. Only the final
   // evaluation of a macro body records; anywhere else (outside a macro body,
@@ -12667,6 +12688,12 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
   }
   if (LocatedDiagnosticMisuse)
     return false;
+  // (Tokens that name a template parameter were parsed, say.)
+  if (ExpandsInPattern && Result.isReflection() &&
+      refersToTemplatedEntity(Result)) {
+    Info.FFDiag(E, diag::metafn_expand_at_instantiation);
+    return false;
+  }
   return DerivedSuccess(Result, E);
 }
 

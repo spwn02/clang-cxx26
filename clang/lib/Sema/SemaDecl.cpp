@@ -5987,10 +5987,13 @@ Decl *Sema::BuildAnonymousStructOrUnion(Scope *S, DeclSpec &DS,
       } else if (isa<StaticAssertDecl>(Mem)) {
         // In C++1z, static_assert declarations are also fine.
       } else if (const auto *Block = dyn_cast<ConstevalBlockDecl>(Mem);
-                 Block && isa_and_nonnull<CXXMacroInvocationExpr>(
-                              Block->getEvaluatingExpr())) {
+                 Block && !Block->getDeclMacroInvocation() &&
+                 isa_and_nonnull<CXXMacroInvocationExpr>(
+                     Block->getEvaluatingExpr())) {
         // The record of a declaration macro, which is no member itself: what it
-        // expands to is checked.
+        // expands to is checked. (Not if the expansion waits for the
+        // instantiation: what it would declare then is not checked, nor are
+        // its names declared in the scope around the union.)
       } else {
         // We have something that isn't a non-static data
         // member. Complain about it.

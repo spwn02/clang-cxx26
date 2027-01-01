@@ -92,6 +92,89 @@ template <class T> struct Asks {
 static_assert(Asks<int>::number == 2);
 static_assert(Asks<int>::get<Asks<int>>() == 3);
 
+// A reflection of a member leads to the class, also if the type of the member
+// does not depend on the template.
+constexpr auto unchecked = sm::access_context::unchecked();
+__macro siblings(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  auto n = nonstatic_data_members_of(parent_of(member), unchecked).size();
+  return ^^{ static constexpr int number = \(n); };
+}
+template <class T> struct Siblings { T a; int b; siblings!(^^b); };
+static_assert(Siblings<int>::number == 2);
+template <class T> struct OfStatic {
+  T a;
+  static constexpr int c = 1;
+  static constexpr sm::info r = ^^c;
+  siblings!(r);
+};
+static_assert(OfStatic<int>::number == 1);
+template <class T> struct Outer {
+  T a; int b;
+  struct Inner { siblings!(^^b); };
+};
+static_assert(Outer<int>::Inner::number == 2);
+
+__macro bases(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  return ^^{ static constexpr int number = \(bases_of(parent_of(member), unchecked).size()); };
+}
+struct Empty1 {};
+struct Empty2 {};
+template <class... T> struct Bases : T... { int b; bases!(^^b); };
+static_assert(Bases<Empty1, Empty2>::number == 2);
+
+__macro getter(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  return ^^{ constexpr int get() const { return this->[:\(member):]; } };
+}
+template <class T> struct Getter { int b = 4; getter!(^^b); };
+static_assert(Getter<int>().get() == 4);
+
+__macro width(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  return ^^{ static constexpr int number = \(bit_size_of(member)); };
+}
+template <class T> struct Width { int b : sizeof(T); width!(^^b); };
+static_assert(Width<int>::number == 4 && Width<char>::number == 1);
+
+__macro address(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  return ^^{ static constexpr const int *pointer = \(&sm::extract<const int &>(member)); };
+}
+template <class T> struct Address { static constexpr int f = 1; address!(^^f); };
+static_assert(Address<int>::pointer == &Address<int>::f);
+
+// So do tokens that name a template parameter, once they are parsed.
+__macro maybe(sm::token_sequence condition, sm::token_sequence declaration) {
+  if (test_expression(condition))
+    return ^^{ \(declaration); };
+  return ^^{};
+}
+struct HasF { int f(); };
+template <class T> struct Maybe { int y; maybe!(T().f(), int x); };
+static_assert(sizeof(Maybe<HasF>) == 2 * sizeof(int));
+static_assert(sizeof(Maybe<Empty1>) == sizeof(int));
+
+// A class that is still the pattern of another after the first instantiation:
+// the expansion waits for the next.
+// (A local class has no static data members.)
+__macro number_as_member() {
+  auto n = nonstatic_data_members_of(sm::macro_expansion_context(), unchecked).size();
+  return ^^{ int number = \(n); };
+}
+constexpr auto generic = [](auto x) {
+  return [](auto y) {
+    struct L { int a; int b; number_as_member!(); };
+    return L().number;
+  }(1L);
+};
+static_assert(generic(1) == 2);
+template <class T> constexpr int genericInTemplate() {
+  return [](auto y) { struct L { T a; number_as_member!(); }; return L().number; }(1L);
+}
+static_assert(genericInTemplate<int>() == 1);
+
 // What is wrong in the expansion is reported for the template, once.
 template <class T> struct Wrong {
   member!(Unknown x); // expected-error {{unknown type name 'Unknown'}} expected-note {{in member declarations injected into 'Wrong'}}

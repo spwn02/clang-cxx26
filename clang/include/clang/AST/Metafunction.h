@@ -131,6 +131,12 @@ public:
   static bool Lookup(unsigned ID, const Metafunction *&result);
 };
 
+/// Whether \p V is, or contains, a reflection or an address of something that
+/// belongs to a template, or an expression that depends on one. What is asked
+/// about it, or what it leads to (the class a member is of), is only known once
+/// the template is instantiated, also if its type does not depend on that.
+bool refersToTemplatedEntity(const APValue &V);
+
 /// The kinds of macro record remark an expression-macro expansion carries
 /// (-Rmacro-role and -Rmacro-record): private transport from the evaluator
 /// through Sema to tools.

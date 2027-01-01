@@ -5580,6 +5580,72 @@ static bool isDependentReflection(const APValue &RV) {
   }
 }
 
+bool refersToTemplatedEntity(const APValue &V) {
+  auto IsTemplated = [](const Decl *D) {
+    return D && (D->getDeclContext()->isDependentContext() ||
+                 (isa<DeclContext>(D) &&
+                  cast<DeclContext>(D)->isDependentContext()));
+  };
+  switch (V.getKind()) {
+  case APValue::LValue: {
+    APValue::LValueBase Base = V.getLValueBase();
+    if (const auto *D = Base.dyn_cast<const ValueDecl *>()) {
+      if (const auto *TPO = dyn_cast<TemplateParamObjectDecl>(D))
+        return refersToTemplatedEntity(TPO->getValue());
+      return IsTemplated(D);
+    }
+    return false;
+  }
+  case APValue::MemberPointer:
+    return IsTemplated(V.getMemberPointerDecl());
+  case APValue::Array: {
+    for (unsigned I = 0, N = V.getArrayInitializedElts(); I != N; ++I)
+      if (refersToTemplatedEntity(V.getArrayInitializedElt(I)))
+        return true;
+    return V.hasArrayFiller() && refersToTemplatedEntity(V.getArrayFiller());
+  }
+  case APValue::Struct: {
+    for (unsigned I = 0, N = V.getStructNumBases(); I != N; ++I)
+      if (refersToTemplatedEntity(V.getStructBase(I)))
+        return true;
+    for (unsigned I = 0, N = V.getStructNumFields(); I != N; ++I)
+      if (refersToTemplatedEntity(V.getStructField(I)))
+        return true;
+    return false;
+  }
+  case APValue::Union:
+    return V.getUnionField() && refersToTemplatedEntity(V.getUnionValue());
+  case APValue::Reflection:
+    break;
+  default:
+    return false;
+  }
+
+  switch (V.getReflectionKind()) {
+  case ReflectionKind::Type:
+    return V.getReflectedType()->isInstantiationDependentType();
+  case ReflectionKind::Declaration:
+    return V.getReflectedDecl()->getType()->isInstantiationDependentType() ||
+           IsTemplated(V.getReflectedDecl());
+  case ReflectionKind::Template: {
+    TemplateName Name = V.getReflectedTemplate();
+    return Name.isDependent() || IsTemplated(Name.getAsTemplateDecl());
+  }
+  case ReflectionKind::Parameter:
+    return IsTemplated(V.getReflectedParameter());
+  case ReflectionKind::BaseSpecifier:
+    return V.getReflectedBaseSpecifier()->getType()->isDependentType();
+  case ReflectionKind::Object:
+    return refersToTemplatedEntity(V.getReflectedObject());
+  case ReflectionKind::Value:
+    return refersToTemplatedEntity(V.getReflectedValue());
+  case ReflectionKind::Expression:
+    return V.getReflectedExpression()->isInstantiationDependent();
+  default:
+    return false;
+  }
+}
+
 static bool CanActAsTemplateArg(const APValue &RV) {
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Type:

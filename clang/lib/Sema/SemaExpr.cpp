@@ -7976,13 +7976,39 @@ bool Sema::ResolveMacroCallee(Scope *S, UnresolvedLookupExpr *Callee,
   return false;
 }
 
+/// Whether the argument \p E of a declaration macro in a class template leads
+/// to what the macro can only know once the template is instantiated: a
+/// reflection of a member is not dependent if the type of the member is not,
+/// but the class it is a member of is.
+static bool macroArgumentLeadsToTemplate(const Expr *E) {
+  if (!E)
+    return false;
+  if (const auto *RE = dyn_cast<CXXReflectExpr>(E))
+    return RE->isInstantiationDependent() ||
+           refersToTemplatedEntity(RE->getReflection());
+  // What a member gives is not looked at: it can be such a reflection, or an
+  // object that holds one.
+  const ValueDecl *D = nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    D = DRE->getDecl();
+  else if (const auto *ME = dyn_cast<MemberExpr>(E))
+    D = ME->getMemberDecl();
+  if (D && D->getDeclContext()->isDependentContext() &&
+      !isa<EnumConstantDecl>(D) && !D->getType()->isArithmeticType())
+    return true;
+  return llvm::any_of(E->children(), [](const Stmt *Child) {
+    return macroArgumentLeadsToTemplate(dyn_cast_or_null<Expr>(Child));
+  });
+}
+
 /// A declaration-position macro invocation, 'name!(args);' at namespace or
 /// class scope: resolve and evaluate the macro; the caller parses the
 /// resulting tokens as declarations in place. In a class template as well, if
 /// the callee and the arguments do not depend on it: the members are those of
 /// the template then, which names in it find. The expansion waits for the
-/// instantiation if they do, or if the macro asks for that or for the class
-/// around the invocation, which is only the pattern until then.
+/// instantiation if they do, or if the macro asks for that, for the class
+/// around the invocation, which is only the pattern until then, or about
+/// something that leads to it.
 bool Sema::ActOnDeclMacroInvocation(
     Scope *S, CXXScopeSpec &SS, const IdentifierInfo *II,
     SourceLocation NameLoc, SourceLocation ExclaimLoc, SourceLocation LParenLoc,
@@ -8003,8 +8029,10 @@ bool Sema::ActOnDeclMacroInvocation(
 
   bool Dependent = ArgsUnparsed;
   for (Expr *Arg : Args)
-    Dependent |= Arg->isInstantiationDependent() ||
-                 Arg->containsUnexpandedParameterPack();
+    Dependent |=
+        Arg->isInstantiationDependent() ||
+        Arg->containsUnexpandedParameterPack() ||
+        (CurContext->isDependentContext() && macroArgumentLeadsToTemplate(Arg));
   // Outside a class there is nothing to instantiate later. (Declaration
   // macros appear only at namespace and class scope, so this is not reached
   // today; keep the diagnostic for the day block scope is allowed.)

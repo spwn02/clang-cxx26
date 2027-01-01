@@ -17,6 +17,16 @@ template <class T> struct InTemplate {
 };
 static_assert(InTemplate<int>().get() == 1);
 
+// Not if the expansion waits for the instantiation: the names that it would
+// declare cannot be found in the class around the union.
+__macro dependent(int) { return ^^{ int a = 1; }; }
+template <class T> struct Waits {
+  union {
+    dependent!(sizeof(T)); // expected-error {{anonymous union can only contain non-static data members}}
+    float other;
+  };
+};
+
 struct Wrong {
   union {
     function!(); // expected-error {{functions cannot be declared in an anonymous union}}

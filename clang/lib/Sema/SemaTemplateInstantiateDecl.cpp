@@ -2583,13 +2583,39 @@ Decl *TemplateDeclInstantiator::VisitStaticAssertDecl(StaticAssertDecl *D) {
       InstantiatedMessageExpr.get(), D->getRParenLoc(), D->isFailed());
 }
 
+/// Substitute into a macro invocation that waited for the instantiation, and
+/// evaluate it.
+///
+/// \param Waiting If not null, the macro is invoked among the members of a
+/// class that can be the pattern of a class itself (a local class of a generic
+/// lambda in a template). The expansion waits for the next instantiation if it
+/// cannot be made in this one, which gives true and the invocation to record
+/// here.
+static bool substAndEvaluateMacroInvocation(
+    Sema &S, CXXMacroInvocationExpr *E,
+    const MultiLevelTemplateArgumentList &TemplateArgs,
+    TokenSequenceData &Expansion, CXXMacroInvocationExpr **Waiting);
+
 void Sema::InstantiateDeclMacroInvocation(
     ConstevalBlockDecl *D, const MultiLevelTemplateArgumentList &TemplateArgs) {
   CXXMacroInvocationExpr *E = D->getDeclMacroInvocation();
   assert(E && "not a declaration macro invocation");
   TokenSequenceData Expansion;
-  if (SubstAndEvaluateMacroInvocation(E, TemplateArgs, Expansion) ||
-      Expansion.empty())
+  auto *Pattern = dyn_cast<CXXRecordDecl>(CurContext);
+  if (Pattern && !Pattern->isDependentContext())
+    Pattern = nullptr;
+  CXXMacroInvocationExpr *Waiting = nullptr;
+  const bool Failed = substAndEvaluateMacroInvocation(
+      *this, E, TemplateArgs, Expansion, Pattern ? &Waiting : nullptr);
+  if (Waiting) {
+    auto *Block = ConstevalBlockDecl::Create(Context, CurContext,
+                                             D->getLocation(), Waiting);
+    Block->setAccess(D->getAccess());
+    CurContext->addDecl(Block);
+    ClassesWithPendingInjections.insert(Pattern->getCanonicalDecl());
+    return;
+  }
+  if (Failed || Expansion.empty())
     return;
 
   SourceLocation NameLoc = E->isMemberInvocation()
@@ -7671,19 +7697,28 @@ void Sema::InstantiateVariableDefinition(SourceLocation PointOfInstantiation,
 }
 
 bool Sema::SubstAndEvaluateMacroInvocation(
-    CXXMacroInvocationExpr *E, const MultiLevelTemplateArgumentList &TemplateArgs,
+    CXXMacroInvocationExpr *E,
+    const MultiLevelTemplateArgumentList &TemplateArgs,
     TokenSequenceData &Expansion) {
+  return substAndEvaluateMacroInvocation(*this, E, TemplateArgs, Expansion,
+                                         /*Waiting=*/nullptr);
+}
+
+static bool substAndEvaluateMacroInvocation(
+    Sema &S, CXXMacroInvocationExpr *E,
+    const MultiLevelTemplateArgumentList &TemplateArgs,
+    TokenSequenceData &Expansion, CXXMacroInvocationExpr **Waiting) {
   // Locals of an enclosing expansion are not visible here.
   SmallVector<SmallVector<NamedDecl *, 4>, 4> SavedScopes;
-  SavedScopes.swap(MacroExpansionLocalScopes);
+  SavedScopes.swap(S.MacroExpansionLocalScopes);
   auto RestoreScopes = llvm::make_scope_exit(
-      [&] { SavedScopes.swap(MacroExpansionLocalScopes); });
+      [&] { SavedScopes.swap(S.MacroExpansionLocalScopes); });
 
   // A raw (token sequence) argument is consumed by the macro's evaluation
   // and never reaches the enclosing declaration, so it is not a
   // consteval-only value escaping into it.
   auto ForgetRawArgs = [&](ArrayRef<Expr *> Args) {
-    ForgetConsumedMacroArguments(Args);
+    S.ForgetConsumedMacroArguments(Args);
   };
 
   // The explicit template arguments of 'name!<Args>(...)', if any: the
@@ -7696,7 +7731,7 @@ bool Sema::SubstAndEvaluateMacroInvocation(
     MacroTemplateArgsBuffer.setLAngleLoc(LAngleLoc);
     MacroTemplateArgsBuffer.setRAngleLoc(RAngleLoc);
     MacroTemplateArgs = &MacroTemplateArgsBuffer;
-    return SubstTemplateArguments(In, TemplateArgs, MacroTemplateArgsBuffer);
+    return S.SubstTemplateArguments(In, TemplateArgs, MacroTemplateArgsBuffer);
   };
   if (const ASTTemplateArgumentListInfo *In = E->getMemberTemplateArgs()) {
     if (SubstMacroTemplateArgs(In->arguments(), In->LAngleLoc, In->RAngleLoc))
@@ -7711,12 +7746,12 @@ bool Sema::SubstAndEvaluateMacroInvocation(
   SmallVector<Expr *, 4> Args;
   if (E->isMemberInvocation()) {
     // An implicit member access, 'this->name!(...)'.
-    ExprResult Base = SubstExpr(E->getBase(), TemplateArgs);
+    ExprResult Base = S.SubstExpr(E->getBase(), TemplateArgs);
     if (Base.isInvalid() ||
-        SubstExprs(E->getArgs(), /*IsCall=*/true, TemplateArgs, Args))
+        S.SubstExprs(E->getArgs(), /*IsCall=*/true, TemplateArgs, Args))
       return true;
     ForgetRawArgs(Args);
-    return EvaluateMemberMacroInvocation(
+    return S.EvaluateMemberMacroInvocation(
         Base.get(), E->isArrow(), E->getOperatorLoc(), E->getMemberNameInfo(),
         E->getLParenLoc(), Args, E->getRParenLoc(), Expansion,
         MacroTemplateArgs);
@@ -7728,51 +7763,68 @@ bool Sema::SubstAndEvaluateMacroInvocation(
     // A dependent qualifier: look the macros up now, then parse the
     // arguments (captured as tokens) according to their shape.
     NestedNameSpecifierLoc QualifierLoc =
-        SubstNestedNameSpecifierLoc(Old->getQualifierLoc(), TemplateArgs);
+        S.SubstNestedNameSpecifierLoc(Old->getQualifierLoc(), TemplateArgs);
     if (!QualifierLoc)
       return true;
     UnresolvedLookupExpr *Found = nullptr;
     SmallVector<MacroParamKind, 4> RawParams;
     bool StillDependent = false;
-    if (LookupDeferredQualifiedMacro(QualifierLoc, Old->getNameInfo(), Found,
-                                     RawParams, StillDependent,
-                                     MacroTemplateArgs))
+    if (S.LookupDeferredQualifiedMacro(QualifierLoc, Old->getNameInfo(), Found,
+                                       RawParams, StillDependent,
+                                       MacroTemplateArgs))
       return true;
     assert(!StillDependent && "instantiated context still dependent");
     // The arguments are parsed as part of the template, then substituted
     // into.
     SmallVector<Expr *, 4> PatternArgs;
-    if (ParseDeferredMacroArguments(RawParams, E, PatternArgs) ||
-        SubstExprs(PatternArgs, /*IsCall=*/true, TemplateArgs, Args))
+    if (S.ParseDeferredMacroArguments(RawParams, E, PatternArgs) ||
+        S.SubstExprs(PatternArgs, /*IsCall=*/true, TemplateArgs, Args))
       return true;
     Callee = Found;
   } else {
     UnresolvedSet<8> Macros;
     for (auto I = Old->decls_begin(), End = Old->decls_end(); I != End; ++I) {
       auto *D = cast_or_null<NamedDecl>(
-          FindInstantiatedDecl(Old->getNameLoc(), *I, TemplateArgs));
+          S.FindInstantiatedDecl(Old->getNameLoc(), *I, TemplateArgs));
       if (!D)
         return true;
       Macros.addDecl(D, I.getAccess());
     }
     NestedNameSpecifierLoc QualifierLoc = Old->getQualifierLoc();
     if (QualifierLoc) {
-      QualifierLoc = SubstNestedNameSpecifierLoc(QualifierLoc, TemplateArgs);
+      QualifierLoc = S.SubstNestedNameSpecifierLoc(QualifierLoc, TemplateArgs);
       if (!QualifierLoc)
         return true;
     }
-    Callee = BuildMacroCallee(QualifierLoc, Old->getNameInfo(), Macros,
-                              MacroTemplateArgs);
+    Callee = S.BuildMacroCallee(QualifierLoc, Old->getNameInfo(), Macros,
+                                MacroTemplateArgs);
     if (Callee.isInvalid())
       return true;
 
-    if (SubstExprs(E->getArgs(), /*IsCall=*/true, TemplateArgs, Args))
+    if (S.SubstExprs(E->getArgs(), /*IsCall=*/true, TemplateArgs, Args))
       return true;
   }
   ForgetRawArgs(Args);
-  return EvaluateMacroInvocation(
-      /*S=*/nullptr, cast<UnresolvedLookupExpr>(Callee.get()),
-      E->getLParenLoc(), Args, E->getRParenLoc(), Expansion);
+  auto *ULE = cast<UnresolvedLookupExpr>(Callee.get());
+  if (!Waiting)
+    return S.EvaluateMacroInvocation(/*S=*/nullptr, ULE, E->getLParenLoc(),
+                                     Args, E->getRParenLoc(), Expansion);
+
+  FunctionDecl *Macro = nullptr;
+  ExprResult Fn;
+  CallExpr::ADLCallKind UsesADL;
+  if (S.ResolveMacroCallee(/*S=*/nullptr, ULE, Args, E->getLParenLoc(),
+                           E->getRParenLoc(), Fn, Macro, UsesADL))
+    return true;
+  bool Waits = false;
+  bool Failed =
+      S.EvaluateMacroExpansion(Fn.get(), Macro, E->getLParenLoc(), Args,
+                               E->getRParenLoc(), UsesADL, Expansion, &Waits);
+  if (Waits)
+    *Waiting =
+        CXXMacroInvocationExpr::Create(S.Context, ULE, Args, E->getExclaimLoc(),
+                                       E->getLParenLoc(), E->getRParenLoc());
+  return Failed;
 }
 
 /// Expand a mem-initializer macro invocation deferred from the constructor
