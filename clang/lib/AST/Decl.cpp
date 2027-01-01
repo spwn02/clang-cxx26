@@ -3276,6 +3276,12 @@ Expr *ParmVarDecl::getDefaultArg() {
          "Default argument is not yet instantiated!");
 
   Expr *Arg = getInit();
+  // A constant that is interpolated into a token sequence has its value only in
+  // the ConstantExpr: there is no expression that gives it.
+  if (const auto *CE = dyn_cast_if_present<ConstantExpr>(Arg))
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(CE->getSubExpr());
+        OVE && !OVE->getSourceExpr())
+      return Arg;
   if (auto *E = dyn_cast_if_present<FullExpr>(Arg))
     return E->getSubExpr();
 
