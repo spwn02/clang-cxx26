@@ -77,7 +77,24 @@ template <class T> int valueOfCallTemplate() {
 }
 template int valueOfCallTemplate<int>();
 
+// A bit-field as well.
+struct B { int a : 4; };
+// CHECK-LABEL: define {{.*}}@_Z8bitFieldv(
+// CHECK: {{store|ret}} i32 3
+int bitField() {
+  return match constexpr (B{3}.a) {
+    case const auto m if (m == 3) => S<m>::value;
+    case _ => 0;
+  };
+}
+template <class T> int bitFieldTemplate() {
+  if constexpr (case const auto m = T{3}.a)
+    return S<m>::value;
+  else
+    return 0;
+}
+
 int all() {
-  return guard<int>() + elementOfTemporary<P>() + ifConstexpr<int>() +
+  return bitFieldTemplate<B>() + guard<int>() + elementOfTemporary<P>() + ifConstexpr<int>() +
          ifConstexprCall<int>();
 }

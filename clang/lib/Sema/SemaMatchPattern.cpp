@@ -1765,8 +1765,14 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   // variables that it declares itself would be declared by each of them, and a
   // temporary that it refers to would be gone when the arm uses what it bound.
   // The one of a match constexpr has a value that is kept.)
+  // (So has the one that takes the place of a bit-field.)
+  bool IsKeptValue =
+      isa<ConstantExpr>(Subject) ||
+      (isa<MaterializeTemporaryExpr>(Subject) &&
+       isa<ConstantExpr>(
+           cast<MaterializeTemporaryExpr>(Subject)->getSubExpr()));
   bool RefersToTemporary =
-      IsConstant && !isa<ConstantExpr>(Subject) &&
+      IsConstant && !IsKeptValue &&
       (Subject->isGLValue() || Subject->getType()->isPointerType()) &&
       MatchSubjectTemporaryFinder::isIn(Context, Subject);
   if (IsConstant && !MaterializeConstantPrValue && !ContainsDefaultArg &&
