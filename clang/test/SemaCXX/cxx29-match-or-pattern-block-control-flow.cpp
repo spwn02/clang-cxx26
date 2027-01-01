@@ -54,3 +54,31 @@ int fallsOffWithoutName(int a) {
   }; // expected-error {{control may fall off the end of do-expression}}
   return known + expansion;
 }
+
+// A nested match with an or-pattern that declares names is made when the
+// handler, or the template, is instantiated: nothing is known about it before.
+struct Pair { int x, y; };
+constexpr int nested(int a, int b, Pair p) {
+  return match (a, b) {
+    case [1, const int m] || [const int m, 2] => do -> int {
+      match (p) {
+        case [1, int k] || [int k, 1] => { do_return k; }
+        case _ => { do_return m; }
+      }
+    };
+    case _ => 0;
+  };
+}
+static_assert(nested(1, 5, {1, 3}) == 3 && nested(6, 2, {4, 4}) == 6);
+
+template <class T> constexpr int nestedInTemplate(Pair p) {
+  return do -> int {
+    match (p) {
+      case [1, int k] || [int k, 1] => { do_return k; }
+      case _ => { do_return sizeof(T); }
+    }
+  };
+}
+static_assert(nestedInTemplate<char>({1, 3}) == 3);
+static_assert(nestedInTemplate<char>({4, 1}) == 4);
+static_assert(nestedInTemplate<char>({4, 4}) == 1);

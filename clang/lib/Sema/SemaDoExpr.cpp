@@ -178,7 +178,11 @@ public:
   bool VisitForStmt(ForStmt *S) { return !mayBeConstant(S->getCond()); }
 
   // The arms of a match cover all values or not.
+  // (Nothing was checked yet if the match itself is made when the code around
+  // it is instantiated, as one with an or-pattern that declares names is.)
   bool VisitMatchSelectExpr(MatchSelectExpr *E) {
+    if (E->getCaseInstantiations().empty() && !E->getCases().empty())
+      return false;
     return E->isFullyCovered() ||
            (!E->getSubject()->isInstantiationDependent() &&
             llvm::none_of(E->getCases(), [](const MatchCase &Case) {
