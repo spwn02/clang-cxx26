@@ -20984,6 +20984,11 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     TestScope.emplace(getSema(), /*CombineWithOuterScope=*/true);
   VarDecl *HoldingVar = nullptr;
   bool IsSubjectFullExpression = isa<CaseConditionExpr>(E);
+  // (The condition of an if constexpr. It is the one that is in such a context
+  // if it is not transformed together with its handler.)
+  bool KeepsValueOfSubject =
+      isa<CaseConditionExpr>(E) &&
+      (SelectConstexprHandler || getSema().isConstantEvaluatedContext());
   ExprResult LHS;
   if (E->hasSubjectProduct()) {
     ArrayRef<Expr *> ProductElements = E->getSubjectProductElements();
@@ -21000,6 +21005,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
     ExprResult Subject = getDerived().TransformExpr(HV->getInit());
     if (Subject.isInvalid())
       return ExprError();
+    if (KeepsValueOfSubject)
+      Subject = getSema().keepValueOfConstexprMatchSubject(Subject.get());
     LHS = getSema().ActOnMatchSubject(Subject.get(), HoldingVar,
                                       IsSubjectFullExpression);
     if (LHS.isInvalid())
@@ -21008,6 +21015,8 @@ ExprResult TreeTransform<Derived>::TransformMatchTestExpr(
       getDerived().transformedLocalDecl(HV, {HoldingVar});
   } else {
     LHS = getDerived().TransformExpr(E->getSubject());
+    if (!LHS.isInvalid() && KeepsValueOfSubject)
+      LHS = getSema().keepValueOfConstexprMatchSubject(LHS.get());
     // A subject that named a pack was not held (Sema::ActOnMatchSubject): hold
     // the one that this expansion makes.
     if (!LHS.isInvalid() && E->getSubject()->containsUnexpandedParameterPack())

@@ -4498,6 +4498,9 @@ Parser::ParseCaseCondition(StmtResult *InitStmt, SourceLocation Loc,
     return Sema::ConditionError();
   }
   VarDecl *HoldingVar = nullptr;
+  // (The condition of an if constexpr, see the subject of a match constexpr.)
+  if (CK == Sema::ConditionKind::ConstexprIf)
+    Subject = Actions.keepValueOfConstexprMatchSubject(Subject.get());
   Subject = Actions.ActOnMatchSubject(Subject.get(), HoldingVar);
   if (Subject.isInvalid())
     return Sema::ConditionError();

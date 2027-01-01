@@ -1628,7 +1628,8 @@ Expr *Sema::keepValueOfConstexprMatchSubject(Expr *Subject) {
   if (isa<ConstantExpr>(Subject) || Subject->isInstantiationDependent() ||
       Subject->containsUnexpandedParameterPack() || isUnevaluatedContext() ||
       Subject->getType()->isVoidType() ||
-      !CallInSubjectFinder::isIn(Subject) ||
+      (!CallInSubjectFinder::isIn(Subject) &&
+       !MatchSubjectTemporaryFinder::isIn(Context, Subject)) ||
       PlaceInSubjectFinder::isIn(Subject))
     return Subject;
   // (Expr::isCXX11ConstantExpr does not evaluate the subject as the tests of
