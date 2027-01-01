@@ -21,6 +21,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclGroup.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Metafunction.h"
 #include "clang/AST/PrettyPrinter.h"
@@ -5654,35 +5655,60 @@ bool refersToTemplatedEntity(const APValue &V) {
   }
 }
 
+namespace {
+/// Looks for what makes the value of an expression that does not depend on a
+/// template known only once the template is instantiated, everywhere in the
+/// expression: also in the arms of a match, in requirements, in default
+/// arguments and in the template arguments and array bounds that it names.
+struct TemplatedEntityFinder : ConstDynamicRecursiveASTVisitor {
+  bool Found = false;
+
+  TemplatedEntityFinder() {
+    ShouldVisitImplicitCode = true;
+    ShouldVisitCaseConditionInstantiations = true;
+  }
+
+  bool stopIf(bool Condition) {
+    Found |= Condition;
+    return !Found;
+  }
+  bool visitEntity(const ValueDecl *D) {
+    // (An enumerator has its value.) std::meta::current_class() and its like
+    // have the attribute: a call is not dependent in the default argument of
+    // something that is no template itself.
+    return stopIf((D->getDeclContext()->isDependentContext() &&
+                   !isa<EnumConstantDecl>(D)) ||
+                  D->hasAttr<InstantiationDependentAttr>());
+  }
+
+  bool VisitExpr(const Expr *E) override {
+    return stopIf(E->isInstantiationDependent());
+  }
+  bool TraverseCXXReflectExpr(const CXXReflectExpr *E) override {
+    return stopIf(E->isInstantiationDependent() ||
+                  refersToTemplatedEntity(E->getReflection()));
+  }
+  bool VisitDeclRefExpr(const DeclRefExpr *E) override {
+    return visitEntity(E->getDecl());
+  }
+  bool VisitMemberExpr(const MemberExpr *E) override {
+    return visitEntity(E->getMemberDecl());
+  }
+  bool VisitExplDependentCallExpr(const ExplDependentCallExpr *) override {
+    return stopIf(true);
+  }
+  bool VisitOpaqueValueExpr(const OpaqueValueExpr *E) override {
+    return TraverseStmt(E->getSourceExpr());
+  }
+};
+} // namespace
+
 bool refersToTemplatedEntity(const Expr *E) {
   if (!E)
     return false;
-  if (E->isInstantiationDependent())
-    return true;
-  if (const auto *RE = dyn_cast<CXXReflectExpr>(E))
-    return refersToTemplatedEntity(RE->getReflection());
-  if (const auto *DAE = dyn_cast<CXXDefaultArgExpr>(E))
-    return refersToTemplatedEntity(DAE->getExpr());
-  // std::meta::current_class() and its like, which a default argument of
-  // something that is no template itself does not depend on.
-  if (isa<ExplDependentCallExpr>(E))
-    return true;
-
-  const ValueDecl *D = nullptr;
-  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-    D = DRE->getDecl();
-  else if (const auto *ME = dyn_cast<MemberExpr>(E))
-    D = ME->getMemberDecl();
-  if (D) {
-    // (An enumerator has its value.)
-    if (D->getDeclContext()->isDependentContext() && !isa<EnumConstantDecl>(D))
-      return true;
-    if (D->hasAttr<InstantiationDependentAttr>())
-      return true;
-  }
-  return llvm::any_of(E->children(), [](const Stmt *Child) {
-    return refersToTemplatedEntity(dyn_cast_or_null<Expr>(Child));
-  });
+  TemplatedEntityFinder Finder;
+  Finder.TraverseStmt(E);
+  return Finder.Found;
 }
 
 static bool CanActAsTemplateArg(const APValue &RV) {

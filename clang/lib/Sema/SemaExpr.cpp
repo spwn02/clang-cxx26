@@ -7787,30 +7787,50 @@ bool Sema::ParseDeferredMacroArguments(ArrayRef<MacroParamKind> RawParams,
   return false;
 }
 
-/// Collect \p S and everything in it.
-static void collectExpressions(const Stmt *S,
-                               llvm::SmallPtrSetImpl<const Stmt *> &Into) {
-  if (!S || !Into.insert(S).second)
-    return;
-  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
-    collectExpressions(OVE->getSourceExpr(), Into);
-  if (const auto *DAE = dyn_cast<CXXDefaultArgExpr>(S))
-    collectExpressions(DAE->getExpr(), Into);
-  for (const Stmt *Child : S->children())
-    collectExpressions(Child, Into);
+/// Collect \p S and everything in it, also what is no child of an expression
+/// (the arms of a match, say).
+static void collectStatements(Stmt *S, llvm::SmallPtrSetImpl<Stmt *> &Into) {
+  struct Collector : DynamicRecursiveASTVisitor {
+    llvm::SmallPtrSetImpl<Stmt *> &Into;
+    Collector(llvm::SmallPtrSetImpl<Stmt *> &Into) : Into(Into) {
+      ShouldVisitImplicitCode = true;
+      ShouldVisitCaseConditionInstantiations = true;
+    }
+    bool VisitStmt(Stmt *S) override {
+      if (Into.insert(S).second)
+        if (auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+          return TraverseStmt(OVE->getSourceExpr());
+      return true;
+    }
+  };
+  Collector(Into).TraverseStmt(S);
 }
 
-/// The values of consteval-only type in \p S are not values of the program,
-/// except for what is in \p Used.
-static void forgetConstevalOnlyValues(
-    Sema &SemaRef, Stmt *S,
-    const llvm::SmallPtrSetImpl<const Stmt *> *Used = nullptr) {
-  if (!S || (Used && Used->contains(S)))
+/// The values of consteval-only type in \p Args are not values of the program,
+/// except for what is in \p User.
+static void forgetConstevalOnlyValues(Sema &SemaRef, ArrayRef<Expr *> Args,
+                                      Expr *User = nullptr) {
+  auto &ConstevalOnly = SemaRef.currentEvaluationContext().ConstevalOnly;
+  if (ConstevalOnly.empty())
     return;
-  if (auto *E = dyn_cast<Expr>(S))
-    SemaRef.currentEvaluationContext().ConstevalOnly.erase(E);
-  for (Stmt *Child : S->children())
-    forgetConstevalOnlyValues(SemaRef, Child, Used);
+  llvm::SmallPtrSet<Stmt *, 16> InArgs;
+  for (Expr *Arg : Args)
+    collectStatements(Arg, InArgs);
+  llvm::SmallPtrSet<Stmt *, 32> Used;
+  if (User)
+    collectStatements(User, Used);
+  // (Binding an argument to a parameter can rebuild a node, which is at the
+  // same place then.)
+  auto PlaceOf = [](const Stmt *S) {
+    return std::make_pair(S->getBeginLoc().getRawEncoding(),
+                          unsigned(S->getStmtClass()));
+  };
+  llvm::SmallDenseSet<std::pair<unsigned, unsigned>, 32> UsedPlaces;
+  for (const Stmt *S : Used)
+    UsedPlaces.insert(PlaceOf(S));
+  for (Stmt *S : InArgs)
+    if (auto *E = dyn_cast<Expr>(S); E && !UsedPlaces.contains(PlaceOf(E)))
+      ConstevalOnly.erase(E);
 }
 
 void Sema::ForgetConsumedMacroArguments(ArrayRef<Expr *> Args) {
@@ -7818,7 +7838,7 @@ void Sema::ForgetConsumedMacroArguments(ArrayRef<Expr *> Args) {
   // forget the whole argument.)
   for (Expr *Arg : Args)
     if (Arg->getType()->isTokenSequenceLikeType())
-      forgetConstevalOnlyValues(*this, Arg);
+      forgetConstevalOnlyValues(*this, {Arg});
 }
 
 void Sema::SetUnparsedMacroEnvironment(CXXMacroInvocationExpr *E, Scope *S) {
@@ -7918,8 +7938,7 @@ ExprResult Sema::BuildMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
   // If the expansion waits, so do the arguments: they are values of the program
   // only if the expansion that is made then uses them.
   auto Wait = [&]() -> ExprResult {
-    for (Expr *Arg : Args)
-      forgetConstevalOnlyValues(*this, Arg);
+    forgetConstevalOnlyValues(*this, Args);
     return CXXMacroInvocationExpr::Create(Context, Callee, Args, ExclaimLoc,
                                           LParenLoc, RParenLoc);
   };
@@ -7959,10 +7978,7 @@ ExprResult Sema::BuildMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
     return Expansion;
   // An argument that the macro only asked about is not part of the expansion,
   // and no value of the program.
-  llvm::SmallPtrSet<const Stmt *, 32> Used;
-  collectExpressions(Expansion.get(), Used);
-  for (Expr *Arg : Args)
-    forgetConstevalOnlyValues(*this, Arg, &Used);
+  forgetConstevalOnlyValues(*this, Args, Expansion.get());
   // Keep the invocation around its expansion: the macro that was invoked and
   // the written arguments are what tools show at the call site.
   auto *Invocation = CXXMacroInvocationExpr::Create(

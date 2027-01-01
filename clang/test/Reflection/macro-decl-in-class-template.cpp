@@ -164,6 +164,41 @@ template <class T> struct Constant {
 };
 static_assert(Constant<int>::number == 5 && sizeof(Constant<int>) == 3 * sizeof(int));
 
+// Wherever it is named.
+struct Config { int n; sm::info c = sm::current_class(); };
+consteval int count(Config c) { return nonstatic_data_members_of(c.c, unchecked).size(); }
+template <class T> struct InMatch { T a; int b; value!(match (1) { case _ => siblingsOf(^^b); }); };
+static_assert(InMatch<int>::number == 2);
+template <class T> struct InRequirement {
+  T a; int b;
+  static constexpr int n = siblingsOf(^^b);
+  value!(requires { requires n == 2; } ? 5 : 6);
+};
+static_assert(InRequirement<int>::number == 5);
+template <class T> struct InInitializer { T a; int b; value!(count(Config{1})); };
+static_assert(InInitializer<int>::number == 2);
+
+// A local class can name a constant of the function.
+__macro enumerator(int v) { return ^^{ enum { number = \(constant_of(v)) }; }; }
+template <class T> constexpr int ofFunction() {
+  constexpr int k = 3;
+  const int m = 4;
+  struct L { enumerator!(k); };
+  struct M { enumerator!(m); };
+  return L::number * 10 + M::number;
+}
+static_assert(ofFunction<int>() == 34);
+constexpr int ofExpansionStatement() {
+  int s = 0;
+  template for (constexpr int i : {1, 2}) {
+    constexpr int k = i * 3;
+    struct L { enumerator!(k); };
+    s += L::number;
+  }
+  return s;
+}
+static_assert(ofExpansionStatement() == 9);
+
 // So can what asks for the context in a default argument.
 consteval int here(sm::access_context c = sm::access_context::current()) {
   return nonstatic_data_members_of(c.scope(), unchecked).size();
