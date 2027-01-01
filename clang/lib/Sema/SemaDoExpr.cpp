@@ -1070,14 +1070,12 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
   // [[noreturn]] call. (Void do-expressions are like void functions:
   // falling off the end is fine.) Skip the check for dependent types so the
   // analysis runs on each instantiation rather than on the template. So does
-  // the one of a body whose control flow depends on what is substituted.
+  // the one of a body whose control flow depends on what is substituted (see
+  // below).
+  QualType TypeIfMayFallThrough;
   if (!ResultType->isVoidType() && !ResultType->isDependentType() &&
-      doExprBodyMayFallThrough(*this, Compound, getConstevalIfKind(*this)) &&
-      (!CurContext->isDependentContext() ||
-       DependentControlFlowFinder().TraverseStmt(Compound))) {
-    Diag(RBraceLoc, diag::err_do_expr_falls_off_end) << ResultType;
-    return ExprError();
-  }
+      doExprBodyMayFallThrough(*this, Compound, getConstevalIfKind(*this)))
+    TypeIfMayFallThrough = ResultType;
 
   // Expressions can't have reference type. If the user wrote
   // `do -> T &` / `T &&`, the do-expression itself is a glvalue of T:
@@ -1115,6 +1113,17 @@ ExprResult Sema::BuildDoExpr(SourceLocation DoLoc, SourceLocation LBraceLoc,
       Entry.ContainsUnexpandedParameterPack ||
           (Entry.ExplicitTypeInfo && Entry.ExplicitTypeInfo->getType()
                                          ->containsUnexpandedParameterPack()));
+
+  // (What an or-pattern declares is substituted as well: its handler is
+  // instantiated for the alternative that is selected, also outside of a
+  // template.)
+  if (!TypeIfMayFallThrough.isNull() &&
+      ((!CurContext->isDependentContext() &&
+        !Result->isInstantiationDependent()) ||
+       DependentControlFlowFinder().TraverseStmt(Compound))) {
+    Diag(RBraceLoc, diag::err_do_expr_falls_off_end) << TypeIfMayFallThrough;
+    return ExprError();
+  }
 
   // A deferred do_return operand that already contains errors makes the whole
   // do-expression erroneous, so callers (e.g. the constant evaluator) can tell
