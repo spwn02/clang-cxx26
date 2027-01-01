@@ -1698,6 +1698,15 @@ Sema::CheckMatchExhaustiveness(Expr *Subject, ArrayRef<MatchCase> Cases,
             (ExprDependence::Instantiation | ExprDependence::Error));
       }))
     return std::nullopt;
+  // (The type that holds several subjects is not dependent if the one of a
+  // subject is that an or-pattern declares: the match is made again then.)
+  if (isMatchSubjectProductType(Subject->getType()) &&
+      llvm::any_of(
+          Subject->getType().getNonReferenceType()->getAsRecordDecl()->fields(),
+          [](const FieldDecl *Field) {
+            return Field->getType()->isDependentType();
+          }))
+    return std::nullopt;
 
   MatchUsefulnessContext Usefulness(Subject->getType());
   for (const MatchCaseInstantiation &Case : Instantiations) {
