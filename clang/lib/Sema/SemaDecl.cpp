@@ -5986,6 +5986,11 @@ Decl *Sema::BuildAnonymousStructOrUnion(Scope *S, DeclSpec &DS,
         // Any access specifier is fine.
       } else if (isa<StaticAssertDecl>(Mem)) {
         // In C++1z, static_assert declarations are also fine.
+      } else if (const auto *Block = dyn_cast<ConstevalBlockDecl>(Mem);
+                 Block && isa_and_nonnull<CXXMacroInvocationExpr>(
+                              Block->getEvaluatingExpr())) {
+        // The record of a declaration macro, which is no member itself: what it
+        // expands to is checked.
       } else {
         // We have something that isn't a non-static data
         // member. Complain about it.
