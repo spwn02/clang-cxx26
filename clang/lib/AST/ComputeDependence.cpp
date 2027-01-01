@@ -255,7 +255,10 @@ static bool isDependentDeclInBody(const Decl *D) {
   // (An expansion statement is in a declaration, which counts as a template.)
   if (const auto *ESD = dyn_cast<ExpansionStmtDecl>(D))
     return isDependentStmtInBody(ESD->getStmt());
-  if (D->isTemplated())
+  // (What a template declares is not looked at, it has its own instantiations.
+  // A local class of an expansion is in a dependent context, but is no
+  // template.)
+  if (D->isTemplateDecl() || D->getDescribedTemplateParams())
     return false;
   if (const auto *VD = dyn_cast<VarDecl>(D))
     return VD->getType()->isInstantiationDependentType() ||

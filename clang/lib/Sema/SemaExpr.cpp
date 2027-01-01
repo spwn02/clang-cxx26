@@ -24560,13 +24560,12 @@ static void DoMarkVarDeclReferenced(
           PotentialCaptureLSI->ImpCaptureStyle ==
               CapturingScopeInfo::ImpCap_None &&
           !PotentialCaptureLSI->isCaptured(Var))) &&
-        !SemaRef.isSynthesizingExpansionStmt()) {
+        (UsedByLocalClass || !SemaRef.isSynthesizingExpansionStmt())) {
       SemaRef.MaybeODRUseExprs.insert(E);
       if (DelayInstantiation && NeedDefinition && isTemplateInstantiation(TSK))
         SemaRef.MaybeODRUseVarInstantiations[E] = {Var, Loc};
-    }
-    else if (SemaRef.isSynthesizingExpansionStmt() &&
-             isDeclaredInExpansionStmtDecl(Var))
+    } else if (SemaRef.isSynthesizingExpansionStmt() &&
+               isDeclaredInExpansionStmtDecl(Var))
       Var->markUsed(SemaRef.Context);
     else
       MarkVarDeclODRUsed(Var, Loc, SemaRef);
@@ -24583,9 +24582,12 @@ static void DoMarkVarDeclReferenced(
     if (SemaRef.isSynthesizingExpansionStmt() &&
         isDeclaredInExpansionStmtDecl(Var))
       Var->markUsed(SemaRef.Context);
-    else if (SemaRef.isSynthesizingExpansionStmt())
+    else if (SemaRef.isSynthesizingExpansionStmt() &&
+             (getLambdaForPotentialCapture(SemaRef, Var) ||
+              !inLocalClassMember(SemaRef.CurContext)))
       MarkVarDeclODRUsed(Var, Loc, SemaRef);
     else
+      // (A local class cannot capture.)
       DoMarkPotentialCapture(SemaRef, Loc, Var, E);
     break;
   }
