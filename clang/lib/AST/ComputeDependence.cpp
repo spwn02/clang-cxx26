@@ -11,6 +11,7 @@
 #include "clang/AST/ComputeDependence.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/DependenceFlags.h"
 #include "clang/AST/Expr.h"
@@ -18,6 +19,7 @@
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/ExprOpenMP.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Basic/ExceptionSpecificationType.h"
 #include "clang/Lex/Token.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -218,6 +220,65 @@ ExprDependence clang::computeDependence(BinaryConditionalOperator *E) {
   return E->getCommon()->getDependence() | E->getFalseExpr()->getDependence();
 }
 
+static bool isDependentDeclInBody(const Decl *D);
+
+/// Whether a statement in the body of a statement-expression or of a
+/// do-expression depends on something that is not known. Outside of a template
+/// that is so for the handler of an or-pattern, which is instantiated for the
+/// alternative that is selected: what the pattern declares is not known in the
+/// handler as it is written.
+static bool isDependentStmtInBody(const Stmt *S) {
+  if (!S)
+    return false;
+  // (The dependence of an expression tells about what is in it. One with an
+  // error is never instantiated.)
+  if (const auto *E = dyn_cast<Expr>(S))
+    return E->isInstantiationDependent() && !E->containsErrors();
+  if (const auto *DS = dyn_cast<DeclStmt>(S))
+    return llvm::any_of(DS->decls(), isDependentDeclInBody);
+  // (The body as it is written depends on the variable of the expansion.)
+  if (const auto *Expansion = dyn_cast<CXXExpansionStmt>(S)) {
+    if (Expansion->hasDependentSize())
+      return true;
+    return isDependentStmtInBody(Expansion->getInit()) ||
+           llvm::any_of(
+               llvm::seq(Expansion->getNumInstantiations()), [&](unsigned I) {
+                 return isDependentStmtInBody(Expansion->getInstantiation(I));
+               });
+  }
+  return llvm::any_of(S->children(), isDependentStmtInBody);
+}
+
+static bool isDependentDeclInBody(const Decl *D) {
+  if (D->isInvalidDecl())
+    return false;
+  // (An expansion statement is in a declaration, which counts as a template.)
+  if (const auto *ESD = dyn_cast<ExpansionStmtDecl>(D))
+    return isDependentStmtInBody(ESD->getStmt());
+  if (D->isTemplated())
+    return false;
+  if (const auto *VD = dyn_cast<VarDecl>(D))
+    return VD->getType()->isInstantiationDependentType() ||
+           isDependentStmtInBody(VD->getInit());
+  if (const auto *TD = dyn_cast<TypedefNameDecl>(D))
+    return TD->getUnderlyingType()->isInstantiationDependentType();
+  if (const auto *FD = dyn_cast<FieldDecl>(D))
+    return FD->getType()->isInstantiationDependentType() ||
+           isDependentStmtInBody(FD->getBitWidth()) ||
+           (FD->hasInClassInitializer() &&
+            isDependentStmtInBody(FD->getInClassInitializer()));
+  if (const auto *ECD = dyn_cast<EnumConstantDecl>(D))
+    return isDependentStmtInBody(ECD->getInitExpr());
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    return FD->getType()->isInstantiationDependentType() ||
+           (FD->doesThisDeclarationHaveABody() &&
+            isDependentStmtInBody(FD->getBody()));
+  if (const auto *TD = dyn_cast<TagDecl>(D))
+    return TD->isThisDeclarationADefinition() &&
+           llvm::any_of(TD->decls(), isDependentDeclInBody);
+  return false;
+}
+
 ExprDependence clang::computeDependence(StmtExpr *E, unsigned TemplateDepth) {
   auto D = toExprDependenceForImpliedType(E->getType()->getDependence());
   // Propagate dependence of the result.
@@ -228,7 +289,7 @@ ExprDependence clang::computeDependence(StmtExpr *E, unsigned TemplateDepth) {
   // Note: we treat a statement-expression in a dependent context as always
   // being value- and instantiation-dependent. This matches the behavior of
   // lambda-expressions and GCC.
-  if (TemplateDepth)
+  if (TemplateDepth || isDependentStmtInBody(E->getSubStmt()))
     D |= ExprDependence::ValueInstantiation;
   // A param pack cannot be expanded over stmtexpr boundaries.
   return D & ~ExprDependence::UnexpandedPack;
@@ -240,7 +301,7 @@ ExprDependence clang::computeDependence(DoExpr *E, unsigned TemplateDepth,
   // Like a statement-expression, treat a do-expression in a dependent context
   // as always value- and instantiation-dependent: the body may contain
   // do_return statements whose operand depends on enclosing template params.
-  if (TemplateDepth)
+  if (TemplateDepth || isDependentStmtInBody(E->getBody()))
     D |= ExprDependence::ValueInstantiation;
   // Unlike a statement-expression, a pack *can* be expanded over a
   // do-expression boundary: P2806 gives a do-expression the semantics of an
