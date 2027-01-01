@@ -8039,7 +8039,11 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
     if (UnderlyingVar &&
         CurrentLSI->isVariableExprMarkedAsNonODRUsed(VarExpr) &&
         (!IsFullExprInstantiationDependent ||
-         CurrentLSI->isVariableExprMarkedAsDiscarded(VarExpr))) {
+         CurrentLSI->isVariableExprMarkedAsDiscarded(VarExpr) ||
+         VarExpr->getType()->isConstevalOnly())) {
+      // (The value of a reflection is only read in a constant expression, as
+      // the operand of a splice is: a closure cannot hold it at run time, and
+      // no instantiation needs it to.)
       // Preserve Clang's existing implicit-capture behavior for lambdas with
       // a capture-default. The discarded-use exception suppresses a capture
       // diagnostic for [], but does not make [=] or [&] closures empty.

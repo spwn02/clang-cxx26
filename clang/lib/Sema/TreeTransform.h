@@ -10755,7 +10755,10 @@ TreeTransform<Derived>::TransformSpliceSpecifier(SpliceSpecifier *Splice) {
   {
     EnterExpressionEvaluationContext EvalCtx(
         getSema(), Sema::ExpressionEvaluationContext::ConstantEvaluated);
-    OpResult = getDerived().TransformExpr(Splice->getOperand());
+    // (The operand is a constant-expression: a variable that it names is not
+    // odr-used, and a lambda does not capture it.)
+    OpResult = getSema().ActOnConstantExpression(
+        getDerived().TransformExpr(Splice->getOperand()));
   }
   if (OpResult.isInvalid())
     return SpliceError();
