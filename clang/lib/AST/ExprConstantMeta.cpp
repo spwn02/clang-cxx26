@@ -5662,6 +5662,7 @@ namespace {
 /// arguments and in the template arguments and array bounds that it names.
 struct TemplatedEntityFinder : ConstDynamicRecursiveASTVisitor {
   bool Found = false;
+  llvm::SmallPtrSet<const OpaqueValueExpr *, 4> Visited;
 
   TemplatedEntityFinder() {
     ShouldVisitImplicitCode = true;
@@ -5698,7 +5699,8 @@ struct TemplatedEntityFinder : ConstDynamicRecursiveASTVisitor {
     return stopIf(true);
   }
   bool VisitOpaqueValueExpr(const OpaqueValueExpr *E) override {
-    return TraverseStmt(E->getSourceExpr());
+    // (There is more than one reference to the same operand.)
+    return !Visited.insert(E).second || TraverseStmt(E->getSourceExpr());
   }
 };
 } // namespace

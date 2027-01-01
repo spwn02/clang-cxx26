@@ -185,6 +185,8 @@ template <class T> constexpr int ofFunction() {
   const int m = 4;
   struct L { enumerator!(k); };
   struct M { enumerator!(m); };
+  struct N { enumerator!(k ? k : m); };
+  static_assert(N::number == 3);
   return L::number * 10 + M::number;
 }
 static_assert(ofFunction<int>() == 34);

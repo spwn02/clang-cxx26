@@ -7804,21 +7804,6 @@ static bool substAndEvaluateMacroInvocation(
     if (S.SubstExprs(E->getArgs(), /*IsCall=*/true, TemplateArgs, Args))
       return true;
   }
-  // The members of a local class cannot odr-use a variable of the function: a
-  // constant that an argument names is only read, as it is where the class is
-  // not instantiated.
-  if (const auto *RD = dyn_cast<CXXRecordDecl>(S.CurContext);
-      RD && RD->isLocalClass())
-    for (Expr *&Arg : Args)
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(Arg->IgnoreParens()))
-        if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
-            VD && VD->hasLocalStorage() &&
-            VD->isUsableInConstantExpressions(S.Context)) {
-          ExprResult Constant = S.ActOnConstantExpression(Arg);
-          if (Constant.isInvalid())
-            return true;
-          Arg = Constant.get();
-        }
   ForgetRawArgs(Args);
   auto *ULE = cast<UnresolvedLookupExpr>(Callee.get());
   if (!Waiting)

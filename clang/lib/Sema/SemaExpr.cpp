@@ -9166,8 +9166,18 @@ bool Sema::EvaluateMacroExpansion(Expr *Fn, FunctionDecl *Macro,
   CallExpr *TheCall = CallExpr::Create(
       Context, Fn, Args, Context.TokenSequenceTy, VK_PRValue, RParenLoc,
       CurFPFeatureOverrides(), Proto->getNumParams(), UsesADL);
-  if (ConvertArgumentsForCall(TheCall, Fn, Macro, Proto, Args, RParenLoc))
-    return true;
+  // (A constant that is bound by value is only read, which is no odr-use: that
+  // is noted where the argument was written, not in the context for binding.)
+  {
+    auto SwapODRUses = [&] {
+      std::swap(MaybeODRUseExprs,
+                ExprEvalContexts.back().SavedMaybeODRUseExprs);
+    };
+    SwapODRUses();
+    auto RestoreODRUses = llvm::make_scope_exit(SwapODRUses);
+    if (ConvertArgumentsForCall(TheCall, Fn, Macro, Proto, Args, RParenLoc))
+      return true;
+  }
 
   // From here on every path ends with the invocation record, after
   // everything else the evaluation emits. A path that sets no status failed.
