@@ -228,6 +228,27 @@ static VarDecl *BuildVarDecl(Sema &SemaRef, SourceLocation Loc, QualType Type,
   return Decl;
 }
 
+/// The temporary that keeps the value of the bit-field that is the subject of a
+/// match constexpr (see Sema::keepValueOfConstexprMatchSubject), or null.
+static MaterializeTemporaryExpr *getKeptBitFieldValue(Expr *Subject) {
+  auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Subject);
+  return Temporary && isa<ConstantExpr>(Temporary->getSubExpr()) ? Temporary
+                                                                 : nullptr;
+}
+
+/// A reference to const that is initialized with a bit-field binds to a
+/// temporary of its own, which is const ([dcl.init.ref]): its value is usable
+/// in constant expressions, other than that of the temporary which takes the
+/// place of the bit-field.
+static Expr *getInitializerForPatternVariable(QualType Type, Expr *Subject) {
+  const auto *Reference = Type->getAs<LValueReferenceType>();
+  if (Reference && Reference->getPointeeType().isConstQualified() &&
+      !Reference->getPointeeType().isVolatileQualified())
+    if (MaterializeTemporaryExpr *Temporary = getKeptBitFieldValue(Subject))
+      return Temporary->getSubExpr();
+  return Subject;
+}
+
 static bool hasFailedVariableInitialization(const VarDecl *Declaration) {
   return Declaration->isInvalidDecl() || !Declaration->hasInit() ||
          Declaration->getInit()->containsErrors();
@@ -1767,10 +1788,7 @@ ExprResult Sema::ActOnMatchSubject(Expr *Subject, VarDecl *&HoldingVar,
   // The one of a match constexpr has a value that is kept.)
   // (So has the one that takes the place of a bit-field.)
   bool IsKeptValue =
-      isa<ConstantExpr>(Subject) ||
-      (isa<MaterializeTemporaryExpr>(Subject) &&
-       isa<ConstantExpr>(
-           cast<MaterializeTemporaryExpr>(Subject)->getSubExpr()));
+      isa<ConstantExpr>(Subject) || getKeptBitFieldValue(Subject);
   bool RefersToTemporary =
       IsConstant && !IsKeptValue &&
       (Subject->isGLValue() || Subject->getType()->isPointerType()) &&
@@ -3994,7 +4012,9 @@ bool Sema::CheckCompleteMatchPatternImpl(
     }
 
     auto Initialize = [&] {
-      AddInitializerToDecl(VD, Subject, /*DirectInit=*/false);
+      AddInitializerToDecl(
+          VD, getInitializerForPatternVariable(VD->getType(), Subject),
+          /*DirectInit=*/false);
       FinalizeDeclaration(VD);
       return hasFailedVariableInitialization(VD);
     };

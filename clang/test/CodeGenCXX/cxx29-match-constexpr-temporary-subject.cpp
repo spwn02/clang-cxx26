@@ -87,6 +87,15 @@ int bitField() {
     case _ => 0;
   };
 }
+// (A reference to const binds to a const temporary.)
+// CHECK-LABEL: define {{.*}}@_Z19bitFieldByReferencev(
+// CHECK: {{store|ret}} i32 3
+int bitFieldByReference() {
+  return match constexpr (B{3}.a) {
+    case const int &m if (m == 3) => S<m>::value;
+    case _ => 0;
+  };
+}
 template <class T> int bitFieldTemplate() {
   if constexpr (case const auto m = T{3}.a)
     return S<m>::value;
