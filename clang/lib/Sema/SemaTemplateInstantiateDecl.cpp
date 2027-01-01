@@ -2649,6 +2649,10 @@ Decl *TemplateDeclInstantiator::VisitConstevalBlockDecl(ConstevalBlockDecl *D) {
     SemaRef.InstantiateDeclMacroInvocation(D, TemplateArgs);
     return nullptr;
   }
+  // (The record of one that was expanded in the template: the declarations it
+  // expanded to are instantiated as the other members are.)
+  if (isa<CXXMacroInvocationExpr>(EvaluatingExpr))
+    return nullptr;
 
   ExprResult InstantiatedEvaluatingExpr = SemaRef.SubstExpr(EvaluatingExpr,
                                                             TemplateArgs);

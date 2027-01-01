@@ -4900,8 +4900,15 @@ bool macro_expansion_context(APValue &Result, ASTContext &C, MetaActions &Meta,
     return Diagnoser(Range.getBegin(), diag::metafn_no_macro_expansion_context)
         << Range;
 
-  if (auto *RD = dyn_cast<CXXRecordDecl>(ContainingDecl))
+  if (auto *RD = dyn_cast<CXXRecordDecl>(ContainingDecl)) {
+    // The members of the pattern of a class are not those of the class: what a
+    // macro that is invoked among them asks about it is known when the class
+    // is instantiated.
+    if (RD->isDependentContext())
+      return Diagnoser(Range.getBegin(), diag::metafn_expand_at_instantiation)
+             << Range;
     return SetAndSucceed(Result, makeReflection(C.getCanonicalTagType(RD)));
+  }
 
   return SetAndSucceed(Result, makeReflection(ContainingDecl));
 }

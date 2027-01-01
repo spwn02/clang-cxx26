@@ -10,9 +10,10 @@
 
 // UNSUPPORTED: c++03 || c++11 || c++14 || c++17 || c++20 || c++23 || c++26
 
-// A declaration macro invoked in a class template expands per
-// specialization, as 'consteval { queue_injection(...); }' would: in place
-// among the members, under the access in effect at the invocation.
+// A declaration macro invoked in a class template expands per specialization if
+// its arguments depend on the template or if it asks for the class, as
+// 'consteval { queue_injection(...); }' would: in place among the members, under
+// the access in effect at the invocation.
 
 #include <debugging>
 #include <meta>

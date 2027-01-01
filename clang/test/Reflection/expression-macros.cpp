@@ -634,10 +634,11 @@ class C {
   members!();  // injected under the class's default 'private'
 };
 
-// In a class template the expansion waits for instantiation, as a
-// 'consteval { queue_injection(...); }' would: the arguments may be
-// dependent, and each specialization gets its own expansion, in place among
-// its members, under the access in effect at the invocation.
+// In a class template the expansion waits for instantiation if the arguments
+// are dependent, as a 'consteval { queue_injection(...); }' would: each
+// specialization gets its own expansion, in place among its members, under the
+// access in effect at the invocation. Otherwise the members are those of the
+// template.
 __macro gen_static(token_sequence decl, int init) {
   return ^^{ static constexpr \(decl) = \(init); };
 }
@@ -668,9 +669,10 @@ struct DM {
 };
 static_assert(DM<int>{}.f() == 3 && DM<int>{}.after == 3);
 
-// A dependent class that is never instantiated never expands.
-__macro fails() { return ^^{ 1 + 2 }; }
-template <class T> struct Unused { fails!(); };
+// An invocation that depends on the class template expands only if that is
+// instantiated.
+__macro fails(int) { return ^^{ 1 + 2 }; }
+template <class T> struct Unused { fails!(sizeof(T)); };
 
 // Nested templates, and expansions that themselves invoke declaration
 // macros (now in a non-dependent class).
@@ -685,13 +687,20 @@ struct Outer {
 static_assert(Outer<short>::Inner<3>::n == 5);
 static_assert(Outer<short>::Inner<3>::nested == 3);
 
-// An error in the expansion is reported with the instantiation it came from.
+// An error in the expansion is reported for the template if that does not
+// depend on it, and else with the instantiation it came from.
 template <class T>
 struct Bad {
   gen_field!(T x y);  // expected-error {{expected ';' at end of declaration list}} \
-                      // expected-note {{in member declarations injected into 'Bad<int>'}}
+                      // expected-note {{in member declarations injected into 'Bad'}}
 };
-Bad<int> bad;  // expected-note {{in instantiation of template class 'N17::Bad<int>' requested here}}
+__macro gen_sized_field(token_sequence decl, int) { return ^^{ \(decl); }; }
+template <class T>
+struct BadWhenInstantiated {
+  gen_sized_field!(T x y, sizeof(T));  // expected-error {{expected ';' at end of declaration list}} \
+                                       // expected-note {{in member declarations injected into 'BadWhenInstantiated<int>'}}
+};
+BadWhenInstantiated<int> bad;  // expected-note {{in instantiation of template class 'N17::BadWhenInstantiated<int>' requested here}}
 
 // The expansion must consist of declarations.
 __macro not_decls() { return ^^{ 1 + 2 }; }

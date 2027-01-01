@@ -7978,10 +7978,11 @@ bool Sema::ResolveMacroCallee(Scope *S, UnresolvedLookupExpr *Callee,
 
 /// A declaration-position macro invocation, 'name!(args);' at namespace or
 /// class scope: resolve and evaluate the macro; the caller parses the
-/// resulting tokens as declarations in place. In a class template the
-/// expansion waits for instantiation, as the injection of
-/// 'consteval { queue_injection(...); }' would: the class the macro sees is
-/// only the pattern until then, and its arguments may be dependent.
+/// resulting tokens as declarations in place. In a class template as well, if
+/// the callee and the arguments do not depend on it: the members are those of
+/// the template then, which names in it find. The expansion waits for the
+/// instantiation if they do, or if the macro asks for that or for the class
+/// around the invocation, which is only the pattern until then.
 bool Sema::ActOnDeclMacroInvocation(
     Scope *S, CXXScopeSpec &SS, const IdentifierInfo *II,
     SourceLocation NameLoc, SourceLocation ExclaimLoc, SourceLocation LParenLoc,
@@ -8000,7 +8001,7 @@ bool Sema::ActOnDeclMacroInvocation(
     return false;
   };
 
-  bool Dependent = ArgsUnparsed || CurContext->isDependentContext();
+  bool Dependent = ArgsUnparsed;
   for (Expr *Arg : Args)
     Dependent |= Arg->isInstantiationDependent() ||
                  Arg->containsUnexpandedParameterPack();
@@ -8044,15 +8045,30 @@ bool Sema::ActOnDeclMacroInvocation(
     return true;
   auto *ULE = cast<UnresolvedLookupExpr>(Callee.get());
 
-  if (Dependent)
-    return DeferInClass(CXXMacroInvocationExpr::Create(
-        Context, ULE, Args, ExclaimLoc, LParenLoc, RParenLoc));
-
   // (A recovery expansion is parsed in place as the expansion would be.)
   bool Recovered = false;
-  if (EvaluateMacroInvocation(S, ULE, LParenLoc, Args, RParenLoc, Expansion,
-                              &Recovered))
-    return true;
+  if (!CurContext->isDependentContext() && !Dependent) {
+    if (EvaluateMacroInvocation(S, ULE, LParenLoc, Args, RParenLoc, Expansion,
+                                &Recovered))
+      return true;
+  } else {
+    bool Waits = Dependent || ULE->isInstantiationDependent();
+    if (!Waits) {
+      FunctionDecl *Macro = nullptr;
+      ExprResult Fn;
+      CallExpr::ADLCallKind UsesADL;
+      if (ResolveMacroCallee(S, ULE, Args, LParenLoc, RParenLoc, Fn, Macro,
+                             UsesADL))
+        return true;
+      if (EvaluateMacroExpansion(Fn.get(), Macro, LParenLoc, Args, RParenLoc,
+                                 UsesADL, Expansion, &Waits, &Recovered) &&
+          !Waits)
+        return true;
+    }
+    if (Waits)
+      return DeferInClass(CXXMacroInvocationExpr::Create(
+          Context, ULE, Args, ExclaimLoc, LParenLoc, RParenLoc));
+  }
   // Record the invocation ahead of the declarations it expands to, as a block
   // that does nothing.
   auto *D = ConstevalBlockDecl::Create(
