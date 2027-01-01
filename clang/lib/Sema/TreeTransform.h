@@ -39,6 +39,7 @@
 #include "clang/Basic/OpenMPKinds.h"
 #include "clang/Sema/Designator.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
+#include "clang/Sema/Initialization.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Ownership.h"
 #include "clang/Sema/ParsedTemplate.h"
@@ -15718,10 +15719,41 @@ TreeTransform<Derived>::TransformOpaqueValueExpr(OpaqueValueExpr *E) {
       return ExprError();
     if (!getDerived().AlwaysRebuild() && Source.get() == E->getSourceExpr())
       return E;
+    // A transform drops what the initialization of the parameter did with the
+    // argument (implicit conversions, the copy of an object, a temporary that a
+    // reference is bound to), and nobody does it again: the argument has to
+    // have the type and the value category of the parameter. This also tells
+    // that a constant that is passed by value is only read.
+    const Expr *Old = E->getSourceExpr();
+    if (QualType T = Old->getType();
+        !T->isDependentType() && !Source.get()->isTypeDependent()) {
+      // (std::meta::as_lvalue() makes an lvalue of a temporary as well, which a
+      // reference to a type that is not const would not be bound to.)
+      const bool IsTemporary =
+          isa<MaterializeTemporaryExpr>(Old) && Source.get()->isPRValue();
+      QualType ParamType = T;
+      if (!IsTemporary && Old->isLValue())
+        ParamType = getSema().Context.getLValueReferenceType(T);
+      else if (!IsTemporary && Old->isXValue())
+        ParamType = getSema().Context.getRValueReferenceType(T);
+      Source = getSema().PerformCopyInitialization(
+          InitializedEntity::InitializeParameter(getSema().Context, ParamType,
+                                                 /*Consumed=*/false),
+          Source.get()->getBeginLoc(), Source);
+      if (Source.isInvalid())
+        return ExprError();
+      if (IsTemporary)
+        Source = getSema().CreateMaterializeTemporaryExpr(
+            T, Source.get(), /*BoundToLvalueReference=*/Old->isLValue());
+    }
     Expr *S = Source.get();
-    auto *New = new (getSema().Context)
-        OpaqueValueExpr(E->getExprLoc(), S->getType(), S->getValueKind(),
-                        S->getObjectKind(), S);
+    // (An opaque value can also be just another view of the argument, an lvalue
+    // of what is an xvalue.)
+    auto *New = new (getSema().Context) OpaqueValueExpr(
+        E->getExprLoc(), S->getType(),
+        E->getValueKind() == Old->getValueKind() ? S->getValueKind()
+                                                 : E->getValueKind(),
+        S->getObjectKind(), S);
     New->setIsUnique(true);
     return New;
   }
