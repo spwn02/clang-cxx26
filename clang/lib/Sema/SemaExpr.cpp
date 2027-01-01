@@ -7787,20 +7787,38 @@ bool Sema::ParseDeferredMacroArguments(ArrayRef<MacroParamKind> RawParams,
   return false;
 }
 
+/// Collect \p S and everything in it.
+static void collectExpressions(const Stmt *S,
+                               llvm::SmallPtrSetImpl<const Stmt *> &Into) {
+  if (!S || !Into.insert(S).second)
+    return;
+  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+    collectExpressions(OVE->getSourceExpr(), Into);
+  if (const auto *DAE = dyn_cast<CXXDefaultArgExpr>(S))
+    collectExpressions(DAE->getExpr(), Into);
+  for (const Stmt *Child : S->children())
+    collectExpressions(Child, Into);
+}
+
+/// The values of consteval-only type in \p S are not values of the program,
+/// except for what is in \p Used.
+static void forgetConstevalOnlyValues(
+    Sema &SemaRef, Stmt *S,
+    const llvm::SmallPtrSetImpl<const Stmt *> *Used = nullptr) {
+  if (!S || (Used && Used->contains(S)))
+    return;
+  if (auto *E = dyn_cast<Expr>(S))
+    SemaRef.currentEvaluationContext().ConstevalOnly.erase(E);
+  for (Stmt *Child : S->children())
+    forgetConstevalOnlyValues(SemaRef, Child, Used);
+}
+
 void Sema::ForgetConsumedMacroArguments(ArrayRef<Expr *> Args) {
   // (A raw pack's arguments are token_sequence values wrapping the literal:
   // forget the whole argument.)
-  std::function<void(Stmt *)> Forget = [&](Stmt *S) {
-    if (!S)
-      return;
-    if (auto *E = dyn_cast<Expr>(S))
-      ExprEvalContexts.back().ConstevalOnly.erase(E);
-    for (Stmt *Child : S->children())
-      Forget(Child);
-  };
   for (Expr *Arg : Args)
     if (Arg->getType()->isTokenSequenceLikeType())
-      Forget(Arg);
+      forgetConstevalOnlyValues(*this, Arg);
 }
 
 void Sema::SetUnparsedMacroEnvironment(CXXMacroInvocationExpr *E, Scope *S) {
@@ -7897,9 +7915,16 @@ ExprResult Sema::BuildMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
   for (Expr *Arg : Args)
     Dependent |=
         Arg->isTypeDependent() || Arg->containsUnexpandedParameterPack();
-  if (Dependent)
+  // If the expansion waits, so do the arguments: they are values of the program
+  // only if the expansion that is made then uses them.
+  auto Wait = [&]() -> ExprResult {
+    for (Expr *Arg : Args)
+      forgetConstevalOnlyValues(*this, Arg);
     return CXXMacroInvocationExpr::Create(Context, Callee, Args, ExclaimLoc,
                                           LParenLoc, RParenLoc);
+  };
+  if (Dependent)
+    return Wait();
 
   FunctionDecl *Macro = nullptr;
   ExprResult Fn;
@@ -7927,12 +7952,17 @@ ExprResult Sema::BuildMacroInvocation(Scope *S, UnresolvedLookupExpr *Callee,
       Fn.get(), Macro, LParenLoc, Args, RParenLoc, UsesADL,
       [&]() -> ExprResult {
         Deferred = true;
-        return CXXMacroInvocationExpr::Create(Context, Callee, Args,
-                                              ExclaimLoc, LParenLoc, RParenLoc);
+        return Wait();
       },
       /*AllowRecovery=*/true);
   if (Deferred || Expansion.isInvalid())
     return Expansion;
+  // An argument that the macro only asked about is not part of the expansion,
+  // and no value of the program.
+  llvm::SmallPtrSet<const Stmt *, 32> Used;
+  collectExpressions(Expansion.get(), Used);
+  for (Expr *Arg : Args)
+    forgetConstevalOnlyValues(*this, Arg, &Used);
   // Keep the invocation around its expansion: the macro that was invoked and
   // the written arguments are what tools show at the call site.
   auto *Invocation = CXXMacroInvocationExpr::Create(
@@ -7976,31 +8006,6 @@ bool Sema::ResolveMacroCallee(Scope *S, UnresolvedLookupExpr *Callee,
   return false;
 }
 
-/// Whether the argument \p E of a declaration macro in a class template leads
-/// to what the macro can only know once the template is instantiated: a
-/// reflection of a member is not dependent if the type of the member is not,
-/// but the class it is a member of is.
-static bool macroArgumentLeadsToTemplate(const Expr *E) {
-  if (!E)
-    return false;
-  if (const auto *RE = dyn_cast<CXXReflectExpr>(E))
-    return RE->isInstantiationDependent() ||
-           refersToTemplatedEntity(RE->getReflection());
-  // What a member gives is not looked at: it can be such a reflection, or an
-  // object that holds one.
-  const ValueDecl *D = nullptr;
-  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-    D = DRE->getDecl();
-  else if (const auto *ME = dyn_cast<MemberExpr>(E))
-    D = ME->getMemberDecl();
-  if (D && D->getDeclContext()->isDependentContext() &&
-      !isa<EnumConstantDecl>(D) && !D->getType()->isArithmeticType())
-    return true;
-  return llvm::any_of(E->children(), [](const Stmt *Child) {
-    return macroArgumentLeadsToTemplate(dyn_cast_or_null<Expr>(Child));
-  });
-}
-
 /// A declaration-position macro invocation, 'name!(args);' at namespace or
 /// class scope: resolve and evaluate the macro; the caller parses the
 /// resulting tokens as declarations in place. In a class template as well, if
@@ -8032,7 +8037,7 @@ bool Sema::ActOnDeclMacroInvocation(
     Dependent |=
         Arg->isInstantiationDependent() ||
         Arg->containsUnexpandedParameterPack() ||
-        (CurContext->isDependentContext() && macroArgumentLeadsToTemplate(Arg));
+        (CurContext->isDependentContext() && refersToTemplatedEntity(Arg));
   // Outside a class there is nothing to instantiate later. (Declaration
   // macros appear only at namespace and class scope, so this is not reached
   // today; keep the diagnostic for the day block scope is allowed.)
@@ -8088,7 +8093,15 @@ bool Sema::ActOnDeclMacroInvocation(
       if (ResolveMacroCallee(S, ULE, Args, LParenLoc, RParenLoc, Fn, Macro,
                              UsesADL))
         return true;
-      if (EvaluateMacroExpansion(Fn.get(), Macro, LParenLoc, Args, RParenLoc,
+      // (The default arguments of the macro are arguments as well.)
+      for (const ParmVarDecl *Param : Macro->parameters().drop_front(
+               std::min<size_t>(Args.size(), Macro->getNumParams())))
+        if (Param->hasDefaultArg())
+          Waits |= Param->hasUninstantiatedDefaultArg() ||
+                   Param->hasUnparsedDefaultArg() ||
+                   refersToTemplatedEntity(Param->getDefaultArg());
+      if (!Waits &&
+          EvaluateMacroExpansion(Fn.get(), Macro, LParenLoc, Args, RParenLoc,
                                  UsesADL, Expansion, &Waits, &Recovered) &&
           !Waits)
         return true;

@@ -137,6 +137,12 @@ public:
 /// the template is instantiated, also if its type does not depend on that.
 bool refersToTemplatedEntity(const APValue &V);
 
+/// Whether the value of \p E can only be known once the template around it is
+/// instantiated although \p E does not depend on the template: it contains a
+/// reflection of a member, names a member (whose initializer can contain one),
+/// or asks for the context, also in a default argument.
+bool refersToTemplatedEntity(const Expr *E);
+
 /// The kinds of macro record remark an expression-macro expansion carries
 /// (-Rmacro-role and -Rmacro-record): private transport from the evaluator
 /// through Sema to tools.

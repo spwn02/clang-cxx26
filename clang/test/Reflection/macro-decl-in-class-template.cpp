@@ -145,6 +145,68 @@ __macro address(sm::info r) {
 template <class T> struct Address { static constexpr int f = 1; address!(^^f); };
 static_assert(Address<int>::pointer == &Address<int>::f);
 
+// The value of a constant of the class can depend on what the class has.
+consteval int siblingsOf(sm::info r) {
+  return nonstatic_data_members_of(parent_of(r), unchecked).size();
+}
+__macro value(int v) { return ^^{ static constexpr int number = \(constant_of(v)); }; }
+__macro optional(bool b) {
+  if (sm::extract<bool>(constant_of(b)))
+    return ^^{ int extra; };
+  return ^^{};
+}
+template <class T> struct Constant {
+  T a; int b;
+  static constexpr int n = siblingsOf(^^b);
+  static constexpr bool many = siblingsOf(^^b) >= 2;
+  value!(n == 2 ? 5 : 6);
+  optional!(many);
+};
+static_assert(Constant<int>::number == 5 && sizeof(Constant<int>) == 3 * sizeof(int));
+
+// So can what asks for the context in a default argument.
+consteval int here(sm::access_context c = sm::access_context::current()) {
+  return nonstatic_data_members_of(c.scope(), unchecked).size();
+}
+template <class T> struct Here { T a; int b; value!(here()); };
+static_assert(Here<int>::number == 2);
+__macro byDefault(int v = nonstatic_data_members_of(sm::current_class(), unchecked).size()) {
+  return ^^{ static constexpr int number = \(constant_of(v)); };
+}
+template <class T> struct ByDefault { T a; int b; byDefault!(); };
+static_assert(ByDefault<int>::number == 2);
+
+// A class or namespace that is not a template is known.
+__macro members(sm::info r) {
+  auto entity = sm::extract<sm::info>(constant_of(r));
+  return ^^{ static constexpr int number = \((int)members_of(entity, unchecked).size()); };
+}
+struct Plain { using type = int; template <class U> void f(); static_assert(true); };
+namespace scope { template <class> struct A; using type = int; int i; }
+template <class T> struct Known {
+  struct OfClass { members!(^^Plain); };
+  struct OfNamespace { members!(^^scope); };
+};
+static_assert(Known<int>::OfNamespace::number == 3);
+static_assert(Known<int>::OfClass::number == members_of(^^Plain, unchecked).size());
+
+// An expression macro in the class waits as well, and its argument is not a
+// value of the program.
+__macro length(sm::info r) {
+  auto member = sm::extract<sm::info>(constant_of(r));
+  return ^^{ \((int)identifier_of(member).size()) };
+}
+template <class T> struct Lengths {
+  int count;
+  int inInitializer = length!(^^count);
+  int inBraces{length!(^^count)};
+  static int n;
+  int f(int x = length!(^^count)) { return x; }
+  Lengths() {}
+};
+template <class T> int Lengths<T>::n = length!(^^count);
+int lengths() { Lengths<int> l; return l.inInitializer + l.inBraces + l.f() + l.n; }
+
 // So do tokens that name a template parameter, once they are parsed.
 __macro maybe(sm::token_sequence condition, sm::token_sequence declaration) {
   if (test_expression(condition))

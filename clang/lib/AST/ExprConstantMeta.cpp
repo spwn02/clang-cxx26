@@ -5622,14 +5622,22 @@ bool refersToTemplatedEntity(const APValue &V) {
   }
 
   switch (V.getReflectionKind()) {
-  case ReflectionKind::Type:
-    return V.getReflectedType()->isInstantiationDependentType();
-  case ReflectionKind::Declaration:
-    return V.getReflectedDecl()->getType()->isInstantiationDependentType() ||
-           IsTemplated(V.getReflectedDecl());
+  case ReflectionKind::Type: {
+    QualType T = V.getReflectedType();
+    return !T.isNull() && T->isInstantiationDependentType();
+  }
+  case ReflectionKind::Declaration: {
+    // (What iterates over the members of a class or namespace gives all of
+    // them as declarations, also those that are no values.)
+    const Decl *D = V.getReflectedDecl();
+    const auto *VD = dyn_cast_or_null<ValueDecl>(D);
+    return IsTemplated(D) || (VD && !VD->getType().isNull() &&
+                              VD->getType()->isInstantiationDependentType());
+  }
   case ReflectionKind::Template: {
     TemplateName Name = V.getReflectedTemplate();
-    return Name.isDependent() || IsTemplated(Name.getAsTemplateDecl());
+    return !Name.isNull() &&
+           (Name.isDependent() || IsTemplated(Name.getAsTemplateDecl()));
   }
   case ReflectionKind::Parameter:
     return IsTemplated(V.getReflectedParameter());
@@ -5640,10 +5648,41 @@ bool refersToTemplatedEntity(const APValue &V) {
   case ReflectionKind::Value:
     return refersToTemplatedEntity(V.getReflectedValue());
   case ReflectionKind::Expression:
-    return V.getReflectedExpression()->isInstantiationDependent();
+    return refersToTemplatedEntity(V.getReflectedExpression());
   default:
     return false;
   }
+}
+
+bool refersToTemplatedEntity(const Expr *E) {
+  if (!E)
+    return false;
+  if (E->isInstantiationDependent())
+    return true;
+  if (const auto *RE = dyn_cast<CXXReflectExpr>(E))
+    return refersToTemplatedEntity(RE->getReflection());
+  if (const auto *DAE = dyn_cast<CXXDefaultArgExpr>(E))
+    return refersToTemplatedEntity(DAE->getExpr());
+  // std::meta::current_class() and its like, which a default argument of
+  // something that is no template itself does not depend on.
+  if (isa<ExplDependentCallExpr>(E))
+    return true;
+
+  const ValueDecl *D = nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    D = DRE->getDecl();
+  else if (const auto *ME = dyn_cast<MemberExpr>(E))
+    D = ME->getMemberDecl();
+  if (D) {
+    // (An enumerator has its value.)
+    if (D->getDeclContext()->isDependentContext() && !isa<EnumConstantDecl>(D))
+      return true;
+    if (D->hasAttr<InstantiationDependentAttr>())
+      return true;
+  }
+  return llvm::any_of(E->children(), [](const Stmt *Child) {
+    return refersToTemplatedEntity(dyn_cast_or_null<Expr>(Child));
+  });
 }
 
 static bool CanActAsTemplateArg(const APValue &RV) {
