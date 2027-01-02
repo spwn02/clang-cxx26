@@ -15727,10 +15727,10 @@ TreeTransform<Derived>::TransformOpaqueValueExpr(OpaqueValueExpr *E) {
     const Expr *Old = E->getSourceExpr();
     if (QualType T = Old->getType();
         !T->isDependentType() && !Source.get()->isTypeDependent()) {
-      // (std::meta::as_lvalue() makes an lvalue of a temporary as well, which a
-      // reference to a type that is not const would not be bound to.)
-      const bool IsTemporary =
-          isa<MaterializeTemporaryExpr>(Old) && Source.get()->isPRValue();
+      // (A temporary is made again, whatever the argument is. An lvalue of one
+      // is not only what a reference to a const type is bound to:
+      // std::meta::as_lvalue() makes one of a parameter that is no reference.)
+      const bool IsTemporary = isa<MaterializeTemporaryExpr>(Old);
       QualType ParamType = T;
       if (!IsTemporary && Old->isLValue())
         ParamType = getSema().Context.getLValueReferenceType(T);

@@ -58,6 +58,20 @@ __macro nextOf(Counter &c) { return ^^{ (\(c)).next() }; }
 constexpr int &&moved(int &v) { return static_cast<int &&>(v); }
 constexpr int increment(int &v) { return ++v; }
 __macro incremented(auto &&v) { return ^^{ increment(\(as_lvalue(v))) }; }
+__macro incrementedCopy(int v) { return ^^{ increment(\(as_lvalue(v))) }; }
+__macro halfOfCopy(double v) { return ^^{ (*&\(as_lvalue(v)) / 2) }; }
+__macro firstOfCopy(Pair p) { return ^^{ ((\(as_lvalue(p))).a += 1) }; }
+constexpr bool copies(auto) {
+  const int k = 3;
+  int i = 5;
+  Pair p{1, 2};
+  const Pair c{3, 4};
+  return incrementedCopy!(i) == 6 && i == 5 && incrementedCopy!(k) == 4 &&
+         halfOfCopy!(i) == 2.5 && firstOfCopy!(p) == 2 && p.a == 1 &&
+         firstOfCopy!(c) == 4 && firstOfCopy!(static_cast<Pair &&>(p)) == 2 &&
+         p.a == 1;
+}
+static_assert(copies(1));
 constexpr bool views(auto) {
   int i = 1;
   return incremented!(i) == 2 && i == 2 && incremented!(moved(i)) == 3 &&
